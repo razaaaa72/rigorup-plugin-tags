@@ -1,0 +1,490 @@
+import { randomUUID } from "node:crypto";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { envLine } from "./config.js";
+import { SignedOutError, UserFacingError } from "./errors.js";
+import { createQuestionsPrompt, fixQuestionPrompt, importExamPrompt, SERVER_INSTRUCTIONS } from "./guidance.js";
+import { cropPdf, MAX_PAGES_TEXT_ONLY, MAX_PAGES_WITH_IMAGES, readPdf } from "./pdf/reader.js";
+import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
+export const VERSION = "0.4.0";
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+/** The id in a pasted link or id, or null when there is none (then it is a name). */
+export function idIn(input) {
+    return UUID.exec(input)?.[0].toLowerCase() ?? null;
+}
+export function courseLine(c) {
+    const facts = [c.board, c.qualification, c.tier, c.subject].filter((f) => f && f.trim()).join(", ");
+    return `- ${c.title?.trim() || "(no title)"}${facts ? ` (${facts})` : ""}${c.status ? `, ${c.status}` : ""} [${c.id}]`;
+}
+/**
+ * A course from its link, id or name. A name must match one course of the reviewer's school: an exact
+ * title wins; otherwise several matches are listed so the AI asks the reviewer which one.
+ */
+export async function resolveCourse(ctx, input) {
+    const id = idIn(input);
+    if (id)
+        return id;
+    const org = await signedInOrg(ctx);
+    const rows = await ctx.api.findCourses(org, input);
+    const wanted = input.trim().toLowerCase();
+    const exact = rows.filter((r) => r.title?.trim().toLowerCase() === wanted);
+    if (exact.length === 1)
+        return exact[0].id;
+    if (rows.length === 1)
+        return rows[0].id;
+    if (!rows.length)
+        throw new UserFacingError(`No course of this account's school has a title with "${input.trim().slice(0, 100)}". Check the name, or paste the course link from the Teacher dashboard.`);
+    throw new UserFacingError([`${rows.length}${rows.length === 20 ? "+" : ""} courses match "${input.trim().slice(0, 100)}". Ask the reviewer which one, then send its id:`, ...rows.map(courseLine)].join("\n"));
+}
+const course = z.string().min(1).max(2000).describe("Course name (as on the Teacher dashboard), link or id.");
+const pdfPath = z.string().min(1).max(2000).describe("Full path of the PDF on this computer, e.g. C:\\Users\\me\\Downloads\\paper.pdf");
+/** The backend checks every field; these descriptions steer the AI towards a first-time pass. */
+const rowSchema = z
+    .object({
+    key: z.union([z.string().max(100), z.number()]).optional().describe('Your id for this question, e.g. "q1". Problems are reported by this key.'),
+    title: z.string().optional().describe("Short descriptive title that does not give the answer away."),
+    content: z.string().describe("Question text (Markdown; maths as \\( x^2 \\) or $x^2$)."),
+    question_type: z.enum(["multiple_choice", "multi_select", "open_ended"]),
+    difficulty: z.enum(["easy", "medium", "hard"]).optional(),
+    explanation: z.string().optional(),
+    answer_options: z.array(z.object({ text: z.string() }).loose()).describe('Options as [{"text": "..."}]; [] for open_ended.'),
+    correct_answers: z.array(z.number().int()).optional().describe("Positions of the correct options, from 0. Exactly one for multiple_choice."),
+    module_id: z.string().optional(),
+    sub_module_id: z.string().optional(),
+    micro_module_id: z.string().optional(),
+    tags_jsonb: z.array(z.string()).optional(),
+    image_url: z.string().optional().describe("A link returned by crop_pdf_picture."),
+    passage_key: z.string().optional().describe("Key of the passage in passages that this question uses."),
+})
+    .loose();
+const treeNode = z.record(z.string(), z.unknown());
+/** Every result starts with the environment line (or a not-set-up line). */
+function headerFor(getContext) {
+    try {
+        return envLine(getContext().config);
+    }
+    catch {
+        return "Rigorup (not set up)";
+    }
+}
+async function run(getContext, work, notice) {
+    const update = notice?.();
+    const header = update ? `${headerFor(getContext)}\n${update}` : headerFor(getContext);
+    try {
+        const out = await work(getContext());
+        if (typeof out === "string")
+            return { content: [{ type: "text", text: `${header}\n\n${out}` }] };
+        return {
+            content: [
+                { type: "text", text: `${header}\n\n${out.text}` },
+                ...out.images.map((i) => ({ type: "image", data: i.data.toString("base64"), mimeType: i.mimeType })),
+            ],
+        };
+    }
+    catch (error) {
+        const message = error instanceof UserFacingError || error instanceof RangeError
+            ? error.message
+            : "Something went wrong in the Rigorup MCP. Try again; if it keeps failing, restart your AI tool.";
+        if (!(error instanceof UserFacingError))
+            console.error("[rigorup-mcp]", error instanceof Error ? error.name : "error");
+        return { content: [{ type: "text", text: `${header}\n\n${message}` }], isError: true };
+    }
+}
+async function signedInOrg(ctx) {
+    const status = await ctx.session.status();
+    if (!status.signedIn)
+        throw new SignedOutError("Not signed in to Rigorup. Run sign_in first.");
+    const org = status.profile.organizationId;
+    if (!org)
+        throw new UserFacingError("This account has no organisation, so it cannot save questions. Sign in with your Rigorup academic team account.");
+    return org;
+}
+/** Flags GET /tree adds; the rest is what PATCH /parts itself saves back (status, school and course included). */
+const LOAD_FLAGS = ["in_use", "locked", "live_assignments"];
+/** Who/when fields left out of what the AI reads, to keep it short. Kept when saving. */
+const NOISE = ["organization_id", "course_id", "user_id", "created_by", "created_at", "updated_at"];
+const without = (tree, keys) => Object.fromEntries(Object.entries(tree).filter(([k]) => !keys.includes(k)));
+/** The tree to save, as the backend's own parts edit saves it. */
+export function editableTree(tree) {
+    return without(tree, LOAD_FLAGS);
+}
+const MAX_QUESTION_TEXT = 60_000;
+export function questionReport(tree) {
+    const lines = [
+        `Question: ${tree.title?.trim() || "(no title)"} [${tree.id}]`,
+        `Status: ${tree.status ?? "unknown"}. updated_at: ${tree.updated_at}`,
+    ];
+    if (tree.locked)
+        lines.push("Locked: it is on a live assignment, so nothing about it can change until that closes.");
+    else if (tree.in_use)
+        lines.push("In use: students have answered it, so only text and marking can change (not marks or shape).");
+    else
+        lines.push("It can be changed with fix_question.");
+    const json = JSON.stringify(without(tree, [...LOAD_FLAGS, ...NOISE]), null, 2);
+    lines.push("", json.length > MAX_QUESTION_TEXT ? `${json.slice(0, MAX_QUESTION_TEXT)}\n… (cut: the question is very long)` : json);
+    return lines.join("\n");
+}
+const FIX_HINTS = {
+    stale: "Someone saved this question after you opened it. Call get_question again, apply the fix to the new version and send it again.",
+    question_in_use: "Students have answered this question: change only text, model answers and mark schemes, not marks or parts.",
+    question_in_live_assignment: "It is on a live assignment. Tell the reviewer; it can be fixed after the assignment closes.",
+};
+const MAX_TREES = 25;
+const nextStep = (env) => `Next: the reviewer opens the Teacher dashboard (${env}) → Question database, filters Draft, reviews and publishes.`;
+export function createServer(getContext, updates) {
+    const server = new McpServer({ name: "rigorup", version: VERSION }, { instructions: SERVER_INSTRUCTIONS });
+    /** Every tool reply; the first one after a newer release is found also carries the update notice. */
+    const runTool = (work) => run(getContext, work, () => updates?.takeNotice() ?? null);
+    let activeLogin = null;
+    server.registerTool("sign_in", {
+        title: "Sign in to Rigorup",
+        description: "Opens a Rigorup sign-in page in the reviewer's browser. The reviewer types their password there, never in chat. Returns at once; call whoami after the reviewer says they have signed in.",
+        annotations: { openWorldHint: true },
+    }, () => runTool(async (ctx) => {
+        if (!activeLogin) {
+            const login = await ctx.startLogin();
+            activeLogin = login;
+            void login.done.then(() => {
+                if (activeLogin === login)
+                    activeLogin = null;
+            });
+        }
+        ctx.openBrowser(activeLogin.url);
+        return `A sign-in page is open in the browser. If it did not open, open this link on this computer:\n${activeLogin.url}\n\nAsk the reviewer to sign in there with their Rigorup academic team account, then call whoami. The page closes after 5 minutes.`;
+    }));
+    server.registerTool("whoami", {
+        title: "Who is signed in",
+        description: "Shows which Rigorup account and environment the tools use, and whether a plugin update is out. Does not call the Rigorup backend.",
+        annotations: { readOnlyHint: true },
+    }, () => run(getContext, async (ctx) => {
+        const status = await ctx.session.status();
+        if (!status.signedIn)
+            return "Not signed in. Call sign_in.";
+        const p = status.profile;
+        return `Signed in as ${p.email ?? p.phone ?? p.userId} (${p.role}).`;
+    }, () => updates?.takeNotice(true) ?? null));
+    server.registerTool("sign_out", {
+        title: "Sign out of Rigorup",
+        description: "Signs out and removes the saved sign-in from this computer.",
+        annotations: { destructiveHint: false, idempotentHint: true },
+    }, () => runTool(async (ctx) => {
+        activeLogin?.close();
+        activeLogin = null;
+        await ctx.session.signOut();
+        return "Signed out. The saved sign-in was removed from this computer.";
+    }));
+    server.registerTool("get_course_tree", {
+        title: "Get course topics",
+        description: "Lists a course's modules, sub-modules and micro-modules with their ids. Put these ids in module_id, sub_module_id and micro_module_id.",
+        inputSchema: { course },
+        annotations: { readOnlyHint: true, openWorldHint: true },
+    }, ({ course }) => runTool(async (ctx) => {
+        const tree = await ctx.api.getCourseTree(await resolveCourse(ctx, course));
+        const subs = tree.modules.flatMap((m) => m.sub_modules);
+        const micros = subs.flatMap((s) => s.micro_modules);
+        const lines = [
+            `Course: ${tree.course_name ?? "(no title)"} [${tree.course_id}]`,
+            `${tree.modules.length} modules, ${subs.length} sub-modules, ${micros.length} micro-modules.`,
+            "",
+        ];
+        for (const m of tree.modules) {
+            lines.push(`- Module: ${m.title ?? "(no title)"} [${m.id}]`);
+            for (const s of m.sub_modules) {
+                lines.push(`  - Sub-module: ${s.title ?? "(no title)"} [${s.id}]`);
+                for (const mm of s.micro_modules)
+                    lines.push(`    - Micro-module: ${mm.title ?? "(no title)"} [${mm.id}]`);
+            }
+        }
+        return lines.join("\n");
+    }));
+    server.registerTool("find_course", {
+        title: "Find a course by name",
+        description: "Lists the courses of the reviewer's school whose title has every word given, with their ids. Other tools also take the course name directly; use this when the reviewer is unsure of the exact name.",
+        inputSchema: { name: z.string().min(1).max(200).describe('Part of the course title, e.g. "IGCSE Biology".') },
+        annotations: { readOnlyHint: true, openWorldHint: true },
+    }, ({ name }) => runTool(async (ctx) => {
+        const rows = await ctx.api.findCourses(await signedInOrg(ctx), name);
+        if (!rows.length)
+            return `No course of this account's school has a title with "${name.trim()}". Try fewer words.`;
+        return [`${rows.length}${rows.length === 20 ? "+ (first 20)" : ""} courses:`, ...rows.map(courseLine)].join("\n");
+    }));
+    server.registerTool("get_question", {
+        title: "Open a question",
+        description: "Opens a saved question with all its parts, part ids, marks and mark schemes, by its id or link from the Teacher dashboard. Given words instead of an id, lists the questions whose title has them (newest first) and opens it when only one matches. Use before fix_question.",
+        inputSchema: {
+            question: z.string().min(1).max(2000).describe("Question id or link, or words from its title."),
+            course: course.optional().describe("Only search this course (name, link or id). Not needed with an id."),
+        },
+        annotations: { readOnlyHint: true, openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        let id = idIn(args.question);
+        if (!id) {
+            const org = await signedInOrg(ctx);
+            const courseId = args.course ? await resolveCourse(ctx, args.course) : undefined;
+            const rows = await ctx.api.findQuestions(org, args.question, courseId);
+            if (!rows.length)
+                return `No question title has "${args.question.trim()}"${courseId ? " in that course" : ""}. Try fewer words, or paste the question id.`;
+            if (rows.length > 1) {
+                return [
+                    `${rows.length}${rows.length === 20 ? "+ (newest 20)" : ""} questions match. Ask the reviewer which one, then call get_question with its id:`,
+                    ...rows.map((r) => `- ${r.title?.trim() || "(no title)"} (${[r.question_type, r.status].filter(Boolean).join(", ")}) [${r.id}]`),
+                ].join("\n");
+            }
+            id = rows[0].id;
+        }
+        const tree = await ctx.api.getQuestion(id);
+        if (!tree)
+            throw new UserFacingError("That question was not found, or this account cannot see it. Check the id.");
+        return questionReport(tree);
+    }));
+    server.registerTool("fix_question", {
+        title: "Fix a saved question",
+        description: "Changes a saved question in place. Always call get_question first and show the reviewer what will change. " +
+            "Use parts for text, marks, model answers and mark schemes (ids from get_question; leave a field out to keep it). " +
+            "Use tree only to change the question's shape (add, remove or reorder parts, change a type or options): send the whole tree from get_question with its ids kept, edited. " +
+            "Send if_updated_at exactly as get_question showed it, so a change made by someone else in between is not overwritten.",
+        inputSchema: {
+            question: z.string().min(1).max(2000).describe("Question id or link."),
+            if_updated_at: z.string().min(1).max(100).describe("updated_at as shown by get_question."),
+            parts: z
+                .array(z.object({
+                id: z.string().describe("The question's or a part's id from get_question."),
+                content: z.string().min(1).optional(),
+                points: z.number().int().min(0).max(1000).optional().describe("Only on a part without parts of its own."),
+                own_points: z.number().int().min(0).max(1000).optional().describe("Only on a node with parts that has its own answer."),
+                explanation: z.string().nullable().optional().describe("Model answer; null clears it."),
+                marking_scheme: z.array(z.unknown()).optional(),
+                rubric_extras: z.record(z.string(), z.unknown()).optional(),
+            }))
+                .min(1)
+                .max(500)
+                .optional(),
+            tree: treeNode.optional().describe("The whole edited tree, ids kept. Only for shape changes."),
+        },
+        annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        const id = idIn(args.question);
+        if (!id)
+            throw new UserFacingError("Send the question id (get_question shows it).");
+        if (!args.parts === !args.tree)
+            throw new UserFacingError("Send either parts (text, marks, marking) or tree (shape changes), not both and not neither.");
+        await signedInOrg(ctx);
+        let outcome;
+        if (args.parts) {
+            outcome = await ctx.api.editParts(id, { if_updated_at: args.if_updated_at, parts: args.parts });
+        }
+        else {
+            const tree = editableTree(args.tree);
+            if (String(tree.id ?? "").toLowerCase() !== id)
+                throw new UserFacingError("The tree must keep the question's own id (from get_question).");
+            outcome = await ctx.api.updateTree({ if_updated_at: args.if_updated_at, tree });
+        }
+        if (outcome.ok) {
+            const out = ["Saved. The question was changed in place (same id, same status)."];
+            if (outcome.warnings.length)
+                out.push("", "Warnings:", ...outcome.warnings.map((w) => `- ${w}`));
+            out.push("", "Call get_question again before another fix: updated_at has changed.");
+            return out.join("\n");
+        }
+        const hint = FIX_HINTS[outcome.reason ?? ""];
+        throw new UserFacingError(["Not saved: " + outcome.message, ...outcome.problems.map((p) => `- ${p.path ?? "question"}: ${p.error}`), ...(hint ? ["", hint] : [])].join("\n"));
+    }));
+    server.registerTool("read_pdf", {
+        title: "Read a PDF",
+        description: `Reads pages of a PDF on this computer: the text of each page and, with images=true, a picture of each page so you can see diagrams, tables and layout. Up to ${MAX_PAGES_WITH_IMAGES} pages with images or ${MAX_PAGES_TEXT_ONLY} without per call; call again with the next from_page for more. Use the page pictures to find the box of a diagram for crop_pdf_picture.`,
+        inputSchema: {
+            path: pdfPath,
+            from_page: z.number().int().min(1).default(1),
+            to_page: z.number().int().min(1).optional(),
+            images: z.boolean().default(true).describe("Include a picture of each page."),
+        },
+        annotations: { readOnlyHint: true },
+    }, (args) => runTool(async () => {
+        const read = await readPdf(args.path, args.from_page, args.to_page, args.images);
+        const first = read.pages[0].number;
+        const last = read.pages.at(-1).number;
+        const text = [
+            `${read.path}: pages ${first}–${last} of ${read.pageCount}.${last < read.pageCount ? ` Next: from_page ${last + 1}.` : ""}`,
+            ...read.pages.map((p) => `\n--- Page ${p.number} ---\n${p.text || "(no text on this page: it may be a scan; use the picture)"}`),
+        ].join("\n");
+        const images = read.pages.flatMap((p) => (p.image ? [{ data: p.image, mimeType: "image/jpeg" }] : []));
+        return images.length ? { text: `${text}\n\nThe page pictures follow in page order.`, images } : text;
+    }));
+    server.registerTool("crop_pdf_picture", {
+        title: "Crop a picture from a PDF",
+        description: "Cuts a diagram, graph or table picture out of a PDF page and uploads it to Rigorup, returning the link to put in a question (image_url, images, base_image, or a mark scheme picture). The box is in fractions of the page, from the top-left corner (0 to 1). Check the returned preview: if it cuts off part of the picture or includes question text, crop again with a better box.",
+        inputSchema: {
+            path: pdfPath,
+            page: z.number().int().min(1),
+            box: z
+                .object({ left: z.number().min(0).max(1), top: z.number().min(0).max(1), right: z.number().min(0).max(1), bottom: z.number().min(0).max(1) })
+                .describe("e.g. {left: 0.1, top: 0.35, right: 0.9, bottom: 0.62}"),
+            upload: z.boolean().default(true).describe("false: only show the preview, to check the box first."),
+        },
+        annotations: { openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        const crop = await cropPdf(args.path, args.page, args.box);
+        const size = `${crop.width}×${crop.height} px`;
+        const preview = [{ data: crop.preview, mimeType: "image/png" }];
+        if (!args.upload)
+            return { text: `Preview of page ${args.page} (${size}). Nothing uploaded. Call again with upload true when the box is right.`, images: preview };
+        const url = await ctx.api.uploadPicture(crop.png);
+        return { text: `Uploaded the picture from page ${args.page} (${size}).\nLink: ${url}\nCheck the preview below; if the box is wrong, crop again and use the new link.`, images: preview };
+    }));
+    server.registerTool("save_questions", {
+        title: "Save single questions as drafts",
+        description: "Saves questions without parts (multiple_choice, multi_select, open_ended) to the course as drafts for the reviewer. The backend checks them; each group of up to 200 is saved all or nothing, and problems come back by key. Every call creates new drafts, so after a partial save send only the questions that were not saved.",
+        inputSchema: {
+            course,
+            source: z
+                .enum(["ai_generated", "pdf_mapping"])
+                .default("ai_generated")
+                .describe("ai_generated: new questions written from a resource. pdf_mapping: questions copied from a paper (needed for passages)."),
+            questions: z.array(rowSchema).min(1).max(2000),
+            passages: z
+                .array(z.object({ key: z.string().min(1).max(100), content: z.string().min(1) }))
+                .max(500)
+                .default([])
+                .describe("Shared reading passages; questions point to one with passage_key. Only with source pdf_mapping."),
+        },
+        annotations: { destructiveHint: false, openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        if (args.passages.length && args.source !== "pdf_mapping")
+            throw new UserFacingError("Passages can only be saved with source pdf_mapping.");
+        const rows = args.questions;
+        const pictures = rows.flatMap((row, i) => pictureProblems(row, ctx.config.supabaseUrl, keyOf(row, i)));
+        if (pictures.length)
+            throw new UserFacingError(`Nothing saved. Fix these pictures first:\n${pictures.slice(0, 40).map((p) => `- ${p}`).join("\n")}`);
+        const groups = groupRows(rows, args.passages);
+        await signedInOrg(ctx);
+        const courseId = await resolveCourse(ctx, args.course);
+        const results = [];
+        let stopped = null;
+        for (const group of groups) {
+            if (stopped) {
+                results.push({ group, outcome: { ok: false, problems: [], message: stopped, stopped: true } });
+                continue;
+            }
+            let outcome;
+            try {
+                outcome = await ctx.api.importQuestions({
+                    source: args.source,
+                    course_id: courseId,
+                    upload_id: randomUUID(),
+                    status: "draft",
+                    questions: group.rows,
+                    passages: group.passages,
+                });
+            }
+            catch (error) {
+                // Nothing saved yet: report the error as is. Otherwise say what was saved and what was not.
+                if (!(error instanceof UserFacingError) || !results.some((r) => r.outcome.ok))
+                    throw error;
+                stopped = `not sent: ${error.message}`;
+                results.push({ group, outcome: { ok: false, problems: [], message: stopped, stopped: true } });
+                continue;
+            }
+            results.push({ group, outcome });
+        }
+        const report = importReport(results, rows.length);
+        return report.failed ? report.text : `${report.text}\n\n${nextStep(ctx.config.env)}`;
+    }));
+    server.registerTool("save_question_trees", {
+        title: "Save questions with parts as drafts",
+        description: `Saves exam questions with parts ((a), (b)(i)…), mark schemes, pictures and drawing parts to the course as drafts. Up to ${MAX_TREES} questions per call; each question is saved on its own, so one refusal does not stop the others. Every call creates new drafts: after a partial save, send only the refused questions.`,
+        inputSchema: {
+            course,
+            questions: z
+                .array(z.object({
+                tree: treeNode.describe("The question: root node with type, title, content and parts (see the question rules)."),
+                passage: z.object({ content: z.string().min(1) }).optional().describe("A shared source text or extract the question uses."),
+            }))
+                .min(1)
+                .max(MAX_TREES),
+        },
+        annotations: { destructiveHint: false, openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        const name = (tree, i) => typeof tree.title === "string" && tree.title.trim() ? tree.title.trim().slice(0, 80) : `question ${i + 1}`;
+        const before = [];
+        args.questions.forEach(({ tree }, i) => {
+            const missing = ["type", "title"].filter((k) => typeof tree[k] !== "string" || !tree[k].trim());
+            if (missing.length)
+                before.push(`- ${name(tree, i)}: the question needs ${missing.join(" and ")}`);
+            before.push(...pictureProblems(tree, ctx.config.supabaseUrl, name(tree, i)).map((p) => `- ${p}`));
+        });
+        if (before.length)
+            throw new UserFacingError(`Nothing saved. Fix these first:\n${before.slice(0, 60).join("\n")}`);
+        const org = await signedInOrg(ctx);
+        const courseId = await resolveCourse(ctx, args.course);
+        const saved = [];
+        const refused = [];
+        const warnings = [];
+        for (const [i, item] of args.questions.entries()) {
+            const label = name(item.tree, i);
+            try {
+                const outcome = await ctx.api.saveTree({
+                    organization_id: org,
+                    course_id: courseId,
+                    status: "draft",
+                    tree: freshTree(item.tree),
+                    ...(item.passage ? { passage: { content: item.passage.content } } : {}),
+                });
+                if (outcome.ok) {
+                    saved.push(`- ${label}${outcome.id ? ` [${outcome.id}]` : ""}`);
+                    warnings.push(...outcome.warnings.map((w) => `- ${label}: ${w}`));
+                }
+                else {
+                    refused.push(`- ${label}: ${outcome.message}`, ...outcome.problems.map((p) => `  - ${p.path ?? "question"}: ${p.error}`));
+                }
+            }
+            catch (error) {
+                if (!(error instanceof UserFacingError))
+                    throw error;
+                if (!saved.length && !refused.length)
+                    throw error;
+                const rest = args.questions.slice(i).map((q, j) => name(q.tree, i + j));
+                refused.push(`- Stopped: ${error.message}`, `  Not sent: ${rest.join("; ")}`);
+                break;
+            }
+        }
+        const out = [`Saved ${saved.length} of ${args.questions.length} questions as drafts.`, ...saved];
+        if (warnings.length)
+            out.push("", "Warnings:", ...warnings.slice(0, 40));
+        if (refused.length)
+            out.push("", "Not saved (fix these and send only them again):", ...refused.slice(0, 120));
+        else
+            out.push("", nextStep(ctx.config.env));
+        return out.join("\n");
+    }));
+    server.registerPrompt("create_questions", {
+        title: "Create questions from a resource PDF",
+        description: "Write new multiple-choice questions for a sub-module from a resource PDF (e.g. a Save My Exams module) and save them as drafts.",
+        argsSchema: {
+            course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
+            pdf: z.string().optional().describe("Full path of the resource PDF (or attach it in chat)"),
+            sub_module: z.string().optional().describe("Sub-module name (leave empty to take it from the PDF)"),
+            count: z.string().optional().describe("How many questions (default 55)"),
+            notes: z.string().optional().describe("Anything else for the AI"),
+        },
+    }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: createQuestionsPrompt(args) } }] }));
+    server.registerPrompt("import_exam_questions", {
+        title: "Import a past paper",
+        description: "Copy a past paper's questions (and its mark scheme, if you have it) into the course as drafts, with parts, pictures and marks.",
+        argsSchema: {
+            course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
+            paper: z.string().optional().describe("Full path of the question paper PDF (or attach it in chat)"),
+            mark_scheme: z.string().optional().describe("Full path of the mark scheme PDF, if you have one"),
+            notes: z.string().optional().describe("e.g. which questions to import, or anything else for the AI"),
+        },
+    }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: importExamPrompt(args) } }] }));
+    server.registerPrompt("fix_question", {
+        title: "Fix a saved question",
+        description: "Open a saved question by id, link or title, show the change, and save it in place.",
+        argsSchema: {
+            question: z.string().optional().describe("Question id, link or words from its title (or say it in chat)"),
+            fix: z.string().optional().describe("What is wrong, or what to change (or say it in chat)"),
+        },
+    }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: fixQuestionPrompt(args) } }] }));
+    return server;
+}
+//# sourceMappingURL=server.js.map

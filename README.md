@@ -1,0 +1,69 @@
+# Rigorup plugin for Antigravity
+
+Create questions and import past papers into Rigorup as drafts, with your own AI.
+Works on Windows and Mac.
+
+This build talks to the **Rigorup production** environment. Every tool reply starts with
+the environment name, so you always know where questions are saved.
+
+## Install (once)
+
+You need:
+
+- **Git**: https://git-scm.com/downloads
+- **Node.js 22.13 or newer** (the LTS version is fine): https://nodejs.org
+- **Antigravity**, with the `agy` command available in a terminal
+- Read access to this repository (ask the Rigorup team)
+
+Then:
+
+1. **Close Antigravity completely.**
+2. Open a terminal (PowerShell on Windows, Terminal on Mac), go to the folder where
+   you want to keep the plugin (for example your Documents folder), and run:
+
+   ```sh
+   git clone https://github.com/Rigorupp/Mcp.git rigorup-plugin
+   ```
+
+   The first time, a browser window asks you to sign in to GitHub.
+3. Install it:
+   - **Windows:** open the `rigorup-plugin` folder and double-click **update.cmd**.
+   - **Mac:** run `./rigorup-plugin/update.sh`
+4. Open Antigravity and say **"sign in to Rigorup"**. A sign-in page opens in your
+   browser: use your Rigorup email and password there, never in the chat.
+
+Nothing else to set up: the Rigorup addresses are already inside the plugin.
+Keep the `rigorup-plugin` folder: updates run from it.
+
+## Update
+
+When a new version is out, the plugin tells you in Antigravity (in the first reply
+of a session, and whenever you ask "who am I signed in as").
+
+1. **Close Antigravity completely.**
+2. Run the same script again:
+   - **Windows:** double-click **update.cmd** in the `rigorup-plugin` folder.
+   - **Mac:** run `./rigorup-plugin/update.sh`
+3. Open Antigravity again. You stay signed in.
+
+## Use
+
+- *Create 20 questions for Photosynthesis from C:\SME\photosynthesis.pdf in IGCSE Biology*
+- *Import C:\Papers\p2.pdf with its mark scheme C:\Papers\p2-ms.pdf into IGCSE Biology*
+- *Fix question "Falling ball": part (b) is worth 3 marks*
+
+Everything is saved as a **draft**. Review and publish it on the Teacher dashboard:
+Question database, filter Draft.
+
+## Problems
+
+- **"Antigravity is open"**: close every Antigravity window (on Mac, Cmd+Q), then
+  run the script again.
+- **"node is not recognized" or "agy was not found"**: install it, open a new
+  terminal, and run the script again.
+- **"Could not download the update"**: check the internet connection. If GitHub
+  asks you to sign in, sign in with the account that has access to this repository.
+- **The tools don't show up**: Antigravity was open during install. Close it fully
+  and run the script again.
+- **"This tool is for the academic team"**: the account is a student account. Sign
+  in with your teacher or admin account.

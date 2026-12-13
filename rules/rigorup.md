@@ -1,0 +1,10 @@
+---
+trigger: model_decision
+description: Creating, importing or saving Rigorup questions
+---
+
+# Rigorup questions
+
+When the user asks to create, import or save Rigorup questions, use the rigorup MCP tools and the rigorup-questions skill.
+Questions are saved as drafts only; a reviewer publishes them from the Teacher dashboard -> Question database (filter Draft).
+Never ask for the Rigorup password in chat: sign_in opens a local sign-in page.

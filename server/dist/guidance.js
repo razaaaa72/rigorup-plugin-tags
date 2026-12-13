@@ -1,0 +1,214 @@
+/**
+ * Instructions the AI reads. The rules mirror the backend checks (backend/app/services/question_import.py for rows,
+ * the save_question_tree database function for trees) so most questions pass first time.
+ * skills/rigorup-questions/SKILL.md is written from skillMarkdown() by `npm run skill`; a test keeps them in step.
+ */
+export const SERVER_INSTRUCTIONS = `Rigorup MCP helps the Rigorup academic team put questions into a Rigorup course as drafts, using their own AI.
+Three jobs:
+1. New multiple-choice questions written from a resource PDF (prompt create_questions): read_pdf -> write -> save_questions.
+2. Past papers and exam-style questions with parts, mark schemes and pictures (prompt import_exam_questions): read_pdf -> crop_pdf_picture for each diagram -> save_question_trees (questions with parts) or save_questions (single questions).
+3. Fixing a saved question (prompt fix_question): get_question (by id, link or title words) -> show the reviewer the change -> fix_question.
+Always start with whoami (sign_in if needed) and get_course_tree for the module ids.
+A course can be given by its name, link or id. If a tool lists several matching courses, ask the reviewer which one and use its id from then on.
+Everything is saved as a draft. The reviewer then opens the Teacher dashboard -> Question database, filters Draft, reviews and publishes.
+Every save creates new drafts: after a partial save, send only what was not saved, never the whole set again.
+Never ask the reviewer for their password in chat: sign_in opens a local sign-in page for that.
+Every result starts with the Rigorup environment (test or production); mention it when you report back.`;
+export const QUESTION_RULES = `## Single questions (save_questions)
+One object per question:
+- key: short unique id, e.g. "q1". Problems come back by key.
+- title: short descriptive title that does not give the answer away.
+- content: the question text.
+- question_type: "multiple_choice" (one correct answer), "multi_select" (more than one) or "open_ended".
+- answer_options: [{"text": "..."}, ...] in A, B, C, D order. No empty or repeated options. [] for open_ended.
+- correct_answers: positions of the correct options, counting from 0 (A = 0, B = 1, C = 2, D = 3). Exactly one for multiple_choice.
+- difficulty: "easy", "medium" or "hard".
+- explanation: the worked reasoning (see the prompt for the team's format).
+- module_id, sub_module_id, micro_module_id: ids from get_course_tree. Give the most specific one you can; set all three when you know them.
+- tags_jsonb: a list of lowercase strings.
+- image_url (optional): a link from crop_pdf_picture.
+- open_ended only: points (whole number) and the mark scheme fields listed under "Mark schemes".
+- passage_key (optional, source "pdf_mapping" only): the key of a shared passage in passages: [{"key": "p1", "content": "..."}]. Every passage must be used by at least one question.
+No other fields: the backend refuses unknown ones.
+
+## Questions with parts (save_question_trees)
+Send each exam question as a tree. The root node:
+- type: "composite" when the question is only a stem with parts; otherwise the type of its own answer.
+- title: short descriptive title, e.g. "Forces on a falling ball".
+- content: the stem (the text before the first part). May be "" for a composite with no stem.
+- module_id, sub_module_id, micro_module_id: ids from get_course_tree. Parts take them from the root unless they set their own.
+- difficulty: "easy", "medium" or "hard"; tags_jsonb: a list of lowercase strings.
+- images: [{"url": "<link from crop_pdf_picture>"}] for pictures that belong to the stem.
+- parts: the parts, in paper order.
+Each part:
+- part_label: "a", "b", "i", "ii"... without brackets. Unique among its siblings.
+- type: "open_ended", "multiple_choice", "multi_select", "drawing" or "composite" (a part that only holds sub-parts).
+- content: the part's own text only. Never repeat the stem.
+- points: the marks printed for the part (whole number). A part that has its own answer and sub-parts uses own_points for its own marks instead; a composite has neither.
+- images: [{"url": "..."}] for pictures that belong to this part.
+- multiple_choice / multi_select: answer_options [{"text": "..."}] and correct_answers (positions from 0).
+- open_ended and drawing: a rubric (see "Mark schemes").
+- drawing (plot, sketch, draw, label, complete a diagram): response_spec {"task": "plot" | "sketch" | "draw" | "label" | "complete_diagram", "base_image": "<link from crop_pdf_picture, if the student draws on a printed grid or diagram>", "instructions": "..."}. A drawing part has no parts.
+- parts: sub-parts, same format. At most 4 levels deep and 200 nodes in one question.
+A shared source text, case study or extract goes once in passage: {"content": "..."} beside the tree, not in the question text.
+Do not use fill_blank, matching or grid: write them as open_ended with the mark scheme instead.
+
+## Mark schemes
+On every open_ended and drawing part (for save_questions, put these fields on the row instead of inside rubric):
+"rubric": {
+  "marking_scheme": [{"description": "one creditworthy point", "marks": 1, "ao": "AO1"}, ...],
+  "rubrics_and_instructions": [{"text": "a marking note, e.g. Award at most 3 marks."}],
+  "rubric_extras": {"also_accept": ["..."], "do_not_accept": ["..."], "indicative_content": ["..."]},
+  "rubric_source": "uploaded" or "ai_drafted",
+  "command_word": "Explain"
+}
+- From a real mark scheme: copy its points one per item with their marks, and set rubric_source "uploaded".
+- No mark scheme: write one yourself from the syllabus and the marks, and set rubric_source "ai_drafted" so the reviewer checks it.
+- The marks of the items should add up to the part's points. If the scheme lists more creditworthy points than marks, add a note "Award at most N marks."
+- ao is optional; use it when the scheme or syllabus names the assessment objective.
+- Levels-of-response questions: put each level descriptor in rubrics_and_instructions ("Level 3 (5–6 marks): ...") and the indicative content in indicative_content.
+- explanation (optional): a model answer.
+
+## Pictures
+- Every diagram, graph, table picture or photo a student needs must be cropped with crop_pdf_picture and its link put on the node that shows it. Never put a link you did not get from crop_pdf_picture.
+- Find the box on the page picture from read_pdf. Include axis labels, keys and the figure's own labels; leave out the question text, the figure number line and the marks.
+- Check the preview crop_pdf_picture returns. If something is cut off or extra text is in it, crop again (use upload false to try a box without uploading).
+- A table that is text can be written as a Markdown table in content instead of a picture.
+
+## Maths and formatting
+- Inline maths: \\( x^2 + 1 \\) or $x^2 + 1$. Display maths: \\[ ... \\] or $$ ... $$. Use one kind of marker per expression; never mark twice like $\\(x\\)$.
+- Every \\( has a \\), every \\[ has a \\], every $$ is closed.
+- Tables: a Markdown table (header row, a | --- | separator row, every row starting and ending with |) with a blank line before and after, or \\begin{array}; never \\begin{tabular}.
+- Write chemical formulae and units exactly, e.g. H\\(_2\\)O, m/s\\(^2\\).
+- Plain characters only: no broken or replacement characters (�).`;
+/**
+ * A prompt value, or what to do without it. Clients such as Antigravity run a prompt
+ * without asking for its arguments, so every one of them can be missing.
+ */
+function given(value, fallback) {
+    return value?.trim() || fallback;
+}
+const ASK_COURSE = "named in my message (its name, link or id; if I haven't given one, ask me for it before doing anything else)";
+const ASK_PDF = "I attached or named in my message (if there is none, ask me for the full path before doing anything else)";
+export function createQuestionsPrompt(args) {
+    const count = Number.parseInt(args.count ?? "", 10);
+    const n = Number.isFinite(count) && count > 0 ? count : 55;
+    const sequence = n === 55
+        ? `Generate exactly 55 unique questions in this exact difficulty order:
+- 1–11 easy (11), 12–22 medium (11), 23–33 hard (11), 34–37 easy (4), 38–44 medium (7), 45–55 hard (11).
+Totals: 15 easy, 18 medium, 22 hard.`
+        : `Generate exactly ${n} unique questions, about 27% easy, 33% medium and 40% hard, in mixed runs rather than one block per difficulty.`;
+    return `Create multiple-choice questions for the Rigorup course ${given(args.course, ASK_COURSE)} from the resource PDF ${given(args.pdf, ASK_PDF)}.
+Sub-module: ${args.sub_module?.trim() || "infer it from the PDF and tell me which one you chose"}.
+${args.notes?.trim() ? `Notes from the reviewer: ${args.notes.trim()}\n` : ""}
+Steps:
+1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
+2. Call get_course_tree with the course name, link or id (if it lists several courses, ask me which one). Find the sub-module (and micro-module, if one fits) and use their ids on every question. If none matches, stop and ask me.
+3. Read the whole PDF with read_pdf (images false is enough for text; use images true for pages with tables or diagrams).
+4. Write the questions following the team rules and the question format below.
+5. Call save_questions with source "ai_generated". If some are refused, fix only those and send only those again.
+6. Tell me the environment, how many were saved, and any warnings.
+
+# Team rules
+
+## Role
+You are a senior British curriculum examination question designer and assessment specialist. Use the resource PDF as the only content reference. Every question must match the latest official syllabus, terminology, command words, cognitive demand and exam style of the course's qualification. Never copy a complete question from the PDF.
+
+## Qualification, level and tier
+- Generate only for the qualification (O Level, IGCSE, GCSE, AS, A Level) and, if the course name states one, the tier (Foundation, Higher, Core, Extended). Do not invent a tier.
+- Use only concepts, terms, command words, units and formulae of the latest specification. Nothing outside the syllabus and nothing that is not in the PDF.
+- Ignore PDF material for other levels, tiers or sub-modules.
+
+## Content
+- Stay within the sub-module and the PDF. Reuse the PDF's scenarios with changed wording or numbers, or write new scenarios grounded in it; never verbatim.
+- Every question tests a distinct concept, skill, calculation or variation.
+- Never mention the PDF or a source document in a question or explanation.
+- No questions that need a diagram, graph or picture: every question is self-contained text (and a Markdown table where useful).
+- Never use the phrase "Critical Thinking".
+
+## Count and difficulty
+${sequence}
+- Easy (AO1): recall, definitions, direct single-step calculations. Exactly 1 logical step.
+- Medium (AO2): application, interpretation, choosing a method. 2 to 3 steps.
+- Hard (AO3): multi-step reasoning, evaluation, combining concepts, unfamiliar scenarios. At least 3 steps; not solvable by substitution alone.
+
+## Table questions
+- About 15% of questions use a table; up to 30% only when the sub-module is about data, results, comparisons or classifications. Spread them out.
+- The table must be needed to answer. Data complete, consistent and accurate.
+- Put the table inside content: the context sentence, a blank line, the Markdown table (header row, | --- | separator, rows all with the same number of columns, no | or line breaks inside a cell), a blank line, then the question.
+
+## Solve first
+For every question: pick an unused syllabus point; write the title and stem; solve it completely and check every number, unit, sign and rounding; write the explanation; then write 4 options with realistic misconceptions as distractors and put the correct one in its planned position; check that exactly one option is correct and matches the explanation.
+
+## Explanation
+One string, each item on its own line (\\n between lines):
+1. Steps: "Step 1: ..." (easy 1 step, medium 2–3, hard 3 or more). Show the calculations; refer to table values. Plain-text maths, e.g. (15.7 - 12.5) / 12.5 x 100 = 25.6%.
+2. "Why other options are incorrect:" then one line per wrong option in letter order: "Option A is incorrect because ...".
+3. Last line: "Therefore, the correct answer is B. <exact option text>".
+
+## Options
+- Exactly 4 options (A–D), one unambiguously correct. No duplicates, overlapping ranges, "All of the above" or "None of the above".
+- Distractors are realistic student errors (inverted formula, unit error, misread table, confused concept) at the question's difficulty.
+- Spread the correct letter evenly across A–D, never the same letter twice in a row, no pattern.
+
+## Tags
+- Every question: the sub-module name in lowercase; if it has several words, also without spaces (e.g. "air pollution" and "airpollution").
+- Table questions also get "table" and "tablebasedquestion"; other questions never do.
+
+## Final check before saving
+The exact count and difficulty order; every question has a title that does not reveal the answer; zero content outside the syllabus or the PDF; table count and format; tags; explanation format and its last line matching the correct option; balanced answer letters; all maths correct.
+
+# Question format
+Map the team format to save_questions fields: "question" -> content, "options" A–D -> answer_options in that order, "correct_option" -> correct_answers (A = 0, B = 1, C = 2, D = 3), "difficulty" -> lowercase, "tags" -> tags_jsonb, number -> key ("q1", "q2", ...). question_type is "multiple_choice".
+
+${QUESTION_RULES}`;
+}
+export function importExamPrompt(args) {
+    const scheme = args.mark_scheme?.trim();
+    return `Import the questions of the paper ${given(args.paper, ASK_PDF)} into the Rigorup course ${given(args.course, ASK_COURSE)} as drafts.
+${scheme ? `Mark scheme: ${scheme}. Use it for every mark scheme and set rubric_source "uploaded".` : `If I attached or named a mark scheme in my message, use it for every mark scheme and set rubric_source "uploaded". Otherwise write one for every open_ended and drawing part from the syllabus and the marks, and set rubric_source "ai_drafted".`}
+${args.notes?.trim() ? `Notes from the reviewer: ${args.notes.trim()}\n` : ""}
+Steps:
+1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
+2. Call get_course_tree with the course name, link or id (if it lists several courses, ask me which one). Place each question under the most specific module, sub-module and micro-module that fits (set the ids on the root).
+3. Read the paper with read_pdf, a few pages at a time, with images true so you see the diagrams and layout.${scheme ? " Read the mark scheme the same way." : ""} Skip the cover page, instructions and blank pages.
+4. For every diagram, graph or picture a student needs, call crop_pdf_picture and check the preview.
+5. Write each question exactly as printed: same wording, numbers, part labels and marks. Do not rewrite, simplify or add to the questions. Leave out "[2]"-style marks from the text (they go in points), answer lines and dotted lines.
+6. Save. Questions with parts, mark schemes or pictures: save_question_trees, up to 10 questions per call, in paper order. A question that is only one multiple-choice item can go to save_questions with source "pdf_mapping".
+7. If some questions are refused, fix only those and send only those again. Never send saved questions again.
+8. Tell me the environment, how many questions were saved, which were refused and why, any warnings, and which mark schemes are AI-drafted.
+
+${QUESTION_RULES}`;
+}
+export function fixQuestionPrompt(args) {
+    return `Fix the Rigorup question ${given(args.question, "named in my message (its id, link or words from its title; if I haven't given one, ask me before doing anything else)")}.
+What to fix: ${given(args.fix, "as described in my message (if it isn't clear, ask me)")}.
+
+Steps:
+1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
+2. Call get_question. If it lists several questions, show them and ask me which one.
+3. If it is locked (on a live assignment), stop and tell me. If it is in use, change only text, model answers and mark schemes.
+4. Show me the change: for each part, before and after. Wait for my yes.
+5. Call fix_question with if_updated_at from get_question. Use parts for text, marks, model answers and mark schemes; use tree only when parts must be added, removed or reordered, or a type or options change.
+6. If it is refused as stale, call get_question again and redo the change on the new version. If it is refused as invalid, fix what it names and send again.
+7. Tell me the environment and what changed.
+
+${QUESTION_RULES}`;
+}
+/** The skill file for clients that read skills (Antigravity plugin, Claude Code). */
+export function skillMarkdown() {
+    return `---
+name: rigorup-questions
+description: Put questions into a Rigorup course as drafts with the rigorup MCP tools — new multiple-choice questions from a resource PDF (e.g. Save My Exams), or past papers with parts, mark schemes and pictures. Use when the reviewer asks to create, import or save Rigorup questions.
+---
+
+# Rigorup questions
+
+${SERVER_INSTRUCTIONS}
+
+For new questions from a resource PDF, use the create_questions prompt (it carries the team's generation rules). For past papers, use the import_exam_questions prompt. To fix a saved question, use the fix_question prompt.
+
+${QUESTION_RULES}
+`;
+}
+//# sourceMappingURL=guidance.js.map

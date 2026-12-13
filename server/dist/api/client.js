@@ -1,0 +1,288 @@
+import { randomBytes } from "node:crypto";
+import { z } from "zod";
+import { backendDetail, readJson, SignedOutError, UserFacingError } from "../errors.js";
+const named = z.object({ id: z.string(), title: z.string().nullish() });
+/** GET /api/mapping/course-tree/{course_id} (backend/app/routers/mapping.py). */
+export const courseTreeSchema = z.object({
+    course_id: z.string(),
+    course_name: z.string().nullish(),
+    total_nodes: z.number().optional(),
+    modules: z.array(named.extend({
+        sub_modules: z.array(named.extend({ micro_modules: z.array(named).default([]) })).default([]),
+    })),
+});
+/** One problem the backend found, as save_question_trees and the importer report it. */
+const problemErrorSchema = z.object({
+    path: z.string().nullish(),
+    code: z.string().nullish(),
+    error: z.string().catch("(no message)"),
+});
+const problemSchema = z.object({
+    index: z.number().nullish(),
+    label: z.string().nullish(),
+    errors: z.array(problemErrorSchema).default([]),
+});
+const importOkSchema = z.object({
+    ok: z.literal(true),
+    questions: z.array(z.object({ index: z.number().nullish(), id: z.string(), label: z.string().nullish(), created: z.boolean().nullish() })).default([]),
+    warnings: z.array(z.unknown()).nullish(),
+});
+const treeOkSchema = z.object({
+    ok: z.literal(true),
+    created: z.boolean().nullish(),
+    tree: z.object({ id: z.string() }).loose().nullish(),
+    warnings: z.array(z.unknown()).nullish(),
+});
+/** A course row the reviewer can see (Supabase `courses`, under the same row rules as the Teacher dashboard). */
+const courseRowSchema = z.object({
+    id: z.string(),
+    title: z.string().nullish(),
+    board: z.string().nullish(),
+    subject: z.string().nullish(),
+    qualification: z.string().nullish(),
+    tier: z.string().nullish(),
+    status: z.string().nullish(),
+});
+/** A top-level question row the reviewer can see. */
+const questionRowSchema = z.object({
+    id: z.string(),
+    title: z.string().nullish(),
+    status: z.string().nullish(),
+    question_type: z.string().nullish(),
+    course_id: z.string().nullish(),
+    created_at: z.string().nullish(),
+});
+/** GET /api/questions/{id}/tree: the question with its parts, plus whether it can still change. */
+const loadedTreeSchema = z
+    .object({
+    id: z.string(),
+    updated_at: z.string(),
+    status: z.string().nullish(),
+    course_id: z.string().nullish(),
+    title: z.string().nullish(),
+    in_use: z.boolean().default(false),
+    locked: z.boolean().default(false),
+})
+    .loose();
+/** Words for a PostgREST ilike filter: letters and digits only, so no filter syntax can get through. */
+export function searchWords(text) {
+    return [...new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 0))].slice(0, 6);
+}
+/** Turns a backend warning (a string or an object) into one readable line. */
+export function warningText(w) {
+    if (typeof w === "string")
+        return w;
+    if (w && typeof w === "object") {
+        const o = w;
+        const text = o.warning ?? o.message ?? o.error ?? o.code;
+        const where = o.label ?? o.path;
+        if (typeof text === "string")
+            return typeof where === "string" ? `${where}: ${text}` : text;
+    }
+    return JSON.stringify(w).slice(0, 300);
+}
+/** FastAPI sends a refusal as `detail`; the question functions put their own `{ok:false, ...}` object there. */
+function detailObject(body) {
+    const detail = body && typeof body === "object" ? body.detail : undefined;
+    return detail && typeof detail === "object" && !Array.isArray(detail) ? detail : null;
+}
+const REASONS = {
+    invalid: "The backend refused it as invalid.",
+    not_owner: "This account may not change that question.",
+    question_not_found: "That question was not found.",
+    stale: "Someone changed the question at the same time.",
+    question_in_use: "The question is in use.",
+    question_in_live_assignment: "The question is on a live assignment.",
+};
+/** Calls existing Rigorup endpoints and storage with the reviewer's own token. Nothing else. */
+export class ApiClient {
+    deps;
+    fetch;
+    constructor(deps) {
+        this.deps = deps;
+        this.fetch = deps.fetch ?? fetch;
+    }
+    async getCourseTree(courseId) {
+        const res = await this.call(`${this.deps.config.apiUrl}/api/mapping/course-tree/${courseId}`, () => ({ method: "GET" }), 30_000);
+        const body = await readJson(res);
+        if (!res.ok)
+            throw new UserFacingError(backendDetail(body, `Rigorup returned an error (${res.status}).`));
+        const parsed = courseTreeSchema.safeParse(body);
+        if (!parsed.success)
+            throw new UserFacingError("Rigorup sent an unexpected course tree. Try again.");
+        return parsed.data;
+    }
+    /** Saves a question bank's rows as drafts, all or nothing. A 422 comes back as problems, not as an error. */
+    async importQuestions(request) {
+        const res = await this.call(`${this.deps.config.apiUrl}/api/questions/import`, () => jsonInit(request), 120_000);
+        const body = await readJson(res);
+        if (res.ok) {
+            const parsed = importOkSchema.safeParse(body);
+            if (!parsed.success)
+                throw new UserFacingError("Rigorup saved the questions but sent an unexpected answer. Check the question database before saving again.");
+            return {
+                ok: true,
+                saved: parsed.data.questions.map((q) => ({ index: q.index ?? null, id: q.id, created: q.created !== false })),
+                warnings: (parsed.data.warnings ?? []).map(warningText),
+            };
+        }
+        if (res.status === 422) {
+            const detail = detailObject(body);
+            const problems = z.array(problemSchema).safeParse(detail?.questions);
+            if (problems.success && problems.data.length)
+                return { ok: false, problems: problems.data, message: "Nothing in this group was saved." };
+            return { ok: false, problems: [], message: backendDetail(body, "Rigorup could not read these questions.") };
+        }
+        throw new UserFacingError(backendDetail(body, `Rigorup returned an error (${res.status}).`));
+    }
+    /** Saves one question with its parts. A refusal (422/403/404/409) comes back as problems, not as an error. */
+    async saveTree(request) {
+        const res = await this.call(`${this.deps.config.apiUrl}/api/questions/tree`, () => jsonInit(request), 60_000);
+        return treeOutcome(res);
+    }
+    /** Replaces a question that exists, in place: the tree keeps its own id and its parts' ids. */
+    async updateTree(request) {
+        const res = await this.call(`${this.deps.config.apiUrl}/api/questions/tree`, () => jsonInit(request), 60_000);
+        return treeOutcome(res);
+    }
+    /** Changes text, marks and marking of some nodes of one question, all or nothing. */
+    async editParts(questionId, request) {
+        const res = await this.call(`${this.deps.config.apiUrl}/api/questions/${encodeURIComponent(questionId)}/parts`, () => ({ ...jsonInit(request), method: "PATCH" }), 60_000);
+        return treeOutcome(res);
+    }
+    /** One question with all its parts, or null when it doesn't exist or this account can't see it. */
+    async getQuestion(questionId) {
+        const res = await this.call(`${this.deps.config.apiUrl}/api/questions/${encodeURIComponent(questionId)}/tree`, () => ({ method: "GET" }), 30_000);
+        const body = await readJson(res);
+        if (res.status === 404 || res.status === 422)
+            return null;
+        if (!res.ok)
+            throw new UserFacingError(backendDetail(body, `Rigorup returned an error (${res.status}).`));
+        const parsed = loadedTreeSchema.safeParse(body);
+        if (!parsed.success)
+            throw new UserFacingError("Rigorup sent an unexpected question. Try again.");
+        return parsed.data;
+    }
+    /** Courses of the reviewer's school whose title has every word, read as the Teacher dashboard reads them. */
+    async findCourses(organizationId, name) {
+        const params = new URLSearchParams({
+            select: "id,title,board,subject,qualification,tier,status",
+            organization_id: `eq.${organizationId}`,
+            order: "title.asc",
+            limit: "20",
+        });
+        titleFilter(params, name);
+        return this.rest("courses", params, z.array(courseRowSchema));
+    }
+    /** Top-level questions of the reviewer's school whose title has every word, newest first. */
+    async findQuestions(organizationId, title, courseId) {
+        const params = new URLSearchParams({
+            select: "id,title,status,question_type,course_id,created_at",
+            organization_id: `eq.${organizationId}`,
+            parent_id: "is.null",
+            order: "created_at.desc",
+            limit: "20",
+        });
+        if (courseId)
+            params.set("course_id", `eq.${courseId}`);
+        titleFilter(params, title);
+        return this.rest("questions", params, z.array(questionRowSchema));
+    }
+    /** A read through Supabase REST under the reviewer's own row rules (RLS), like the Teacher dashboard. */
+    async rest(table, params, schema) {
+        const res = await this.call(`${this.deps.config.supabaseUrl}/rest/v1/${table}?${params.toString()}`, () => ({ method: "GET" }), 30_000, "rest");
+        const body = await readJson(res);
+        if (!res.ok)
+            throw new UserFacingError(`Rigorup could not search ${table} (error ${res.status}).`);
+        const parsed = schema.safeParse(body);
+        if (!parsed.success)
+            throw new UserFacingError(`Rigorup sent unexpected ${table}. Try again.`);
+        return parsed.data;
+    }
+    /**
+     * Uploads a PNG to the question-images bucket under the reviewer's own folder, as the Teacher
+     * dashboard does (Teacher/src/lib/uploads/paperPicture.ts), and returns its public link.
+     */
+    async uploadPicture(png) {
+        const status = await this.deps.session.status();
+        if (!status.signedIn)
+            throw new SignedOutError("Not signed in to Rigorup. Run sign_in first.");
+        const path = `${status.profile.userId}/${Date.now()}-mcp-${randomBytes(4).toString("hex")}.png`;
+        const base = `${this.deps.config.supabaseUrl}/storage/v1/object`;
+        const res = await this.call(`${base}/question-images/${path}`, () => ({ method: "POST", body: new Uint8Array(png), headers: { "Content-Type": "image/png", "x-upsert": "false", "Cache-Control": "3600" } }), 60_000, "storage");
+        if (!res.ok) {
+            const body = await readJson(res);
+            const raw = body && typeof body === "object" ? body.message : undefined;
+            const message = typeof raw === "string" ? raw : `error ${res.status}`;
+            throw new UserFacingError(`Rigorup storage refused the picture: ${message.slice(0, 300)}`);
+        }
+        return `${base}/public/question-images/${path}`;
+    }
+    /** Sends once; on an expired sign-in, refreshes and sends once more. A second refusal signs the reviewer out. */
+    async call(url, init, timeoutMs, auth = "backend") {
+        let res = await this.send(url, init(), await this.deps.session.getAccessToken(), timeoutMs, auth);
+        if (await isExpired(res, auth)) {
+            res = await this.send(url, init(), await this.deps.session.forceRefresh(), timeoutMs, auth);
+            if (await isExpired(res, auth)) {
+                await this.deps.session.expire();
+                throw new SignedOutError();
+            }
+        }
+        return res;
+    }
+    async send(url, init, token, timeoutMs, auth) {
+        const headers = {
+            ...init.headers,
+            Authorization: `Bearer ${token}`,
+            Accept: "application/json",
+        };
+        if (auth !== "backend")
+            headers.apikey = this.deps.config.supabaseAnonKey;
+        try {
+            return await this.fetch(url, { ...init, headers, signal: AbortSignal.timeout(timeoutMs) });
+        }
+        catch (error) {
+            if (error instanceof Error && error.name === "TimeoutError") {
+                throw new UserFacingError("Rigorup took too long to answer. Check the question database before saving again, in case it was saved.");
+            }
+            throw new UserFacingError("Could not reach Rigorup. Check your connection and try again.");
+        }
+    }
+}
+/** The backend answers 401. Storage answers 400/401/403 with a JWT message. */
+async function isExpired(res, auth) {
+    if (res.status === 401)
+        return true;
+    if (auth !== "storage" || (res.status !== 400 && res.status !== 403))
+        return false;
+    const text = await res.clone().text().catch(() => "");
+    return /jwt|exp claim|invalid compact/i.test(text);
+}
+/** POST /tree and PATCH /parts answer the same way. A refusal (403/404/409/422) comes back as problems. */
+async function treeOutcome(res) {
+    const body = await readJson(res);
+    if (res.ok) {
+        const parsed = treeOkSchema.safeParse(body);
+        if (!parsed.success)
+            throw new UserFacingError("Rigorup saved a question but sent an unexpected answer. Check the question database before saving again.");
+        return { ok: true, id: parsed.data.tree?.id ?? null, created: parsed.data.created !== false, warnings: (parsed.data.warnings ?? []).map(warningText) };
+    }
+    if ([403, 404, 409, 422].includes(res.status)) {
+        const detail = detailObject(body);
+        const errors = z.array(problemErrorSchema).safeParse(detail?.errors);
+        const reason = typeof detail?.reason === "string" ? detail.reason : undefined;
+        const message = typeof detail?.message === "string" ? detail.message : reason ? (REASONS[reason] ?? reason) : backendDetail(body, `Rigorup refused the question (${res.status}).`);
+        return { ok: false, problems: errors.success ? errors.data : [], message, ...(reason ? { reason } : {}) };
+    }
+    throw new UserFacingError(backendDetail(body, `Rigorup returned an error (${res.status}).`));
+}
+/** Every word must be in the title (PostgREST ilike, words cleaned by searchWords). */
+function titleFilter(params, text) {
+    const words = searchWords(text);
+    if (words.length)
+        params.set("and", `(${words.map((w) => `title.ilike.*${w}*`).join(",")})`);
+}
+function jsonInit(body) {
+    return { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } };
+}
+//# sourceMappingURL=client.js.map
