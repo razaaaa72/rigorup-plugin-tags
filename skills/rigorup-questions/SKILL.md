@@ -16,6 +16,7 @@ Everything is saved as a draft. The reviewer then opens the Teacher dashboard ->
 Every save creates new drafts: after a partial save, send only what was not saved, never the whole set again.
 Never ask the reviewer for their password in chat: sign_in opens a local sign-in page for that.
 Every result starts with the Rigorup environment (test or production); mention it when you report back.
+The server sets every question's tags; never write tags_jsonb. Past papers: send paper (kind, month, year, paper_number, paper_code from the cover page) on every save call. Questions written from a resource PDF: give every question its sub_module_id.
 
 For new questions from a resource PDF, use the create_questions prompt (it carries the team's generation rules). For past papers, use the import_exam_questions prompt. To fix a saved question, use the fix_question prompt.
 
@@ -30,7 +31,7 @@ One object per question:
 - difficulty: "easy", "medium" or "hard".
 - explanation: the worked reasoning (see the prompt for the team's format).
 - module_id, sub_module_id, micro_module_id: ids from get_course_tree. Give the most specific one you can; set all three when you know them.
-- tags_jsonb: a list of lowercase strings.
+- tags_jsonb: leave it out; the server sets the tags (see "Tags").
 - image_url (optional): a link from crop_pdf_picture.
 - open_ended only: points (whole number) and the mark scheme fields listed under "Mark schemes".
 - passage_key (optional, source "pdf_mapping" only): the key of a shared passage in passages: [{"key": "p1", "content": "..."}]. Every passage must be used by at least one question.
@@ -42,7 +43,7 @@ Send each exam question as a tree. The root node:
 - title: short descriptive title, e.g. "Forces on a falling ball".
 - content: the stem (the text before the first part). May be "" for a composite with no stem.
 - module_id, sub_module_id, micro_module_id: ids from get_course_tree. Parts take them from the root unless they set their own.
-- difficulty: "easy", "medium" or "hard"; tags_jsonb: a list of lowercase strings.
+- difficulty: "easy", "medium" or "hard". Leave tags_jsonb out: the server sets the tags (see "Tags").
 - images: [{"url": "<link from crop_pdf_picture>"}] for pictures that belong to the stem.
 - parts: the parts, in paper order.
 Each part:
@@ -57,6 +58,15 @@ Each part:
 - parts: sub-parts, same format. At most 4 levels deep and 200 nodes in one question.
 A shared source text, case study or extract goes once in passage: {"content": "..."} beside the tree, not in the question text.
 Do not use fill_blank, matching or grid: write them as open_ended with the mark scheme instead.
+
+## Tags
+The server tags every question; tags you write are replaced.
+- Questions written from a resource PDF (save_questions, source "ai_generated"): the sub-module name in lowercase and, if it has several words, also without spaces ("air pollution", "airpollution"); plus "table" when the content has a Markdown table. Every question needs its sub_module_id.
+- Questions from a past paper (save_questions with source "pdf_mapping", and save_question_trees): send paper on every call:
+  {"kind": "mcq" or "open_ended", "month": "May/June", "year": "2025", "paper_number": "Paper 2", "paper_code": "0610/22"}
+  kind "mcq" for a multiple-choice paper; "open_ended" for a paper of written answers with a mark scheme.
+  Take month (the session as printed), year, paper number and paper code with its variant from the cover page. For codes like 0610/22, the first digit after the slash is the paper number.
+  Each question is tagged: month, year, paper number, paper code, and "openendedquestion" for an open-ended paper.
 
 ## Mark schemes
 On every open_ended and drawing part (for save_questions, put these fields on the row instead of inside rubric):

@@ -13,7 +13,8 @@ A course can be given by its name, link or id. If a tool lists several matching 
 Everything is saved as a draft. The reviewer then opens the Teacher dashboard -> Question database, filters Draft, reviews and publishes.
 Every save creates new drafts: after a partial save, send only what was not saved, never the whole set again.
 Never ask the reviewer for their password in chat: sign_in opens a local sign-in page for that.
-Every result starts with the Rigorup environment (test or production); mention it when you report back.`;
+Every result starts with the Rigorup environment (test or production); mention it when you report back.
+The server sets every question's tags; never write tags_jsonb. Past papers: send paper (kind, month, year, paper_number, paper_code from the cover page) on every save call. Questions written from a resource PDF: give every question its sub_module_id.`;
 export const QUESTION_RULES = `## Single questions (save_questions)
 One object per question:
 - key: short unique id, e.g. "q1". Problems come back by key.
@@ -25,7 +26,7 @@ One object per question:
 - difficulty: "easy", "medium" or "hard".
 - explanation: the worked reasoning (see the prompt for the team's format).
 - module_id, sub_module_id, micro_module_id: ids from get_course_tree. Give the most specific one you can; set all three when you know them.
-- tags_jsonb: a list of lowercase strings.
+- tags_jsonb: leave it out; the server sets the tags (see "Tags").
 - image_url (optional): a link from crop_pdf_picture.
 - open_ended only: points (whole number) and the mark scheme fields listed under "Mark schemes".
 - passage_key (optional, source "pdf_mapping" only): the key of a shared passage in passages: [{"key": "p1", "content": "..."}]. Every passage must be used by at least one question.
@@ -37,7 +38,7 @@ Send each exam question as a tree. The root node:
 - title: short descriptive title, e.g. "Forces on a falling ball".
 - content: the stem (the text before the first part). May be "" for a composite with no stem.
 - module_id, sub_module_id, micro_module_id: ids from get_course_tree. Parts take them from the root unless they set their own.
-- difficulty: "easy", "medium" or "hard"; tags_jsonb: a list of lowercase strings.
+- difficulty: "easy", "medium" or "hard". Leave tags_jsonb out: the server sets the tags (see "Tags").
 - images: [{"url": "<link from crop_pdf_picture>"}] for pictures that belong to the stem.
 - parts: the parts, in paper order.
 Each part:
@@ -52,6 +53,15 @@ Each part:
 - parts: sub-parts, same format. At most 4 levels deep and 200 nodes in one question.
 A shared source text, case study or extract goes once in passage: {"content": "..."} beside the tree, not in the question text.
 Do not use fill_blank, matching or grid: write them as open_ended with the mark scheme instead.
+
+## Tags
+The server tags every question; tags you write are replaced.
+- Questions written from a resource PDF (save_questions, source "ai_generated"): the sub-module name in lowercase and, if it has several words, also without spaces ("air pollution", "airpollution"); plus "table" when the content has a Markdown table. Every question needs its sub_module_id.
+- Questions from a past paper (save_questions with source "pdf_mapping", and save_question_trees): send paper on every call:
+  {"kind": "mcq" or "open_ended", "month": "May/June", "year": "2025", "paper_number": "Paper 2", "paper_code": "0610/22"}
+  kind "mcq" for a multiple-choice paper; "open_ended" for a paper of written answers with a mark scheme.
+  Take month (the session as printed), year, paper number and paper code with its variant from the cover page. For codes like 0610/22, the first digit after the slash is the paper number.
+  Each question is tagged: month, year, paper number, paper code, and "openendedquestion" for an open-ended paper.
 
 ## Mark schemes
 On every open_ended and drawing part (for save_questions, put these fields on the row instead of inside rubric):
@@ -152,14 +162,13 @@ One string, each item on its own line (\\n between lines):
 - Spread the correct letter evenly across A–D, never the same letter twice in a row, no pattern.
 
 ## Tags
-- Every question: the sub-module name in lowercase; if it has several words, also without spaces (e.g. "air pollution" and "airpollution").
-- Table questions also get "table" and "tablebasedquestion"; other questions never do.
+- Do not write tags: the server tags every question with its sub-module name and, for table questions, "table". Give every question its sub_module_id.
 
 ## Final check before saving
-The exact count and difficulty order; every question has a title that does not reveal the answer; zero content outside the syllabus or the PDF; table count and format; tags; explanation format and its last line matching the correct option; balanced answer letters; all maths correct.
+The exact count and difficulty order; every question has a title that does not reveal the answer; zero content outside the syllabus or the PDF; table count and format; every question has its sub_module_id; explanation format and its last line matching the correct option; balanced answer letters; all maths correct.
 
 # Question format
-Map the team format to save_questions fields: "question" -> content, "options" A–D -> answer_options in that order, "correct_option" -> correct_answers (A = 0, B = 1, C = 2, D = 3), "difficulty" -> lowercase, "tags" -> tags_jsonb, number -> key ("q1", "q2", ...). question_type is "multiple_choice".
+Map the team format to save_questions fields: "question" -> content, "options" A–D -> answer_options in that order, "correct_option" -> correct_answers (A = 0, B = 1, C = 2, D = 3), "difficulty" -> lowercase, number -> key ("q1", "q2", ...). question_type is "multiple_choice".
 
 ${QUESTION_RULES}`;
 }
@@ -171,12 +180,13 @@ ${args.notes?.trim() ? `Notes from the reviewer: ${args.notes.trim()}\n` : ""}
 Steps:
 1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
 2. Call get_course_tree with the course name, link or id (if it lists several courses, ask me which one). Place each question under the most specific module, sub-module and micro-module that fits (set the ids on the root).
-3. Read the paper with read_pdf, a few pages at a time, with images true so you see the diagrams and layout.${scheme ? " Read the mark scheme the same way." : ""} Skip the cover page, instructions and blank pages.
-4. For every diagram, graph or picture a student needs, call crop_pdf_picture and check the preview.
-5. Write each question exactly as printed: same wording, numbers, part labels and marks. Do not rewrite, simplify or add to the questions. Leave out "[2]"-style marks from the text (they go in points), answer lines and dotted lines.
-6. Save. Questions with parts, mark schemes or pictures: save_question_trees, up to 10 questions per call, in paper order. A question that is only one multiple-choice item can go to save_questions with source "pdf_mapping".
-7. If some questions are refused, fix only those and send only those again. Never send saved questions again.
-8. Tell me the environment, how many questions were saved, which were refused and why, any warnings, and which mark schemes are AI-drafted.
+3. Read the paper with read_pdf, a few pages at a time, with images true so you see the diagrams and layout.${scheme ? " Read the mark scheme the same way." : ""} Import no questions from the cover page, instructions or blank pages.
+4. From the cover page, take the paper details: kind ("mcq" for a multiple-choice paper, "open_ended" for written answers with a mark scheme), month as printed (e.g. "May/June"), year (e.g. "2025"), paper number (e.g. "Paper 2") and paper code with its variant (e.g. "0610/22"). They become every question's tags. If I did not give them in my message, show them to me and wait for my yes before the first save.
+5. For every diagram, graph or picture a student needs, call crop_pdf_picture and check the preview.
+6. Write each question exactly as printed: same wording, numbers, part labels and marks. Do not rewrite, simplify or add to the questions. Leave out "[2]"-style marks from the text (they go in points), answer lines and dotted lines.
+7. Save, with the same paper details on every call. Questions with parts, mark schemes or pictures: save_question_trees, up to 10 questions per call, in paper order. A question that is only one multiple-choice item can go to save_questions with source "pdf_mapping".
+8. If some questions are refused, fix only those and send only those again. Never send saved questions again.
+9. Tell me the environment, how many questions were saved, which were refused and why, any warnings, the tags used, and which mark schemes are AI-drafted.
 
 ${QUESTION_RULES}`;
 }

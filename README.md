@@ -1,7 +1,11 @@
-# Rigorup plugin for Antigravity
+# Rigorup plugin for Antigravity (with team tags)
 
 Create questions and import past papers into Rigorup as drafts, with your own AI.
 Works on Windows and Mac.
+
+This is the Rigorup plugin 0.4.0 with one change: **the plugin tags every question by the
+academic team's rules** (see [Tags](#tags)). Install it instead of the original plugin, not beside it:
+both are called "rigorup".
 
 This build talks to the **Rigorup production** environment. Every tool reply starts with
 the environment name, so you always know where questions are saved.
@@ -13,7 +17,6 @@ You need:
 - **Git**: https://git-scm.com/downloads
 - **Node.js 22.13 or newer** (the LTS version is fine): https://nodejs.org
 - **Antigravity**, with the `agy` command available in a terminal
-- Read access to this repository (ask the Rigorup team)
 
 Then:
 
@@ -22,10 +25,8 @@ Then:
    you want to keep the plugin (for example your Documents folder), and run:
 
    ```sh
-   git clone https://github.com/Rigorupp/Mcp.git rigorup-plugin
+   git clone https://github.com/razaaaa72/rigorup-plugin-tags.git rigorup-plugin
    ```
-
-   The first time, a browser window asks you to sign in to GitHub.
 3. Install it:
    - **Windows:** open the `rigorup-plugin` folder and double-click **update.cmd**.
    - **Mac:** run `./rigorup-plugin/update.sh`
@@ -54,6 +55,26 @@ of a session, and whenever you ask "who am I signed in as").
 
 Everything is saved as a **draft**. Review and publish it on the Teacher dashboard:
 Question database, filter Draft.
+
+## Tags
+
+The plugin sets every question's tags itself; tags the AI writes are replaced.
+
+| What you upload | Tags on every question |
+|---|---|
+| MCQs written from a topic PDF | the sub-module name in lowercase, and without spaces if it has several words (`air pollution`, `airpollution`); plus `table` for a question with a table |
+| MCQ past paper | month, year, paper number, paper code: `May/June`, `2025`, `Paper 2`, `0610/22` |
+| Open-ended past paper (question paper + mark scheme) | the same four, then `openendedquestion` |
+
+For a past paper the AI reads the details from the cover page and asks you to confirm them before
+saving, unless you give them in your message:
+
+- *Import C:\Papers\0610_s25_qp_42.pdf with its mark scheme C:\Papers\0610_s25_ms_42.pdf into IGCSE Biology. Paper details: May/June, 2025, Paper 4, 0610/42.*
+
+Wrong details (for example `Paper 4` with the code `0610/22`) are refused before anything is saved.
+Tags go on the whole question; parts get none.
+
+Tests (offline, nothing is sent to Rigorup): `node --test server/test/`
 
 ## Problems
 

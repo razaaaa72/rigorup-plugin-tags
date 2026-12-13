@@ -6,7 +6,8 @@ import { SignedOutError, UserFacingError } from "./errors.js";
 import { createQuestionsPrompt, fixQuestionPrompt, importExamPrompt, SERVER_INSTRUCTIONS } from "./guidance.js";
 import { cropPdf, MAX_PAGES_TEXT_ONLY, MAX_PAGES_WITH_IMAGES, readPdf } from "./pdf/reader.js";
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
-export const VERSION = "0.4.0";
+import { generatedTags, paperTags, withTreeTags } from "./questions/tags.js";
+export const VERSION = "0.4.1";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -52,12 +53,31 @@ const rowSchema = z
     module_id: z.string().optional(),
     sub_module_id: z.string().optional(),
     micro_module_id: z.string().optional(),
-    tags_jsonb: z.array(z.string()).optional(),
+    tags_jsonb: z.array(z.string()).optional().describe("Leave out: the server sets every question's tags."),
     image_url: z.string().optional().describe("A link returned by crop_pdf_picture."),
     passage_key: z.string().optional().describe("Key of the passage in passages that this question uses."),
 })
     .loose();
 const treeNode = z.record(z.string(), z.unknown());
+/** A past paper's details. They become every saved question's tags (questions/tags.js). */
+const paperSchema = z
+    .object({
+    kind: z.enum(["mcq", "open_ended"]).describe('"mcq": a multiple-choice paper. "open_ended": a paper of written answers with a mark scheme.'),
+    month: z.string().min(1).max(40).describe('The exam session as printed on the cover, e.g. "May/June".'),
+    year: z.union([z.string().min(1).max(10), z.number().int()]).describe('Four digits, e.g. "2025".'),
+    paper_number: z.string().min(1).max(20).describe('e.g. "Paper 2".'),
+    paper_code: z.string().min(1).max(20).describe('The syllabus code with its variant, e.g. "0610/22".'),
+})
+    .describe("The past paper's details from its cover page. Every question saved in this call is tagged with them.");
+/** Tags for questions written from a resource PDF, from each question's sub-module in the course. */
+async function generatedTagger(ctx, courseId, rows) {
+    const tree = await ctx.api.getCourseTree(courseId);
+    const titles = new Map(tree.modules.flatMap((m) => m.sub_modules).map((s) => [s.id.toLowerCase(), s.title?.trim() ?? ""]));
+    const unknown = rows.map((row, i) => (titles.get(String(row.sub_module_id).toLowerCase()) ? null : keyOf(row, i))).filter(Boolean);
+    if (unknown.length)
+        throw new UserFacingError(`Nothing saved. The sub_module_id of these questions is not a titled sub-module of this course (check get_course_tree): ${unknown.slice(0, 30).join(", ")}`);
+    return (row) => generatedTags(row, titles.get(String(row.sub_module_id).toLowerCase()));
+}
 /** Every result starts with the environment line (or a not-set-up line). */
 function headerFor(getContext) {
     try {
@@ -333,7 +353,8 @@ export function createServer(getContext, updates) {
     }));
     server.registerTool("save_questions", {
         title: "Save single questions as drafts",
-        description: "Saves questions without parts (multiple_choice, multi_select, open_ended) to the course as drafts for the reviewer. The backend checks them; each group of up to 200 is saved all or nothing, and problems come back by key. Every call creates new drafts, so after a partial save send only the questions that were not saved.",
+        description: "Saves questions without parts (multiple_choice, multi_select, open_ended) to the course as drafts for the reviewer. The backend checks them; each group of up to 200 is saved all or nothing, and problems come back by key. Every call creates new drafts, so after a partial save send only the questions that were not saved. " +
+            "The server sets the tags: ai_generated questions get their sub-module name (each question needs sub_module_id) and \"table\" when the content has a Markdown table; pdf_mapping questions need paper and get its details as tags.",
         inputSchema: {
             course,
             source: z
@@ -346,18 +367,33 @@ export function createServer(getContext, updates) {
                 .max(500)
                 .default([])
                 .describe("Shared reading passages; questions point to one with passage_key. Only with source pdf_mapping."),
+            paper: paperSchema.optional().describe("Required with source pdf_mapping (questions from a past paper); not allowed with ai_generated. Every question in this call is tagged with these details."),
         },
         annotations: { destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
         if (args.passages.length && args.source !== "pdf_mapping")
             throw new UserFacingError("Passages can only be saved with source pdf_mapping.");
+        if (args.source === "pdf_mapping" && !args.paper)
+            throw new UserFacingError('Nothing saved. Questions from a past paper need paper: {kind, month, year, paper_number, paper_code} from its cover page, e.g. {"kind": "mcq", "month": "May/June", "year": "2025", "paper_number": "Paper 2", "paper_code": "0610/22"}. They become the questions\' tags.');
+        if (args.source === "ai_generated" && args.paper)
+            throw new UserFacingError("Nothing saved. paper is only for questions copied from a past paper (source pdf_mapping); questions written from a resource are tagged with their sub-module.");
+        const fixedTags = args.paper ? paperTags(args.paper) : null;
         const rows = args.questions;
+        if (!fixedTags) {
+            const missing = rows.map((row, i) => (typeof row.sub_module_id === "string" && row.sub_module_id.trim() ? null : keyOf(row, i))).filter(Boolean);
+            if (missing.length)
+                throw new UserFacingError(`Nothing saved. Every question needs sub_module_id (from get_course_tree): it is tagged with its sub-module. Missing on: ${missing.slice(0, 30).join(", ")}`);
+        }
         const pictures = rows.flatMap((row, i) => pictureProblems(row, ctx.config.supabaseUrl, keyOf(row, i)));
         if (pictures.length)
             throw new UserFacingError(`Nothing saved. Fix these pictures first:\n${pictures.slice(0, 40).map((p) => `- ${p}`).join("\n")}`);
         const groups = groupRows(rows, args.passages);
         await signedInOrg(ctx);
         const courseId = await resolveCourse(ctx, args.course);
+        // The server owns the tags: whatever the AI wrote in tags_jsonb is replaced.
+        const tagsFor = fixedTags ? () => fixedTags : await generatedTagger(ctx, courseId, rows);
+        for (const group of groups)
+            group.rows = group.rows.map((row) => ({ ...row, tags_jsonb: [...tagsFor(row)] }));
         const results = [];
         let stopped = null;
         for (const group of groups) {
@@ -391,9 +427,10 @@ export function createServer(getContext, updates) {
     }));
     server.registerTool("save_question_trees", {
         title: "Save questions with parts as drafts",
-        description: `Saves exam questions with parts ((a), (b)(i)…), mark schemes, pictures and drawing parts to the course as drafts. Up to ${MAX_TREES} questions per call; each question is saved on its own, so one refusal does not stop the others. Every call creates new drafts: after a partial save, send only the refused questions.`,
+        description: `Saves exam questions with parts ((a), (b)(i)…), mark schemes, pictures and drawing parts to the course as drafts. Up to ${MAX_TREES} questions per call; each question is saved on its own, so one refusal does not stop the others. Every call creates new drafts: after a partial save, send only the refused questions. The server tags every question with the paper's details (and "openendedquestion" for an open-ended paper); parts get no tags.`,
         inputSchema: {
             course,
+            paper: paperSchema,
             questions: z
                 .array(z.object({
                 tree: treeNode.describe("The question: root node with type, title, content and parts (see the question rules)."),
@@ -405,6 +442,7 @@ export function createServer(getContext, updates) {
         annotations: { destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
         const name = (tree, i) => typeof tree.title === "string" && tree.title.trim() ? tree.title.trim().slice(0, 80) : `question ${i + 1}`;
+        const tags = paperTags(args.paper);
         const before = [];
         args.questions.forEach(({ tree }, i) => {
             const missing = ["type", "title"].filter((k) => typeof tree[k] !== "string" || !tree[k].trim());
@@ -426,7 +464,7 @@ export function createServer(getContext, updates) {
                     organization_id: org,
                     course_id: courseId,
                     status: "draft",
-                    tree: freshTree(item.tree),
+                    tree: withTreeTags(freshTree(item.tree), tags),
                     ...(item.passage ? { passage: { content: item.passage.content } } : {}),
                 });
                 if (outcome.ok) {
