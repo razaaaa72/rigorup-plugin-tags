@@ -7,7 +7,7 @@ import { createQuestionsPrompt, fixQuestionPrompt, importExamPrompt, SERVER_INST
 import { cropPdf, MAX_PAGES_TEXT_ONLY, MAX_PAGES_WITH_IMAGES, readPdf } from "./pdf/reader.js";
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
 import { generatedTags, paperTags, withTreeTags } from "./questions/tags.js";
-export const VERSION = "0.4.1";
+export const VERSION = "0.4.2";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -69,14 +69,14 @@ const paperSchema = z
     paper_code: z.string().min(1).max(20).describe('The syllabus code with its variant, e.g. "0610/22".'),
 })
     .describe("The past paper's details from its cover page. Every question saved in this call is tagged with them.");
-/** Tags for questions written from a resource PDF, from each question's sub-module in the course. */
-async function generatedTagger(ctx, courseId, rows) {
+/** Tags for questions written from a resource PDF or a past paper, from each question's sub-module in the course. */
+async function generatedTagger(ctx, courseId, rows, paperDetails) {
     const tree = await ctx.api.getCourseTree(courseId);
     const titles = new Map(tree.modules.flatMap((m) => m.sub_modules).map((s) => [s.id.toLowerCase(), s.title?.trim() ?? ""]));
     const unknown = rows.map((row, i) => (titles.get(String(row.sub_module_id).toLowerCase()) ? null : keyOf(row, i))).filter(Boolean);
     if (unknown.length)
         throw new UserFacingError(`Nothing saved. The sub_module_id of these questions is not a titled sub-module of this course (check get_course_tree): ${unknown.slice(0, 30).join(", ")}`);
-    return (row) => generatedTags(row, titles.get(String(row.sub_module_id).toLowerCase()));
+    return (row) => generatedTags(row, titles.get(String(row.sub_module_id).toLowerCase()), paperDetails);
 }
 /** Every result starts with the environment line (or a not-set-up line). */
 function headerFor(getContext) {
@@ -354,20 +354,20 @@ export function createServer(getContext, updates) {
     server.registerTool("save_questions", {
         title: "Save single questions as drafts",
         description: "Saves questions without parts (multiple_choice, multi_select, open_ended) to the course as drafts for the reviewer. The backend checks them; each group of up to 200 is saved all or nothing, and problems come back by key. Every call creates new drafts, so after a partial save send only the questions that were not saved. " +
-            "The server sets the tags: ai_generated questions get their sub-module name (each question needs sub_module_id) and \"table\" when the content has a Markdown table; pdf_mapping questions need paper and get its details as tags.",
+            "The server sets the tags: ai_generated questions get their sub-module name (each question needs sub_module_id) and \"table\" and \"tablebasedquestion\" when the content has a Markdown table, then, when they were written from a past paper and paper is sent, its month, year, paper number and paper code; pdf_mapping questions need paper and get its details as tags.",
         inputSchema: {
             course,
             source: z
                 .enum(["ai_generated", "pdf_mapping"])
                 .default("ai_generated")
-                .describe("ai_generated: new questions written from a resource. pdf_mapping: questions copied from a paper (needed for passages)."),
+                .describe("ai_generated: new questions written from a resource PDF or a past paper. pdf_mapping: questions copied from a paper (needed for passages)."),
             questions: z.array(rowSchema).min(1).max(2000),
             passages: z
                 .array(z.object({ key: z.string().min(1).max(100), content: z.string().min(1) }))
                 .max(500)
                 .default([])
                 .describe("Shared reading passages; questions point to one with passage_key. Only with source pdf_mapping."),
-            paper: paperSchema.optional().describe("Required with source pdf_mapping (questions from a past paper); not allowed with ai_generated. Every question in this call is tagged with these details."),
+            paper: paperSchema.optional().describe("Required with source pdf_mapping (questions copied from a past paper). With ai_generated, send it when the new questions were written from a past paper: they get its month, year, paper number and paper code after their sub-module tags (never openendedquestion). Every question in this call is tagged with these details."),
         },
         annotations: { destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
@@ -375,11 +375,12 @@ export function createServer(getContext, updates) {
             throw new UserFacingError("Passages can only be saved with source pdf_mapping.");
         if (args.source === "pdf_mapping" && !args.paper)
             throw new UserFacingError('Nothing saved. Questions from a past paper need paper: {kind, month, year, paper_number, paper_code} from its cover page, e.g. {"kind": "mcq", "month": "May/June", "year": "2025", "paper_number": "Paper 2", "paper_code": "0610/22"}. They become the questions\' tags.');
-        if (args.source === "ai_generated" && args.paper)
-            throw new UserFacingError("Nothing saved. paper is only for questions copied from a past paper (source pdf_mapping); questions written from a resource are tagged with their sub-module.");
-        const fixedTags = args.paper ? paperTags(args.paper) : null;
+        // Copied questions get the paper's details; new MCQs written from a past paper get its four details
+        // after their sub-module tags, never openendedquestion.
+        const copied = args.source === "pdf_mapping";
+        const paperDetails = args.paper ? paperTags(copied ? args.paper : { ...args.paper, kind: "mcq" }) : [];
         const rows = args.questions;
-        if (!fixedTags) {
+        if (!copied) {
             const missing = rows.map((row, i) => (typeof row.sub_module_id === "string" && row.sub_module_id.trim() ? null : keyOf(row, i))).filter(Boolean);
             if (missing.length)
                 throw new UserFacingError(`Nothing saved. Every question needs sub_module_id (from get_course_tree): it is tagged with its sub-module. Missing on: ${missing.slice(0, 30).join(", ")}`);
@@ -391,7 +392,7 @@ export function createServer(getContext, updates) {
         await signedInOrg(ctx);
         const courseId = await resolveCourse(ctx, args.course);
         // The server owns the tags: whatever the AI wrote in tags_jsonb is replaced.
-        const tagsFor = fixedTags ? () => fixedTags : await generatedTagger(ctx, courseId, rows);
+        const tagsFor = copied ? () => paperDetails : await generatedTagger(ctx, courseId, rows, paperDetails);
         for (const group of groups)
             group.rows = group.rows.map((row) => ({ ...row, tags_jsonb: [...tagsFor(row)] }));
         const results = [];
@@ -495,23 +496,23 @@ export function createServer(getContext, updates) {
         return out.join("\n");
     }));
     server.registerPrompt("create_questions", {
-        title: "Create questions from a resource PDF",
-        description: "Write new multiple-choice questions for a sub-module from a resource PDF (e.g. a Save My Exams module) and save them as drafts.",
+        title: "Create questions from a resource PDF or a past paper",
+        description: "Write new multiple-choice questions from a resource PDF (e.g. a Save My Exams module) or from a past paper given without its mark scheme (55 new ones spread over its topics, tagged with its sub-modules and the paper's details), and save them as drafts.",
         argsSchema: {
             course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
-            pdf: z.string().optional().describe("Full path of the resource PDF (or attach it in chat)"),
-            sub_module: z.string().optional().describe("Sub-module name (leave empty to take it from the PDF)"),
+            pdf: z.string().optional().describe("Full path of the resource PDF or past paper (or attach it in chat)"),
+            sub_module: z.string().optional().describe("Sub-module name (leave empty to take it from the PDF; for a past paper, each question gets the one it tests)"),
             count: z.string().optional().describe("How many questions (default 55)"),
             notes: z.string().optional().describe("Anything else for the AI"),
         },
     }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: createQuestionsPrompt(args) } }] }));
     server.registerPrompt("import_exam_questions", {
         title: "Import a past paper",
-        description: "Copy a past paper's questions (and its mark scheme, if you have it) into the course as drafts, with parts, pictures and marks.",
+        description: "Copy a past paper's questions exactly, with its mark scheme, into the course as drafts, with parts, pictures and marks. Given only the paper, it writes 55 new multiple-choice questions from it instead.",
         argsSchema: {
             course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
             paper: z.string().optional().describe("Full path of the question paper PDF (or attach it in chat)"),
-            mark_scheme: z.string().optional().describe("Full path of the mark scheme PDF, if you have one"),
+            mark_scheme: z.string().optional().describe("Full path of the mark scheme PDF. Without one, 55 new multiple-choice questions are written from the paper instead of copying it"),
             notes: z.string().optional().describe("e.g. which questions to import, or anything else for the AI"),
         },
     }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: importExamPrompt(args) } }] }));

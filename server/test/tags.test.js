@@ -77,7 +77,7 @@ const tree = () => ({
 
 const text = (result) => result.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
 
-test("generated MCQs get the sub-module tag in both forms, plus table only when the content has a table", async () => {
+test("generated MCQs get the sub-module tag in both forms, plus table and tablebasedquestion only when the content has a table", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     const result = await client.callTool({ name: "save_questions", arguments: {
@@ -93,7 +93,7 @@ test("generated MCQs get the sub-module tag in both forms, plus table only when 
     const tags = sent.imports.flatMap((r) => r.questions).map((q) => q.tags_jsonb);
     assert.deepEqual(tags, [
         ["air pollution", "airpollution"],
-        ["air pollution", "airpollution", "table"],
+        ["air pollution", "airpollution", "table", "tablebasedquestion"],
         ["photosynthesis"],
     ]);
 });
@@ -149,13 +149,47 @@ test("past paper questions without paper details are refused", async () => {
     assert.equal(sent.imports.length, 0);
 });
 
-test("paper details on generated questions are refused", async () => {
+test("new MCQs written from a past paper get their sub-module tags and the paper's four details", async () => {
+    const { ctx, sent } = fakeContext();
+    const client = await connect(ctx);
+    // The source paper is open-ended, but the new questions are MCQs: no openendedquestion tag.
+    const paper = { ...PAPER, kind: "open_ended", paper_number: "Paper 4", paper_code: "0610/42" };
+    const result = await client.callTool({ name: "save_questions", arguments: {
+        course: COURSE, source: "ai_generated", paper,
+        questions: [
+            mcq("q1", { sub_module_id: SUB_AIR, tags_jsonb: ["random"] }),
+            mcq("q2", { sub_module_id: SUB_AIR, content: TABLE }),
+            mcq("q3", { sub_module_id: SUB_PHOTO }),
+        ],
+    } });
+    assert.ok(!result.isError, text(result));
+    const details = ["May/June", "2025", "Paper 4", "0610/42"];
+    assert.deepEqual(sent.imports.flatMap((r) => r.questions).map((q) => q.tags_jsonb), [
+        ["air pollution", "airpollution", ...details],
+        ["air pollution", "airpollution", "table", "tablebasedquestion", ...details],
+        ["photosynthesis", ...details],
+    ]);
+});
+
+test("new MCQs written from a past paper still need a sub-module each", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     const result = await client.callTool({ name: "save_questions", arguments: {
-        course: COURSE, source: "ai_generated", paper: PAPER, questions: [mcq("q1", { sub_module_id: SUB_AIR })],
+        course: COURSE, source: "ai_generated", paper: PAPER, questions: [mcq("q1", { sub_module_id: SUB_AIR }), mcq("q2")],
     } });
     assert.equal(result.isError, true);
+    assert.match(text(result), /sub_module_id[\s\S]*q2/);
+    assert.equal(sent.imports.length, 0);
+});
+
+test("wrong paper details on new MCQs written from a past paper are refused", async () => {
+    const { ctx, sent } = fakeContext();
+    const client = await connect(ctx);
+    const result = await client.callTool({ name: "save_questions", arguments: {
+        course: COURSE, source: "ai_generated", paper: { ...PAPER, year: "25" }, questions: [mcq("q1", { sub_module_id: SUB_AIR })],
+    } });
+    assert.equal(result.isError, true);
+    assert.match(text(result), /year/);
     assert.equal(sent.imports.length, 0);
 });
 

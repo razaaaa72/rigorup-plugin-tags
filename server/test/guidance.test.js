@@ -1,0 +1,52 @@
+// What the AI is told to do with a past paper. Runs offline.
+// Run from the repository root: node --test server/test/
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { SERVER_INSTRUCTIONS, skillMarkdown } from "../dist/guidance.js";
+import { createServer } from "../dist/server.js";
+
+async function prompt(name, args = {}) {
+    const server = createServer(() => null, null);
+    const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverSide);
+    const client = new Client({ name: "guidance-test", version: "1.0.0" });
+    await client.connect(clientSide);
+    const { messages } = await client.getPrompt({ name, arguments: args });
+    return messages.map((m) => m.content.text).join("\n");
+}
+
+test("the AI is told that a past paper without its mark scheme becomes new MCQs, and with it an exact copy", () => {
+    assert.match(SERVER_INSTRUCTIONS, /without its mark scheme[^\n]*create_questions/);
+    assert.match(SERVER_INSTRUCTIONS, /with its mark scheme[^\n]*import_exam_questions/);
+});
+
+test("import_exam_questions with no mark scheme given carries the steps and team rules for 55 new MCQs", async () => {
+    const text = await prompt("import_exam_questions");
+    assert.match(text, /55 new multiple-choice questions/);
+    assert.match(text, /## Solve first/);
+    assert.match(text, /source "ai_generated"/);
+    // The exact-copy steps stay for a paper that does come with its mark scheme.
+    assert.match(text, /exactly as printed/);
+});
+
+test("import_exam_questions with a mark scheme given only copies the paper", async () => {
+    const text = await prompt("import_exam_questions", { mark_scheme: "/papers/0610_s25_ms_22.pdf" });
+    assert.match(text, /exactly as printed/);
+    assert.doesNotMatch(text, /55 new multiple-choice questions/);
+    assert.doesNotMatch(text, /## Solve first/);
+});
+
+test("create_questions also handles a past paper: topics spread over sub-modules, paper details on every save", async () => {
+    const text = await prompt("create_questions");
+    assert.match(text, /If the PDF is a past paper/);
+    assert.match(text, /send paper on every save_questions call, with kind "mcq" even when the paper has written answers/);
+    assert.match(text, /Generate exactly 55 unique questions/);
+});
+
+test("SKILL.md is in step with the guidance", () => {
+    const file = readFileSync(new URL("../../skills/rigorup-questions/SKILL.md", import.meta.url), "utf8");
+    assert.equal(file, skillMarkdown());
+});

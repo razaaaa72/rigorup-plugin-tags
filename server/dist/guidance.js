@@ -5,8 +5,8 @@
  */
 export const SERVER_INSTRUCTIONS = `Rigorup MCP helps the Rigorup academic team put questions into a Rigorup course as drafts, using their own AI.
 Three jobs:
-1. New multiple-choice questions written from a resource PDF (prompt create_questions): read_pdf -> write -> save_questions.
-2. Past papers and exam-style questions with parts, mark schemes and pictures (prompt import_exam_questions): read_pdf -> crop_pdf_picture for each diagram -> save_question_trees (questions with parts) or save_questions (single questions).
+1. New multiple-choice questions written from a resource PDF, or 55 written from a past paper given without its mark scheme, never copied (prompt create_questions): read_pdf -> write -> save_questions.
+2. A past paper (or exam-style questions) given with its mark scheme, copied exactly with parts, mark schemes and pictures (prompt import_exam_questions): read_pdf -> crop_pdf_picture for each diagram -> save_question_trees (questions with parts) or save_questions (single questions).
 3. Fixing a saved question (prompt fix_question): get_question (by id, link or title words) -> show the reviewer the change -> fix_question.
 Always start with whoami (sign_in if needed) and get_course_tree for the module ids.
 A course can be given by its name, link or id. If a tool lists several matching courses, ask the reviewer which one and use its id from then on.
@@ -14,7 +14,7 @@ Everything is saved as a draft. The reviewer then opens the Teacher dashboard ->
 Every save creates new drafts: after a partial save, send only what was not saved, never the whole set again.
 Never ask the reviewer for their password in chat: sign_in opens a local sign-in page for that.
 Every result starts with the Rigorup environment (test or production); mention it when you report back.
-The server sets every question's tags; never write tags_jsonb. Past papers: send paper (kind, month, year, paper_number, paper_code from the cover page) on every save call. Questions written from a resource PDF: give every question its sub_module_id.`;
+The server sets every question's tags; never write tags_jsonb. Past papers, copied or used to write new questions: send paper (kind, month, year, paper_number, paper_code from the cover page) on every save call. New questions written from a resource PDF or a past paper: give every question its sub_module_id.`;
 export const QUESTION_RULES = `## Single questions (save_questions)
 One object per question:
 - key: short unique id, e.g. "q1". Problems come back by key.
@@ -56,8 +56,9 @@ Do not use fill_blank, matching or grid: write them as open_ended with the mark 
 
 ## Tags
 The server tags every question; tags you write are replaced.
-- Questions written from a resource PDF (save_questions, source "ai_generated"): the sub-module name in lowercase and, if it has several words, also without spaces ("air pollution", "airpollution"); plus "table" when the content has a Markdown table. Every question needs its sub_module_id.
-- Questions from a past paper (save_questions with source "pdf_mapping", and save_question_trees): send paper on every call:
+- Questions written from a resource PDF (save_questions, source "ai_generated"): the sub-module name in lowercase and, if it has several words, also without spaces ("air pollution", "airpollution"); plus "table" and "tablebasedquestion" when the content has a Markdown table. Every question needs its sub_module_id.
+- New multiple-choice questions written from a past paper given without its mark scheme (save_questions, source "ai_generated"): the same sub-module tags, then the paper's month, year, paper number and paper code. Every question needs its sub_module_id; send paper on every call with kind "mcq", even when the paper has written answers.
+- Questions copied from a past paper (save_questions with source "pdf_mapping", and save_question_trees): send paper on every call:
   {"kind": "mcq" or "open_ended", "month": "May/June", "year": "2025", "paper_number": "Paper 2", "paper_code": "0610/22"}
   kind "mcq" for a multiple-choice paper; "open_ended" for a paper of written answers with a mark scheme.
   Take month (the session as printed), year, paper number and paper code with its variant from the cover page. For codes like 0610/22, the first digit after the slash is the paper number.
@@ -100,37 +101,29 @@ function given(value, fallback) {
 }
 const ASK_COURSE = "named in my message (its name, link or id; if I haven't given one, ask me for it before doing anything else)";
 const ASK_PDF = "I attached or named in my message (if there is none, ask me for the full path before doing anything else)";
-export function createQuestionsPrompt(args) {
-    const count = Number.parseInt(args.count ?? "", 10);
-    const n = Number.isFinite(count) && count > 0 ? count : 55;
+function questionCount(value) {
+    const count = Number.parseInt(value ?? "", 10);
+    return Number.isFinite(count) && count > 0 ? count : 55;
+}
+/** The team's rules for writing new multiple-choice questions, from a resource PDF or a past paper. */
+function mcqTeamRules(n) {
     const sequence = n === 55
         ? `Generate exactly 55 unique questions in this exact difficulty order:
 - 1–11 easy (11), 12–22 medium (11), 23–33 hard (11), 34–37 easy (4), 38–44 medium (7), 45–55 hard (11).
 Totals: 15 easy, 18 medium, 22 hard.`
         : `Generate exactly ${n} unique questions, about 27% easy, 33% medium and 40% hard, in mixed runs rather than one block per difficulty.`;
-    return `Create multiple-choice questions for the Rigorup course ${given(args.course, ASK_COURSE)} from the resource PDF ${given(args.pdf, ASK_PDF)}.
-Sub-module: ${args.sub_module?.trim() || "infer it from the PDF and tell me which one you chose"}.
-${args.notes?.trim() ? `Notes from the reviewer: ${args.notes.trim()}\n` : ""}
-Steps:
-1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
-2. Call get_course_tree with the course name, link or id (if it lists several courses, ask me which one). Find the sub-module (and micro-module, if one fits) and use their ids on every question. If none matches, stop and ask me.
-3. Read the whole PDF with read_pdf (images false is enough for text; use images true for pages with tables or diagrams).
-4. Write the questions following the team rules and the question format below.
-5. Call save_questions with source "ai_generated". If some are refused, fix only those and send only those again.
-6. Tell me the environment, how many were saved, and any warnings.
-
-# Team rules
+    return `# Team rules
 
 ## Role
-You are a senior British curriculum examination question designer and assessment specialist. Use the resource PDF as the only content reference. Every question must match the latest official syllabus, terminology, command words, cognitive demand and exam style of the course's qualification. Never copy a complete question from the PDF.
+You are a senior British curriculum examination question designer and assessment specialist. Use the PDF as the only content reference. Every question must match the latest official syllabus, terminology, command words, cognitive demand and exam style of the course's qualification. Never copy a complete question from the PDF.
 
 ## Qualification, level and tier
 - Generate only for the qualification (O Level, IGCSE, GCSE, AS, A Level) and, if the course name states one, the tier (Foundation, Higher, Core, Extended). Do not invent a tier.
 - Use only concepts, terms, command words, units and formulae of the latest specification. Nothing outside the syllabus and nothing that is not in the PDF.
-- Ignore PDF material for other levels, tiers or sub-modules.
+- Ignore PDF material for other levels or tiers and, in a resource PDF, for other sub-modules.
 
 ## Content
-- Stay within the sub-module and the PDF. Reuse the PDF's scenarios with changed wording or numbers, or write new scenarios grounded in it; never verbatim.
+- Stay within the PDF and, for a resource PDF, within the sub-module. Reuse the PDF's scenarios with changed wording or numbers, or write new scenarios grounded in it; never verbatim.
 - Every question tests a distinct concept, skill, calculation or variation.
 - Never mention the PDF or a source document in a question or explanation.
 - No questions that need a diagram, graph or picture: every question is self-contained text (and a Markdown table where useful).
@@ -162,31 +155,86 @@ One string, each item on its own line (\\n between lines):
 - Spread the correct letter evenly across A–D, never the same letter twice in a row, no pattern.
 
 ## Tags
-- Do not write tags: the server tags every question with its sub-module name and, for table questions, "table". Give every question its sub_module_id.
+- Do not write tags: the server tags every question with its sub-module name and, for table questions, "table" and "tablebasedquestion". Give every question its sub_module_id. From a past paper, also send paper on every call (see "From a past paper").
 
 ## Final check before saving
-The exact count and difficulty order; every question has a title that does not reveal the answer; zero content outside the syllabus or the PDF; table count and format; every question has its sub_module_id; explanation format and its last line matching the correct option; balanced answer letters; all maths correct.
+The exact count and difficulty order; every question has a title that does not reveal the answer; zero content outside the syllabus or the PDF; table count and format; every question has its sub_module_id (and, from a past paper, paper on every call and no question copied from it); explanation format and its last line matching the correct option; balanced answer letters; all maths correct.
 
 # Question format
-Map the team format to save_questions fields: "question" -> content, "options" A–D -> answer_options in that order, "correct_option" -> correct_answers (A = 0, B = 1, C = 2, D = 3), "difficulty" -> lowercase, number -> key ("q1", "q2", ...). question_type is "multiple_choice".
+Map the team format to save_questions fields: "question" -> content, "options" A–D -> answer_options in that order, "correct_option" -> correct_answers (A = 0, B = 1, C = 2, D = 3), "difficulty" -> lowercase, number -> key ("q1", "q2", ...). question_type is "multiple_choice".`;
+}
+/** What changes when new questions are written from a past paper given without its mark scheme. */
+function fromPastPaper(n) {
+    return `## From a past paper
+A past paper given without its mark scheme is not imported: write ${n} new multiple-choice questions from it instead. Where these rules differ from the team rules, these win.
+- The whole paper is the content reference: every section and every question type, written-answer questions included. Spread the questions over the topics the paper covers, roughly in proportion to its marks; if I named a sub-module, keep to that one.
+- Never copy a paper question, its options, numbers or context, and never reword one lightly. Write new questions that test the same syllabus points with new scenarios, numbers and wording. Every question is multiple choice.
+- Give each question the sub_module_id (and micro_module_id, if one fits) of the sub-module it tests, from get_course_tree. Leave out topics that match no sub-module; if none matches, stop and ask me.
+- Do not reuse the paper's diagrams, graphs or photos: every question is self-contained text (and a Markdown table where useful).
+- Paper details: from the cover page take the month as printed, the year, the paper number and the paper code with its variant, and send paper on every save_questions call, with kind "mcq" even when the paper has written answers, e.g. {"kind": "mcq", "month": "May/June", "year": "2025", "paper_number": "Paper 2", "paper_code": "0610/22"}. The server tags every question with its sub-module name, "table" and "tablebasedquestion" for table questions, then those four details. Ask me only if the cover is missing or unreadable.
+- When you report back, also list the sub-modules used with how many questions each, and the tags.`;
+}
+export function createQuestionsPrompt(args) {
+    const n = questionCount(args.count);
+    return `Create multiple-choice questions for the Rigorup course ${given(args.course, ASK_COURSE)} from the PDF ${given(args.pdf, ASK_PDF)}.
+Sub-module: ${args.sub_module?.trim() || "for a resource PDF, infer it from the PDF and tell me which one you chose; for a past paper, the one each question tests"}.
+${args.notes?.trim() ? `Notes from the reviewer: ${args.notes.trim()}\n` : ""}
+The PDF is a resource (study material, e.g. a Save My Exams module) or a past paper (an exam board cover page with a paper code such as 0610/22). If the PDF is a past paper, also follow "From a past paper" below.
+
+Steps:
+1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
+2. Call get_course_tree with the course name, link or id (if it lists several courses, ask me which one). Find the sub-module (and micro-module, if one fits) and use their ids on every question; from a past paper, each question gets the sub-module it tests. If none matches, stop and ask me.
+3. Read the whole PDF with read_pdf (images false is enough for text; use images true for pages with tables or diagrams).
+4. Write the questions following the team rules and the question format below.
+5. Call save_questions with source "ai_generated" (from a past paper, with paper on every call). If some are refused, fix only those and send only those again.
+6. Tell me the environment, how many were saved, and any warnings.
+
+${fromPastPaper(n)}
+
+${mcqTeamRules(n)}
 
 ${QUESTION_RULES}`;
 }
 export function importExamPrompt(args) {
     const scheme = args.mark_scheme?.trim();
-    return `Import the questions of the paper ${given(args.paper, ASK_PDF)} into the Rigorup course ${given(args.course, ASK_COURSE)} as drafts.
-${scheme ? `Mark scheme: ${scheme}. Use it for every mark scheme and set rubric_source "uploaded".` : `If I attached or named a mark scheme in my message, use it for every mark scheme and set rubric_source "uploaded". Otherwise write one for every open_ended and drawing part from the syllabus and the marks, and set rubric_source "ai_drafted".`}
-${args.notes?.trim() ? `Notes from the reviewer: ${args.notes.trim()}\n` : ""}
-Steps:
+    const header = `Import the questions of the paper ${given(args.paper, ASK_PDF)} into the Rigorup course ${given(args.course, ASK_COURSE)} as drafts.`;
+    const notes = args.notes?.trim() ? `Notes from the reviewer: ${args.notes.trim()}\n` : "";
+    const importSteps = `Steps:
 1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
 2. Call get_course_tree with the course name, link or id (if it lists several courses, ask me which one). Place each question under the most specific module, sub-module and micro-module that fits (set the ids on the root).
-3. Read the paper with read_pdf, a few pages at a time, with images true so you see the diagrams and layout.${scheme ? " Read the mark scheme the same way." : ""} Import no questions from the cover page, instructions or blank pages.
+3. Read the paper with read_pdf, a few pages at a time, with images true so you see the diagrams and layout. Read the mark scheme the same way. Import no questions from the cover page, instructions or blank pages.
 4. From the cover page, take the paper details: kind ("mcq" for a multiple-choice paper, "open_ended" for written answers with a mark scheme), month as printed (e.g. "May/June"), year (e.g. "2025"), paper number (e.g. "Paper 2") and paper code with its variant (e.g. "0610/22"). They become every question's tags. If I did not give them in my message, show them to me and wait for my yes before the first save.
 5. For every diagram, graph or picture a student needs, call crop_pdf_picture and check the preview.
 6. Write each question exactly as printed: same wording, numbers, part labels and marks. Do not rewrite, simplify or add to the questions. Leave out "[2]"-style marks from the text (they go in points), answer lines and dotted lines.
 7. Save, with the same paper details on every call. Questions with parts, mark schemes or pictures: save_question_trees, up to 10 questions per call, in paper order. A question that is only one multiple-choice item can go to save_questions with source "pdf_mapping".
 8. If some questions are refused, fix only those and send only those again. Never send saved questions again.
-9. Tell me the environment, how many questions were saved, which were refused and why, any warnings, the tags used, and which mark schemes are AI-drafted.
+9. Tell me the environment, how many questions were saved, which were refused and why, any warnings, the tags used, and which mark schemes are AI-drafted.`;
+    if (scheme)
+        return `${header}
+Mark scheme: ${scheme}. Use it for every mark scheme and set rubric_source "uploaded"; for a part it does not cover, write one from the syllabus and the marks and set rubric_source "ai_drafted".
+${notes}
+${importSteps}
+
+${QUESTION_RULES}`;
+    return `${header}
+First check what my message gives:
+- The paper and its mark scheme (the answer key, for a multiple-choice paper): import the paper exactly, by the steps below. Use the mark scheme for every mark scheme and set rubric_source "uploaded"; for a part it does not cover, write one from the syllabus and the marks and set rubric_source "ai_drafted".
+- Only the paper, with no mark scheme: do not import it. Write 55 new multiple-choice questions from it instead, by "Only the paper" further down, and skip the import steps.
+${notes}
+${importSteps}
+
+# Only the paper
+Steps:
+1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
+2. Call get_course_tree with the course name, link or id (if it lists several courses, ask me which one).
+3. Read the whole paper with read_pdf, a few pages at a time (images true for pages with tables or diagrams).
+4. Write the questions following "From a past paper", the team rules and the question format below.
+5. Call save_questions with source "ai_generated" and paper on every call. If some are refused, fix only those and send only those again.
+6. Tell me the environment, how many were saved, and any warnings.
+
+${fromPastPaper(55)}
+
+${mcqTeamRules(55)}
 
 ${QUESTION_RULES}`;
 }
@@ -209,14 +257,14 @@ ${QUESTION_RULES}`;
 export function skillMarkdown() {
     return `---
 name: rigorup-questions
-description: Put questions into a Rigorup course as drafts with the rigorup MCP tools — new multiple-choice questions from a resource PDF (e.g. Save My Exams), or past papers with parts, mark schemes and pictures. Use when the reviewer asks to create, import or save Rigorup questions.
+description: Put questions into a Rigorup course as drafts with the rigorup MCP tools — new multiple-choice questions from a resource PDF (e.g. Save My Exams) or from a past paper given on its own, or past papers copied with their mark schemes, parts and pictures. Use when the reviewer asks to create, import or save Rigorup questions.
 ---
 
 # Rigorup questions
 
 ${SERVER_INSTRUCTIONS}
 
-For new questions from a resource PDF, use the create_questions prompt (it carries the team's generation rules). For past papers, use the import_exam_questions prompt. To fix a saved question, use the fix_question prompt.
+For new questions from a resource PDF, or from a past paper given without its mark scheme (55 new multiple-choice questions, never copies), use the create_questions prompt (it carries the team's generation rules). For a past paper given with its mark scheme, use the import_exam_questions prompt. To fix a saved question, use the fix_question prompt.
 
 ${QUESTION_RULES}
 `;

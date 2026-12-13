@@ -4,13 +4,17 @@ import { UserFacingError } from "../errors.js";
  * ignores tags the AI writes, so a long import cannot forget or misspell one.
  *
  * - Questions written from a resource PDF (source ai_generated): the sub-module name in lowercase and,
- *   when it has several words, also without spaces; plus "table" when the question has a Markdown table.
+ *   when it has several words, also without spaces; plus "table" and "tablebasedquestion" when the question
+ *   has a Markdown table.
  * - MCQ past papers (paper.kind "mcq"): month, year, paper number, paper code, e.g.
  *   "May/June", "2025", "Paper 2", "0610/22".
  * - Open-ended past papers (paper.kind "open_ended"): the same four, then "openendedquestion".
+ * - New MCQs written from a past paper (source ai_generated with paper): the sub-module tags above, then the
+ *   paper's four details. Never "openendedquestion": they are multiple-choice, whatever the paper was.
  */
 export const OPEN_ENDED_TAG = "openendedquestion";
 export const TABLE_TAG = "table";
+export const TABLE_BASED_TAG = "tablebasedquestion";
 const MONTHS = new Map([
     ["january", "January"], ["jan", "Jan"],
     ["february", "February"], ["feb", "Feb"],
@@ -84,12 +88,12 @@ export function hasMarkdownTable(text) {
     const lines = String(text ?? "").split(/\r?\n/);
     return lines.some((line, i) => i > 0 && line.includes("-") && SEPARATOR.test(line) && lines[i - 1].trim().startsWith("|"));
 }
-/** Tags for a question written from a resource PDF. */
-export function generatedTags(row, subModuleTitle) {
+/** Tags for a question written from a resource PDF, or from a past paper (then paperDetails are its four details). */
+export function generatedTags(row, subModuleTitle, paperDetails = []) {
     const tags = subModuleTags(subModuleTitle);
-    if (hasMarkdownTable(row.content) && !tags.includes(TABLE_TAG))
-        tags.push(TABLE_TAG);
-    return tags;
+    if (hasMarkdownTable(row.content))
+        tags.push(TABLE_TAG, TABLE_BASED_TAG);
+    return [...new Set([...tags, ...paperDetails])];
 }
 /** The tree with the tags on the question itself and none on its parts. Returns a copy. */
 export function withTreeTags(tree, tags) {

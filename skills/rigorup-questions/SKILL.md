@@ -1,14 +1,14 @@
 ---
 name: rigorup-questions
-description: Put questions into a Rigorup course as drafts with the rigorup MCP tools — new multiple-choice questions from a resource PDF (e.g. Save My Exams), or past papers with parts, mark schemes and pictures. Use when the reviewer asks to create, import or save Rigorup questions.
+description: Put questions into a Rigorup course as drafts with the rigorup MCP tools — new multiple-choice questions from a resource PDF (e.g. Save My Exams) or from a past paper given on its own, or past papers copied with their mark schemes, parts and pictures. Use when the reviewer asks to create, import or save Rigorup questions.
 ---
 
 # Rigorup questions
 
 Rigorup MCP helps the Rigorup academic team put questions into a Rigorup course as drafts, using their own AI.
 Three jobs:
-1. New multiple-choice questions written from a resource PDF (prompt create_questions): read_pdf -> write -> save_questions.
-2. Past papers and exam-style questions with parts, mark schemes and pictures (prompt import_exam_questions): read_pdf -> crop_pdf_picture for each diagram -> save_question_trees (questions with parts) or save_questions (single questions).
+1. New multiple-choice questions written from a resource PDF, or 55 written from a past paper given without its mark scheme, never copied (prompt create_questions): read_pdf -> write -> save_questions.
+2. A past paper (or exam-style questions) given with its mark scheme, copied exactly with parts, mark schemes and pictures (prompt import_exam_questions): read_pdf -> crop_pdf_picture for each diagram -> save_question_trees (questions with parts) or save_questions (single questions).
 3. Fixing a saved question (prompt fix_question): get_question (by id, link or title words) -> show the reviewer the change -> fix_question.
 Always start with whoami (sign_in if needed) and get_course_tree for the module ids.
 A course can be given by its name, link or id. If a tool lists several matching courses, ask the reviewer which one and use its id from then on.
@@ -16,9 +16,9 @@ Everything is saved as a draft. The reviewer then opens the Teacher dashboard ->
 Every save creates new drafts: after a partial save, send only what was not saved, never the whole set again.
 Never ask the reviewer for their password in chat: sign_in opens a local sign-in page for that.
 Every result starts with the Rigorup environment (test or production); mention it when you report back.
-The server sets every question's tags; never write tags_jsonb. Past papers: send paper (kind, month, year, paper_number, paper_code from the cover page) on every save call. Questions written from a resource PDF: give every question its sub_module_id.
+The server sets every question's tags; never write tags_jsonb. Past papers, copied or used to write new questions: send paper (kind, month, year, paper_number, paper_code from the cover page) on every save call. New questions written from a resource PDF or a past paper: give every question its sub_module_id.
 
-For new questions from a resource PDF, use the create_questions prompt (it carries the team's generation rules). For past papers, use the import_exam_questions prompt. To fix a saved question, use the fix_question prompt.
+For new questions from a resource PDF, or from a past paper given without its mark scheme (55 new multiple-choice questions, never copies), use the create_questions prompt (it carries the team's generation rules). For a past paper given with its mark scheme, use the import_exam_questions prompt. To fix a saved question, use the fix_question prompt.
 
 ## Single questions (save_questions)
 One object per question:
@@ -61,8 +61,9 @@ Do not use fill_blank, matching or grid: write them as open_ended with the mark 
 
 ## Tags
 The server tags every question; tags you write are replaced.
-- Questions written from a resource PDF (save_questions, source "ai_generated"): the sub-module name in lowercase and, if it has several words, also without spaces ("air pollution", "airpollution"); plus "table" when the content has a Markdown table. Every question needs its sub_module_id.
-- Questions from a past paper (save_questions with source "pdf_mapping", and save_question_trees): send paper on every call:
+- Questions written from a resource PDF (save_questions, source "ai_generated"): the sub-module name in lowercase and, if it has several words, also without spaces ("air pollution", "airpollution"); plus "table" and "tablebasedquestion" when the content has a Markdown table. Every question needs its sub_module_id.
+- New multiple-choice questions written from a past paper given without its mark scheme (save_questions, source "ai_generated"): the same sub-module tags, then the paper's month, year, paper number and paper code. Every question needs its sub_module_id; send paper on every call with kind "mcq", even when the paper has written answers.
+- Questions copied from a past paper (save_questions with source "pdf_mapping", and save_question_trees): send paper on every call:
   {"kind": "mcq" or "open_ended", "month": "May/June", "year": "2025", "paper_number": "Paper 2", "paper_code": "0610/22"}
   kind "mcq" for a multiple-choice paper; "open_ended" for a paper of written answers with a mark scheme.
   Take month (the session as printed), year, paper number and paper code with its variant from the cover page. For codes like 0610/22, the first digit after the slash is the paper number.

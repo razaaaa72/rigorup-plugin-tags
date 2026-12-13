@@ -3,9 +3,10 @@
 Create questions and import past papers into Rigorup as drafts, with your own AI.
 Works on Windows and Mac.
 
-This is the Rigorup plugin 0.4.0 with one change: **the plugin tags every question by the
-academic team's rules** (see [Tags](#tags)). Install it instead of the original plugin, not beside it:
-both are called "rigorup".
+This is the Rigorup plugin 0.4.0 with two changes: **the plugin tags every question by the
+academic team's rules** (see [Tags](#tags)), and **a past paper given without its mark scheme
+becomes 55 new MCQs** (see [A past paper on its own](#a-past-paper-on-its-own)). Install it instead
+of the original plugin, not beside it: both are called "rigorup".
 
 This build talks to the **Rigorup production** environment. Every tool reply starts with
 the environment name, so you always know where questions are saved.
@@ -51,6 +52,7 @@ of a session, and whenever you ask "who am I signed in as").
 
 - *Create 20 questions for Photosynthesis from C:\SME\photosynthesis.pdf in IGCSE Biology*
 - *Import C:\Papers\p2.pdf with its mark scheme C:\Papers\p2-ms.pdf into IGCSE Biology*
+- *Create questions from the past paper C:\Papers\0610_s25_qp_22.pdf in IGCSE Biology* (55 new MCQs)
 - *Fix question "Falling ball": part (b) is worth 3 marks*
 
 Everything is saved as a **draft**. Review and publish it on the Teacher dashboard:
@@ -62,9 +64,10 @@ The plugin sets every question's tags itself; tags the AI writes are replaced.
 
 | What you upload | Tags on every question |
 |---|---|
-| MCQs written from a topic PDF | the sub-module name in lowercase, and without spaces if it has several words (`air pollution`, `airpollution`); plus `table` for a question with a table |
+| MCQs written from a topic PDF | the sub-module name in lowercase, and without spaces if it has several words (`air pollution`, `airpollution`); plus `table` and `tablebasedquestion` for a question with a table |
 | MCQ past paper | month, year, paper number, paper code: `May/June`, `2025`, `Paper 2`, `0610/22` |
 | Open-ended past paper (question paper + mark scheme) | the same four, then `openendedquestion` |
+| New MCQs written from a past paper given on its own | the sub-module name (both forms), `table` and `tablebasedquestion` as for a topic PDF, then the paper's month, year, paper number and paper code; never `openendedquestion` |
 
 For a past paper the AI reads the details from the cover page and asks you to confirm them before
 saving, unless you give them in your message:
@@ -73,6 +76,19 @@ saving, unless you give them in your message:
 
 Wrong details (for example `Paper 4` with the code `0610/22`) are refused before anything is saved.
 Tags go on the whole question; parts get none.
+
+## A past paper on its own
+
+A past paper is copied exactly only when you give its mark scheme too (the answer key, for an MCQ
+paper). Given **only the paper**, MCQ or open-ended, the AI does not copy it: it writes **55 new
+multiple-choice questions** from the whole paper, without asking first.
+
+- New wording, numbers and scenarios that test the same syllabus points; no paper question is copied.
+- Spread over the topics the paper covers. Each question goes under the sub-module it tests and is
+  tagged with it. If you name one sub-module, the AI keeps to it.
+- Same rules as for a topic PDF: 15 easy, 18 medium, 22 hard; four options; a worked explanation;
+  about 15% table questions; no diagrams.
+- Also tagged with the paper's four details from its cover, e.g. `May/June`, `2025`, `Paper 2`, `0610/22`.
 
 Tests (offline, nothing is sent to Rigorup): `node --test server/test/`
 
