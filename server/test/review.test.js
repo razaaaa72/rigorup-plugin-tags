@@ -83,6 +83,7 @@ const mcq = (key, extra = {}) => ({
     difficulty: "easy",
     explanation: "SECRET-EXPLANATION",
     sub_module_id: SUB,
+    syllabus_point: "Air pollution: sulfur dioxide and acid rain",
     ...extra,
 });
 const openEnded = {
@@ -93,6 +94,7 @@ const openEnded = {
     answer_options: [],
     points: 2,
     sub_module_id: SUB,
+    syllabus_point: "Air pollution: sulfur dioxide and acid rain",
 };
 
 async function saveThree(client) {
@@ -155,9 +157,9 @@ test("check_review_answers compares each answer with the key and flags disagreem
         arguments: {
             review_code: code,
             answers: [
-                { number: 1, choice: right[1] },
-                { number: 2, choice: wrong[2], note: "The graph suggests oxygen." },
-                { number: 3, choice: "unclear", note: "Two options could be right." },
+                { number: 1, choice: right[1], syllabus: "in" },
+                { number: 2, choice: wrong[2], syllabus: "in", note: "The graph suggests oxygen." },
+                { number: 3, choice: "unclear", syllabus: "in", note: "Two options could be right." },
             ],
         },
     });
@@ -178,7 +180,7 @@ test("an unknown review code or option letter is refused", async () => {
     let result = await client.callTool({ name: "review_questions", arguments: { review_code: "rv-000000" } });
     assert.ok(result.isError);
     assert.match(text(result), /No review/);
-    result = await client.callTool({ name: "check_review_answers", arguments: { review_code: code, answers: [{ number: 1, choice: "B" }] } });
+    result = await client.callTool({ name: "check_review_answers", arguments: { review_code: code, answers: [{ number: 1, choice: "B", syllabus: "in" }] } });
     assert.ok(result.isError);
     assert.match(text(result), /letter/);
 });

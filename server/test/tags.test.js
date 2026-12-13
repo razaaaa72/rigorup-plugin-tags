@@ -59,6 +59,7 @@ const mcq = (key, extra = {}) => ({
     answer_options: [{ text: "SO2" }, { text: "O2" }, { text: "N2" }, { text: "Ar" }],
     correct_answers: [0],
     difficulty: "easy",
+    syllabus_point: "Air pollution: sulfur dioxide and acid rain",
     ...extra,
 });
 

@@ -18,8 +18,18 @@ When a save gives a review_code, run the review at once in the same chat: review
 Never ask the reviewer for their password in chat: sign_in opens a local sign-in page for that.
 Every result starts with the Rigorup environment (test or production); mention it when you report back.
 The server sets every question's tags; never write tags_jsonb. Past papers, copied or used to write new questions: send paper (kind, month, year, paper_number, paper_code from the cover page) on every save call. New questions written from a resource PDF or a past paper: give every question its sub_module_id.
+Every question must be inside the official syllabus of the exact course: the board, qualification, tier and syllabus code in its name, and the syllabus PDF when the reviewer gives one (see "Syllabus"). New questions need syllabus_point; a past paper must be for the course's syllabus code; the review also judges every saved multiple-choice question "in" or "out" of the syllabus.
 
-For new questions from a resource PDF, or from a past paper given without its mark scheme (55 new multiple-choice questions, never copies), use the create_questions prompt (it carries the team's generation rules). For a past paper given with its mark scheme, use the import_exam_questions prompt. To fix a saved question, use the fix_question prompt.
+For new questions from a resource PDF, or from a past paper given without its mark scheme (55 new multiple-choice questions, never copies), use the create_questions prompt (it carries the team's generation rules). For a past paper given with its mark scheme, use the import_exam_questions prompt. To fix a saved question, use the fix_question prompt. The reviewer may also give the course's syllabus PDF: read it first.
+
+## Syllabus
+Every question must be inside the official syllabus of this exact course: the board, qualification, level, tier and syllabus code its name gives. "British Cambridge IGCSE Psychology No Tier (0266)" is Cambridge IGCSE Psychology, syllabus 0266, with no tier. A question is out of syllabus when a student of this course would need a concept, term, formula, method or depth that this syllabus does not list. Topics many boards share are fine; content that only another board, a higher level (e.g. A Level in an IGCSE course) or another tier teaches is not.
+- The syllabus PDF: the reviewer may give the course's official syllabus or specification PDF (its cover says "Syllabus" or "Specification", with a code and the exam years). Read it first with read_pdf. If its code is not the course's code, stop and ask the reviewer. Its subject content is then the only scope: leave out anything it does not list, even if another PDF teaches it. Without it, use your knowledge of the course's current official syllabus, and say in your report that the syllabus was checked without the syllabus PDF.
+- A resource PDF may be written for another board, level or tier. If its cover, header or footer names another board or level than the course (e.g. Edexcel or A Level material for a Cambridge IGCSE course), stop and ask the reviewer before writing anything. Otherwise use only the parts of it that are inside this course's syllabus.
+- A past paper must be for the course's syllabus: its code (0610/22 is syllabus 0610) must match the code in the course name. The server refuses a paper for another syllabus; then stop and ask the reviewer, and never change the paper details to get past it.
+- New questions: give every question syllabus_point, the statement of the syllabus it tests, quoted from the syllabus PDF with its section number when you have it (e.g. "1.1 Experiments: laboratory experiments"). The question needs nothing beyond that point and the syllabus content it builds on. Hard questions get their difficulty from reasoning over syllabus content, never from content beyond the syllabus. Drop any question you cannot tie to a syllabus point and write another one.
+- Copied questions are copied exactly and never changed for the syllabus. If one tests content the course's current syllabus no longer lists (an older paper), copy it anyway and list it in your report so the reviewer does not publish it.
+- The review checks every saved multiple-choice question against the syllabus again, "in" or "out" (see "Review after saving").
 
 ## Single questions (save_questions)
 One object per question:
@@ -31,6 +41,7 @@ One object per question:
 - correct_answers: positions of the correct options, counting from 0 (A = 0, B = 1, C = 2, D = 3). Exactly one for multiple_choice.
 - difficulty: "easy", "medium" or "hard".
 - explanation: the worked reasoning (see the prompt for the team's format).
+- syllabus_point (new questions, source "ai_generated", required): the statement of the syllabus the question tests (see "Syllabus"). The server keeps it for the review and does not save it in Rigorup.
 - module_id, sub_module_id, micro_module_id: ids from get_course_tree. Give the most specific one you can; set all three when you know them.
 - tags_jsonb: leave it out; the server sets the tags (see "Tags").
 - image_url (optional): a link from crop_pdf_picture or draw_picture. One picture per question.
@@ -104,9 +115,11 @@ On every open_ended and drawing part (for save_questions, put these fields on th
 ## Review after saving
 A save_questions or save_question_trees call that saves multiple-choice questions ends with a review_code. Run the review straight away, in this chat:
 1. Call review_questions with the review_code. It shows the saved questions as students will see them, with their pictures, but without answer keys or explanations, and with the options in a new order under new letters.
-2. Solve every question again from only what review_questions shows, as a careful student would. Do not look back at your own questions, explanations or answers. If a picture is unreadable, or two options or none could be right, answer "unclear" and say why in note.
+2. Solve every question again from only what review_questions shows, as a careful student would. Do not look back at your own questions, explanations or answers. If a picture is unreadable, or two options or none could be right, answer "unclear" and say why in note. Also judge each question's syllabus: "in" when a student of this course can answer it with only its official syllabus content, "out" when it needs anything beyond it; for "out", say in note what is outside the syllabus.
 3. Call check_review_answers with your answers for those questions, then review_questions with the next from, until the review is finished.
 4. For every flagged question:
    - A new question you wrote: find what is wrong (the key, an option, the explanation or the picture) and fix it with get_question and fix_question, then check it again with review_questions from its number. For a wrong picture, draw it again with draw_picture and send fix_question the tree from get_question with the new link in images.
    - A question copied from a paper: never change a copied question to match your answer. Compare it with the paper and its mark scheme; fix it only if it was copied wrongly, otherwise leave it as it is.
-5. In your report, give the review result: how many agree with the answer key, and every flagged question with its title and what you did about it.
+   - Out of syllabus, a new question you wrote: replace it with a new question on a syllabus point of the same sub-module (get_question, then fix_question with the whole tree), then check it again with review_questions from its number. If you cannot, tell the reviewer to delete it.
+   - Out of syllabus, a copied question: never change it; tell the reviewer not to publish it.
+5. In your report, give the review result: how many agree with the answer key, how many are in the syllabus, and every flagged question with its title and what you did about it.

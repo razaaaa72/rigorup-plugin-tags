@@ -82,6 +82,23 @@ test("every save of multiple-choice questions is followed by the review in the s
     assert.match(SERVER_INSTRUCTIONS, /review_code/);
 });
 
+test("every question must be inside the exact course's syllabus, checked against the syllabus PDF when one is given", async () => {
+    const all = [await prompt("create_questions"), await prompt("import_exam_questions"), await prompt("import_exam_questions", { mark_scheme: "/ms.pdf" }), skillMarkdown()];
+    for (const text of all) {
+        assert.match(text, /## Syllabus/);
+        assert.match(text, /syllabus PDF/);
+        assert.match(text, /another board/);
+        assert.match(text, /stop and ask the reviewer/);
+        assert.match(text, /syllabus_point/);
+        assert.match(text, /"out"/);
+    }
+    for (const text of [await prompt("create_questions"), await prompt("import_exam_questions")])
+        assert.match(text, /never from content beyond the syllabus/);
+    assert.match(SERVER_INSTRUCTIONS, /syllabus/);
+    assert.match(await prompt("create_questions", { syllabus: "/specs/0266.pdf" }), /Syllabus PDF: \/specs\/0266\.pdf/);
+    assert.match(await prompt("import_exam_questions", { syllabus: "/specs/0266.pdf", mark_scheme: "/ms.pdf" }), /Syllabus PDF: \/specs\/0266\.pdf/);
+});
+
 test("SKILL.md is in step with the guidance", () => {
     const file = readFileSync(new URL("../../skills/rigorup-questions/SKILL.md", import.meta.url), "utf8");
     assert.equal(file, skillMarkdown());

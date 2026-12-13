@@ -15,7 +15,8 @@ Every save creates new drafts: after a partial save, send only what was not save
 When a save gives a review_code, run the review at once in the same chat: review_questions shows the saved multiple-choice questions without their answer keys; solve each again and send your answers with check_review_answers.
 Never ask the reviewer for their password in chat: sign_in opens a local sign-in page for that.
 Every result starts with the Rigorup environment (test or production); mention it when you report back.
-The server sets every question's tags; never write tags_jsonb. Past papers, copied or used to write new questions: send paper (kind, month, year, paper_number, paper_code from the cover page) on every save call. New questions written from a resource PDF or a past paper: give every question its sub_module_id.`;
+The server sets every question's tags; never write tags_jsonb. Past papers, copied or used to write new questions: send paper (kind, month, year, paper_number, paper_code from the cover page) on every save call. New questions written from a resource PDF or a past paper: give every question its sub_module_id.
+Every question must be inside the official syllabus of the exact course: the board, qualification, tier and syllabus code in its name, and the syllabus PDF when the reviewer gives one (see "Syllabus"). New questions need syllabus_point; a past paper must be for the course's syllabus code; the review also judges every saved multiple-choice question "in" or "out" of the syllabus.`;
 export const QUESTION_RULES = `## Single questions (save_questions)
 One object per question:
 - key: short unique id, e.g. "q1". Problems come back by key.
@@ -26,6 +27,7 @@ One object per question:
 - correct_answers: positions of the correct options, counting from 0 (A = 0, B = 1, C = 2, D = 3). Exactly one for multiple_choice.
 - difficulty: "easy", "medium" or "hard".
 - explanation: the worked reasoning (see the prompt for the team's format).
+- syllabus_point (new questions, source "ai_generated", required): the statement of the syllabus the question tests (see "Syllabus"). The server keeps it for the review and does not save it in Rigorup.
 - module_id, sub_module_id, micro_module_id: ids from get_course_tree. Give the most specific one you can; set all three when you know them.
 - tags_jsonb: leave it out; the server sets the tags (see "Tags").
 - image_url (optional): a link from crop_pdf_picture or draw_picture. One picture per question.
@@ -95,16 +97,27 @@ On every open_ended and drawing part (for save_questions, put these fields on th
 - Tables: a Markdown table (header row, a | --- | separator row, every row starting and ending with |) with a blank line before and after, or \\begin{array}; never \\begin{tabular}.
 - Write chemical formulae and units exactly, e.g. H\\(_2\\)O, m/s\\(^2\\).
 - Plain characters only: no broken or replacement characters (�).`;
+/** Keeping every question inside the exact course's syllabus (the course-code check is in questions/syllabus.js). */
+export const SYLLABUS_RULES = `## Syllabus
+Every question must be inside the official syllabus of this exact course: the board, qualification, level, tier and syllabus code its name gives. "British Cambridge IGCSE Psychology No Tier (0266)" is Cambridge IGCSE Psychology, syllabus 0266, with no tier. A question is out of syllabus when a student of this course would need a concept, term, formula, method or depth that this syllabus does not list. Topics many boards share are fine; content that only another board, a higher level (e.g. A Level in an IGCSE course) or another tier teaches is not.
+- The syllabus PDF: the reviewer may give the course's official syllabus or specification PDF (its cover says "Syllabus" or "Specification", with a code and the exam years). Read it first with read_pdf. If its code is not the course's code, stop and ask the reviewer. Its subject content is then the only scope: leave out anything it does not list, even if another PDF teaches it. Without it, use your knowledge of the course's current official syllabus, and say in your report that the syllabus was checked without the syllabus PDF.
+- A resource PDF may be written for another board, level or tier. If its cover, header or footer names another board or level than the course (e.g. Edexcel or A Level material for a Cambridge IGCSE course), stop and ask the reviewer before writing anything. Otherwise use only the parts of it that are inside this course's syllabus.
+- A past paper must be for the course's syllabus: its code (0610/22 is syllabus 0610) must match the code in the course name. The server refuses a paper for another syllabus; then stop and ask the reviewer, and never change the paper details to get past it.
+- New questions: give every question syllabus_point, the statement of the syllabus it tests, quoted from the syllabus PDF with its section number when you have it (e.g. "1.1 Experiments: laboratory experiments"). The question needs nothing beyond that point and the syllabus content it builds on. Hard questions get their difficulty from reasoning over syllabus content, never from content beyond the syllabus. Drop any question you cannot tie to a syllabus point and write another one.
+- Copied questions are copied exactly and never changed for the syllabus. If one tests content the course's current syllabus no longer lists (an older paper), copy it anyway and list it in your report so the reviewer does not publish it.
+- The review checks every saved multiple-choice question against the syllabus again, "in" or "out" (see "Review after saving").`;
 /** What to do after a save that gives a review_code (review_questions, check_review_answers). */
 export const REVIEW_RULES = `## Review after saving
 A save_questions or save_question_trees call that saves multiple-choice questions ends with a review_code. Run the review straight away, in this chat:
 1. Call review_questions with the review_code. It shows the saved questions as students will see them, with their pictures, but without answer keys or explanations, and with the options in a new order under new letters.
-2. Solve every question again from only what review_questions shows, as a careful student would. Do not look back at your own questions, explanations or answers. If a picture is unreadable, or two options or none could be right, answer "unclear" and say why in note.
+2. Solve every question again from only what review_questions shows, as a careful student would. Do not look back at your own questions, explanations or answers. If a picture is unreadable, or two options or none could be right, answer "unclear" and say why in note. Also judge each question's syllabus: "in" when a student of this course can answer it with only its official syllabus content, "out" when it needs anything beyond it; for "out", say in note what is outside the syllabus.
 3. Call check_review_answers with your answers for those questions, then review_questions with the next from, until the review is finished.
 4. For every flagged question:
    - A new question you wrote: find what is wrong (the key, an option, the explanation or the picture) and fix it with get_question and fix_question, then check it again with review_questions from its number. For a wrong picture, draw it again with draw_picture and send fix_question the tree from get_question with the new link in images.
    - A question copied from a paper: never change a copied question to match your answer. Compare it with the paper and its mark scheme; fix it only if it was copied wrongly, otherwise leave it as it is.
-5. In your report, give the review result: how many agree with the answer key, and every flagged question with its title and what you did about it.`;
+   - Out of syllabus, a new question you wrote: replace it with a new question on a syllabus point of the same sub-module (get_question, then fix_question with the whole tree), then check it again with review_questions from its number. If you cannot, tell the reviewer to delete it.
+   - Out of syllabus, a copied question: never change it; tell the reviewer not to publish it.
+5. In your report, give the review result: how many agree with the answer key, how many are in the syllabus, and every flagged question with its title and what you did about it.`;
 /**
  * A prompt value, or what to do without it. Clients such as Antigravity run a prompt
  * without asking for its arguments, so every one of them can be missing.
@@ -114,6 +127,10 @@ function given(value, fallback) {
 }
 const ASK_COURSE = "named in my message (its name, link or id; if I haven't given one, ask me for it before doing anything else)";
 const ASK_PDF = "I attached or named in my message (if there is none, ask me for the full path before doing anything else)";
+/** The syllabus PDF line of a prompt, when the reviewer gave one. */
+function syllabusLine(value) {
+    return value?.trim() ? `Syllabus PDF: ${value.trim()}. Read it first and use it as the scope (see "Syllabus").\n` : "";
+}
 function questionCount(value) {
     const count = Number.parseInt(value ?? "", 10);
     return Number.isFinite(count) && count > 0 ? count : 55;
@@ -129,12 +146,12 @@ Totals: 15 easy, 18 medium, 22 hard.`
     return `# Team rules
 
 ## Role
-You are a senior British curriculum examination question designer and assessment specialist. Use the PDF as the only content reference. Every question must match the latest official syllabus, terminology, command words, cognitive demand and exam style of the course's qualification. Never copy a complete question from the PDF.
+You are a senior British curriculum examination question designer and assessment specialist. Use the PDF as the only content reference, within the course's syllabus. Every question must be inside the course's official syllabus (see "Syllabus") and match its terminology, command words, cognitive demand and exam style. Never copy a complete question from the PDF.
 
 ## Qualification, level and tier
 - Generate only for the qualification (O Level, IGCSE, GCSE, AS, A Level) and, if the course name states one, the tier (Foundation, Higher, Core, Extended). Do not invent a tier.
-- Use only concepts, terms, command words, units and formulae of the latest specification. Nothing outside the syllabus and nothing that is not in the PDF.
-- Ignore PDF material for other levels or tiers and, in a resource PDF, for other sub-modules.
+- Use only concepts, terms, command words, units and formulae of the course's syllabus. Nothing outside the syllabus, and nothing that is not in the PDF.
+- Ignore PDF material for other boards, levels or tiers and, in a resource PDF, for other sub-modules.
 
 ## Content
 - Stay within the PDF and, for a resource PDF, within the sub-module. Reuse the PDF's scenarios with changed wording or numbers, or write new scenarios grounded in it; never verbatim.
@@ -147,7 +164,7 @@ You are a senior British curriculum examination question designer and assessment
 ${sequence}
 - Easy (AO1): recall, definitions, direct single-step calculations. Exactly 1 logical step.
 - Medium (AO2): application, interpretation, choosing a method. 2 to 3 steps.
-- Hard (AO3): multi-step reasoning, evaluation, combining concepts, unfamiliar scenarios. At least 3 steps; not solvable by substitution alone.
+- Hard (AO3): multi-step reasoning, evaluation, combining syllabus concepts, unfamiliar scenarios. At least 3 steps; not solvable by substitution alone. The difficulty comes from reasoning over syllabus content, never from content beyond the syllabus.
 
 ## Table questions
 - About 15% of questions use a table; up to 30% only when the sub-module is about data, results, comparisons or classifications. Spread them out.
@@ -166,7 +183,7 @@ ${sequence}
 - The explanation refers to the pictures by name, e.g. "Image 3 is correct because ...".
 
 ## Solve first
-For every question: pick an unused syllabus point; write the title and stem; solve it completely and check every number, unit, sign and rounding; write the explanation; then write 4 options with realistic misconceptions as distractors and put the correct one in its planned position; check that exactly one option is correct and matches the explanation.
+For every question: pick an unused syllabus point and put it in syllabus_point; write the title and stem; solve it completely and check every number, unit, sign and rounding; write the explanation; then write 4 options with realistic misconceptions as distractors and put the correct one in its planned position; check that exactly one option is correct and matches the explanation.
 
 ## Explanation
 One string, each item on its own line (\\n between lines):
@@ -183,10 +200,10 @@ One string, each item on its own line (\\n between lines):
 - Do not write tags: the server tags every question with its sub-module name, "table" and "tablebasedquestion" for table questions, and "image" and "imagebasedquestion" for picture questions. Give every question its sub_module_id. From a past paper, also send paper on every call (see "From a past paper").
 
 ## Final check before saving
-The exact count and difficulty order; every question has a title that does not reveal the answer; zero content outside the syllabus or the PDF; table count and format; picture count, every picture checked and its link from draw_picture; every question has its sub_module_id (and, from a past paper, paper on every call and no question copied from it); explanation format and its last line matching the correct option; balanced answer letters; all maths correct.
+The exact count and difficulty order; every question has a title that does not reveal the answer; zero content outside the syllabus or the PDF, and every question has its syllabus_point; table count and format; picture count, every picture checked and its link from draw_picture; every question has its sub_module_id (and, from a past paper, paper on every call and no question copied from it); explanation format and its last line matching the correct option; balanced answer letters; all maths correct.
 
 # Question format
-Map the team format to save_questions fields: "question" -> content, "options" A–D -> answer_options in that order, "correct_option" -> correct_answers (A = 0, B = 1, C = 2, D = 3), "difficulty" -> lowercase, number -> key ("q1", "q2", ...). question_type is "multiple_choice".`;
+Map the team format to save_questions fields: "question" -> content, "options" A–D -> answer_options in that order, "correct_option" -> correct_answers (A = 0, B = 1, C = 2, D = 3), "difficulty" -> lowercase, number -> key ("q1", "q2", ...), the syllabus point -> syllabus_point. question_type is "multiple_choice".`;
 }
 /** What changes when new questions are written from a past paper given without its mark scheme. */
 function fromPastPaper(n) {
@@ -203,17 +220,19 @@ export function createQuestionsPrompt(args) {
     const n = questionCount(args.count);
     return `Create multiple-choice questions for the Rigorup course ${given(args.course, ASK_COURSE)} from the PDF ${given(args.pdf, ASK_PDF)}.
 Sub-module: ${args.sub_module?.trim() || "for a resource PDF, infer it from the PDF and tell me which one you chose; for a past paper, the one each question tests"}.
-${args.notes?.trim() ? `Notes from the reviewer: ${args.notes.trim()}\n` : ""}
-The PDF is a resource (study material, e.g. a Save My Exams module) or a past paper (an exam board cover page with a paper code such as 0610/22; a specimen paper counts as a past paper). If the PDF is a past paper, also follow "From a past paper" below.
+${syllabusLine(args.syllabus)}${args.notes?.trim() ? `Notes from the reviewer: ${args.notes.trim()}\n` : ""}
+The PDF is a resource (study material, e.g. a Save My Exams module) or a past paper (an exam board cover page with a paper code such as 0610/22; a specimen paper counts as a past paper). If the PDF is a past paper, also follow "From a past paper" below. My message may also give the course's syllabus PDF (see "Syllabus").
 
 Steps:
 1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
 2. Call get_course_tree with the course name, link or id (if it lists several courses, ask me which one). Find the sub-module (and micro-module, if one fits) and use their ids on every question; from a past paper, each question gets the sub-module it tests. If none matches, stop and ask me.
-3. Read the whole PDF with read_pdf (images false is enough for text; use images true for pages with tables or diagrams).
-4. Write the questions following the team rules and the question format below; draw each picture question's picture with draw_picture.
+3. If I gave the syllabus PDF, read it first (see "Syllabus"). Then read the whole PDF with read_pdf (images false is enough for text; use images true for pages with tables or diagrams), and check it is for this course's board, level and tier.
+4. Write the questions following "Syllabus", the team rules and the question format below; draw each picture question's picture with draw_picture.
 5. Call save_questions with source "ai_generated" (from a past paper, with paper on every call). If some are refused, fix only those and send only those again.
 6. Run the review for every review_code the saves gave (see "Review after saving").
-7. Tell me the environment, how many were saved, any warnings, and the review result.
+7. Tell me the environment, how many were saved, any warnings, the review result, and whether the syllabus was checked with or without the syllabus PDF.
+
+${SYLLABUS_RULES}
 
 ${fromPastPaper(n)}
 
@@ -226,23 +245,25 @@ ${REVIEW_RULES}`;
 export function importExamPrompt(args) {
     const scheme = args.mark_scheme?.trim();
     const header = `Import the questions of the paper ${given(args.paper, ASK_PDF)} into the Rigorup course ${given(args.course, ASK_COURSE)} as drafts.`;
-    const notes = args.notes?.trim() ? `Notes from the reviewer: ${args.notes.trim()}\n` : "";
+    const notes = `${syllabusLine(args.syllabus)}${args.notes?.trim() ? `Notes from the reviewer: ${args.notes.trim()}\n` : ""}`;
     const importSteps = `Steps:
 1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
 2. Call get_course_tree with the course name, link or id (if it lists several courses, ask me which one). Place each question under the most specific module, sub-module and micro-module that fits (set the ids on the root).
-3. Read the paper with read_pdf, a few pages at a time, with images true so you see the diagrams and layout. Read the mark scheme the same way. Import no questions from the cover page, instructions or blank pages.
-4. From the cover page, take the paper details: kind ("mcq" for a multiple-choice paper, "open_ended" for written answers with a mark scheme), month as printed (e.g. "May/June"; "Specimen" for a specimen paper), year (e.g. "2025"), paper number (e.g. "Paper 2") and paper code with its variant (e.g. "0610/22"). They become every question's tags. If I did not give them in my message, show them to me and wait for my yes before the first save.
+3. If I gave the syllabus PDF, read it first (see "Syllabus"). Read the paper with read_pdf, a few pages at a time, with images true so you see the diagrams and layout. Read the mark scheme the same way. Import no questions from the cover page, instructions or blank pages.
+4. Check the paper is for this course's syllabus: its code must match the course's (see "Syllabus"). From the cover page, take the paper details: kind ("mcq" for a multiple-choice paper, "open_ended" for written answers with a mark scheme), month as printed (e.g. "May/June"; "Specimen" for a specimen paper), year (e.g. "2025"), paper number (e.g. "Paper 2") and paper code with its variant (e.g. "0610/22"). They become every question's tags. If I did not give them in my message, show them to me and wait for my yes before the first save.
 5. For every diagram, graph or picture a student needs, call crop_pdf_picture and check the preview.
 6. Write each question exactly as printed: same wording, numbers, part labels and marks. Do not rewrite, simplify or add to the questions. Leave out "[2]"-style marks from the text (they go in points), answer lines and dotted lines.
 7. Save, with the same paper details on every call. Questions with parts, mark schemes or pictures: save_question_trees, up to 10 questions per call, in paper order. A question that is only one multiple-choice item can go to save_questions with source "pdf_mapping".
 8. If some questions are refused, fix only those and send only those again. Never send saved questions again.
 9. Run the review for every review_code the saves gave (see "Review after saving").
-10. Tell me the environment, how many questions were saved, which were refused and why, any warnings, the tags used, which mark schemes are AI-drafted, and the review result.`;
+10. Tell me the environment, how many questions were saved, which were refused and why, any warnings, the tags used, which mark schemes are AI-drafted, the review result, any question outside the course's current syllabus, and whether the syllabus was checked with or without the syllabus PDF.`;
     if (scheme)
         return `${header}
 Mark scheme: ${scheme}. Use it for every mark scheme and set rubric_source "uploaded"; for a part it does not cover, write one from the syllabus and the marks and set rubric_source "ai_drafted".
 ${notes}
 ${importSteps}
+
+${SYLLABUS_RULES}
 
 ${QUESTION_RULES}
 
@@ -258,11 +279,13 @@ ${importSteps}
 Steps:
 1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
 2. Call get_course_tree with the course name, link or id (if it lists several courses, ask me which one).
-3. Read the whole paper with read_pdf, a few pages at a time (images true for pages with tables or diagrams).
-4. Write the questions following "From a past paper", the team rules and the question format below; draw each picture question's picture with draw_picture.
+3. If I gave the syllabus PDF, read it first (see "Syllabus"). Read the whole paper with read_pdf, a few pages at a time (images true for pages with tables or diagrams), and check its code matches the course's.
+4. Write the questions following "Syllabus", "From a past paper", the team rules and the question format below; draw each picture question's picture with draw_picture.
 5. Call save_questions with source "ai_generated" and paper on every call. If some are refused, fix only those and send only those again.
 6. Run the review for every review_code the saves gave (see "Review after saving").
-7. Tell me the environment, how many were saved, any warnings, and the review result.
+7. Tell me the environment, how many were saved, any warnings, the review result, and whether the syllabus was checked with or without the syllabus PDF.
+
+${SYLLABUS_RULES}
 
 ${fromPastPaper(55)}
 
@@ -298,7 +321,9 @@ description: Put questions into a Rigorup course as drafts with the rigorup MCP 
 
 ${SERVER_INSTRUCTIONS}
 
-For new questions from a resource PDF, or from a past paper given without its mark scheme (55 new multiple-choice questions, never copies), use the create_questions prompt (it carries the team's generation rules). For a past paper given with its mark scheme, use the import_exam_questions prompt. To fix a saved question, use the fix_question prompt.
+For new questions from a resource PDF, or from a past paper given without its mark scheme (55 new multiple-choice questions, never copies), use the create_questions prompt (it carries the team's generation rules). For a past paper given with its mark scheme, use the import_exam_questions prompt. To fix a saved question, use the fix_question prompt. The reviewer may also give the course's syllabus PDF: read it first.
+
+${SYLLABUS_RULES}
 
 ${QUESTION_RULES}
 

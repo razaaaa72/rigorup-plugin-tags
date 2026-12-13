@@ -6,10 +6,11 @@ import { SignedOutError, UserFacingError } from "./errors.js";
 import { createQuestionsPrompt, fixQuestionPrompt, importExamPrompt, SERVER_INSTRUCTIONS } from "./guidance.js";
 import { cropPdf, MAX_PAGES_TEXT_ONLY, MAX_PAGES_WITH_IMAGES, readPdf } from "./pdf/reader.js";
 import { drawPicture, MAX_SVG_LENGTH } from "./pictures/draw.js";
-import { findReview, judge, picturePreview, pictureLinks, recordReview, REVIEW_PAGE, REVIEW_TYPES, reviewSheet, reviewSummary } from "./questions/review.js";
+import { findReview, judge, picturePreview, pictureLinks, recordReview, REVIEW_PAGE, REVIEW_TYPES, reviewSheet, reviewSummary, syllabusCount } from "./questions/review.js";
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
+import { courseCodeCheck } from "./questions/syllabus.js";
 import { generatedTags, paperTags, withTreeTags } from "./questions/tags.js";
-export const VERSION = "0.5.2";
+export const VERSION = "0.6.0";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -58,6 +59,7 @@ const rowSchema = z
     tags_jsonb: z.array(z.string()).optional().describe("Leave out: the server sets every question's tags."),
     image_url: z.string().optional().describe("A link returned by crop_pdf_picture or draw_picture."),
     passage_key: z.string().optional().describe("Key of the passage in passages that this question uses."),
+    syllabus_point: z.string().max(600).optional().describe('New questions (source ai_generated) only, and required there: the syllabus statement the question tests, quoted from the syllabus PDF with its section number when you have it, e.g. "1.1 Experiments: laboratory experiments". Kept for the review; not saved in Rigorup.'),
 })
     .loose();
 const treeNode = z.record(z.string(), z.unknown());
@@ -110,8 +112,7 @@ const panelSchema = z
 })
     .loose();
 /** Tags for questions written from a resource PDF or a past paper, from each question's sub-module in the course. */
-async function generatedTagger(ctx, courseId, rows, paperDetails) {
-    const tree = await ctx.api.getCourseTree(courseId);
+function generatedTagger(tree, rows, paperDetails) {
     const titles = new Map(tree.modules.flatMap((m) => m.sub_modules).map((s) => [s.id.toLowerCase(), s.title?.trim() ?? ""]));
     const unknown = rows.map((row, i) => (titles.get(String(row.sub_module_id).toLowerCase()) ? null : keyOf(row, i))).filter(Boolean);
     if (unknown.length)
@@ -193,13 +194,16 @@ const MAX_TREES = 25;
 const nextStep = (env) => `Next: the reviewer opens the Teacher dashboard (${env}) → Question database, filters Draft, reviews and publishes.`;
 /** A saved question the review can check: one multiple-choice item with no parts. */
 const reviewable = (tree) => REVIEW_TYPES.has(tree.type ?? tree.question_type) && !(Array.isArray(tree.parts) && tree.parts.length);
-/** Keeps the saved multiple-choice questions for the review and tells the AI to run it now. */
-async function reviewLine(ctx, courseId, source, ids) {
+/**
+ * Keeps the saved multiple-choice questions for the review, with the course's name and each new question's
+ * syllabus point (null for a copied one), and tells the AI to run it now.
+ */
+async function reviewLine(ctx, { courseId, courseName, source, ids, points }) {
     if (!ids.length)
         return null;
     const what = `the ${ids.length} multiple-choice question${ids.length === 1 ? "" : "s"} saved in this call`;
     try {
-        const code = await recordReview(ctx.config.stateDir, { courseId, source, ids });
+        const code = await recordReview(ctx.config.stateDir, { courseId, courseName, source, ids, points });
         return `Review: call review_questions with review_code "${code}" now, to check ${what}.`;
     }
     catch {
@@ -464,6 +468,9 @@ export function createServer(getContext, updates) {
             const missing = rows.map((row, i) => (typeof row.sub_module_id === "string" && row.sub_module_id.trim() ? null : keyOf(row, i))).filter(Boolean);
             if (missing.length)
                 throw new UserFacingError(`Nothing saved. Every question needs sub_module_id (from get_course_tree): it is tagged with its sub-module. Missing on: ${missing.slice(0, 30).join(", ")}`);
+            const pointless = rows.map((row, i) => (typeof row.syllabus_point === "string" && row.syllabus_point.trim() ? null : keyOf(row, i))).filter(Boolean);
+            if (pointless.length)
+                throw new UserFacingError(`Nothing saved. Every new question needs syllabus_point: the statement of the course's syllabus it tests (quote the syllabus PDF with its section number when you have it). A question you cannot tie to a syllabus point is out of syllabus: replace it. Missing on: ${pointless.slice(0, 30).join(", ")}`);
         }
         const pictures = rows.flatMap((row, i) => pictureProblems(row, ctx.config.supabaseUrl, keyOf(row, i)));
         if (pictures.length)
@@ -471,10 +478,16 @@ export function createServer(getContext, updates) {
         const groups = groupRows(rows, args.passages);
         await signedInOrg(ctx);
         const courseId = await resolveCourse(ctx, args.course);
-        // The server owns the tags: whatever the AI wrote in tags_jsonb is replaced.
-        const tagsFor = copied ? () => paperDetails : await generatedTagger(ctx, courseId, rows, paperDetails);
-        for (const group of groups)
-            group.rows = group.rows.map((row) => ({ ...row, tags_jsonb: [...tagsFor(row)] }));
+        const courseTree = await ctx.api.getCourseTree(courseId);
+        // A past paper must be for the course's own syllabus code: refused before anything is saved.
+        const codeLine = args.paper ? courseCodeCheck(courseTree.course_name, paperDetails[3]) : null;
+        // The server owns the tags: whatever the AI wrote in tags_jsonb is replaced. syllabus_point is kept
+        // for the review and never sent to Rigorup, which refuses unknown fields.
+        const tagsFor = copied ? () => paperDetails : generatedTagger(courseTree, rows, paperDetails);
+        for (const group of groups) {
+            group.points = group.rows.map((row) => (copied ? null : String(row.syllabus_point).trim()));
+            group.rows = group.rows.map(({ syllabus_point: _, ...row }) => ({ ...row, tags_jsonb: [...tagsFor(row)] }));
+        }
         const results = [];
         let stopped = null;
         for (const group of groups) {
@@ -504,11 +517,15 @@ export function createServer(getContext, updates) {
             results.push({ group, outcome });
         }
         const report = importReport(results, rows.length);
-        const savedIds = results.flatMap(({ group, outcome }) => outcome.ok
-            ? outcome.saved.filter((s, i) => { const row = group.rows[s.index ?? i]; return row && reviewable(row); }).map((s) => s.id)
+        const reviewed = results.flatMap(({ group, outcome }) => outcome.ok
+            ? outcome.saved.flatMap((s, i) => {
+                const at = s.index ?? i;
+                const row = group.rows[at];
+                return row && reviewable(row) ? [{ id: s.id, point: group.points[at] ?? null }] : [];
+            })
             : []);
-        const review = await reviewLine(ctx, courseId, args.source, savedIds);
-        const out = [report.text, ...(review ? [review] : []), ...(report.failed ? [] : [nextStep(ctx.config.env)])];
+        const review = await reviewLine(ctx, { courseId, courseName: courseTree.course_name, source: args.source, ids: reviewed.map((r) => r.id), points: reviewed.map((r) => r.point) });
+        const out = [report.text, ...(codeLine ? [codeLine] : []), ...(review ? [review] : []), ...(report.failed ? [] : [nextStep(ctx.config.env)])];
         return out.join("\n\n");
     }));
     server.registerTool("save_question_trees", {
@@ -540,6 +557,9 @@ export function createServer(getContext, updates) {
             throw new UserFacingError(`Nothing saved. Fix these first:\n${before.slice(0, 60).join("\n")}`);
         const org = await signedInOrg(ctx);
         const courseId = await resolveCourse(ctx, args.course);
+        const courseName = (await ctx.api.getCourseTree(courseId)).course_name;
+        // A past paper must be for the course's own syllabus code: refused before anything is saved.
+        const codeLine = courseCodeCheck(courseName, tags[3]);
         const saved = [];
         const refused = [];
         const warnings = [];
@@ -574,12 +594,12 @@ export function createServer(getContext, updates) {
                 break;
             }
         }
-        const out = [`Saved ${saved.length} of ${args.questions.length} questions as drafts.`, ...saved];
+        const out = [`Saved ${saved.length} of ${args.questions.length} questions as drafts.`, ...saved, "", codeLine];
         if (warnings.length)
             out.push("", "Warnings:", ...warnings.slice(0, 40));
         if (refused.length)
             out.push("", "Not saved (fix these and send only them again):", ...refused.slice(0, 120));
-        const review = await reviewLine(ctx, courseId, "pdf_mapping", reviewIds);
+        const review = await reviewLine(ctx, { courseId, courseName, source: "pdf_mapping", ids: reviewIds, points: reviewIds.map(() => null) });
         if (review)
             out.push("", review);
         if (!refused.length)
@@ -623,12 +643,14 @@ export function createServer(getContext, updates) {
                     pictureLines.push(`Picture: it could not be opened (${error instanceof UserFacingError ? error.message : "it is not a readable picture"}). Answer "unclear" and say so in note.`);
                 }
             }
-            blocks.push(reviewSheet(tree, n, pictureLines));
+            blocks.push(reviewSheet(tree, n, pictureLines, review.points?.[n - 1] ?? null));
         }
         const text = [
             `Review ${review.code}: questions ${args.from}–${last} of ${total}. Answer keys and explanations are hidden, and the options are in a new order under new letters.`,
+            `Course: ${review.course_name?.trim() || "(not recorded: use the course named in this chat)"}.`,
             "Solve each question again from only what is shown here, as a careful student would. Do not look back at the questions, answers or explanations you wrote or saved earlier.",
-            `Then call check_review_answers with review_code "${review.code}" and one answer per question, e.g. {"number": ${args.from}, "choice": "Q"} (every correct letter for a multi-select question), or "choice": "unclear" with a note when a picture is unreadable or no single option fits.`,
+            'Also judge the syllabus of each question: "in" when a student of this course can answer it with only the content of the course\'s official syllabus (its board, qualification, tier and code, and the syllabus PDF if you read one); "out" when it needs anything beyond it (another board\'s content, a higher level or another tier, a term, formula or method the syllabus does not list), with a note that names what is outside it.',
+            `Then call check_review_answers with review_code "${review.code}" and one answer per question, e.g. {"number": ${args.from}, "choice": "Q", "syllabus": "in"} (every correct letter for a multi-select question), or "choice": "unclear" with a note when a picture is unreadable or no single option fits.`,
             ...(last < total ? [`After that, call review_questions with from ${last + 1}.`] : []),
             "",
             blocks.join("\n\n"),
@@ -637,14 +659,15 @@ export function createServer(getContext, updates) {
     }));
     server.registerTool("check_review_answers", {
         title: "Check review answers against the answer key",
-        description: "Compares your answers to the questions review_questions showed with their saved answer keys. Lists every question where your answer differs or you answered unclear, with its title, id and key, and says what is still to check.",
+        description: "Compares your answers to the questions review_questions showed with their saved answer keys, and records your syllabus verdict for each. Lists every question where your answer differs, you answered unclear, or you judged it out of syllabus, with its title, id and key, and says what is still to check.",
         inputSchema: {
             review_code: z.string().min(1).max(40).describe("The same review_code as in review_questions."),
             answers: z
                 .array(z.object({
                 number: z.number().int().min(1).describe("The review number, e.g. 3 for Review 3."),
                 choice: z.string().min(1).max(40).describe('The letter you chose, e.g. "Q"; every correct letter for a multi-select question, e.g. "P, S"; or "unclear".'),
-                note: z.string().max(1000).optional().describe("Why, when you disagree with the question or answer unclear."),
+                syllabus: z.enum(["in", "out"]).describe('"in": a student of this course can answer it with only its official syllabus content. "out": it needs something beyond the syllabus (another board, a higher level or another tier, a term or method the syllabus does not list); say what in note.'),
+                note: z.string().max(1000).optional().describe("Why, when you disagree with the question, answer unclear, or judge it out of syllabus."),
             }))
                 .min(1)
                 .max(500),
@@ -658,10 +681,13 @@ export function createServer(getContext, updates) {
                 throw new UserFacingError(`${review.code} has ${review.ids.length} questions; Review ${a.number} is not one of them.`);
             if (seen.has(a.number))
                 throw new UserFacingError(`Review ${a.number} is answered twice. Send one answer per question.`);
+            if (a.syllabus === "out" && !a.note?.trim())
+                throw new UserFacingError(`Review ${a.number}: you judged it out of syllabus; say in note what is outside the syllabus, then send the answers again.`);
             seen.add(a.number);
         }
         await signedInOrg(ctx);
         const verdicts = {};
+        const syllabus = {};
         const flagged = [];
         for (const a of args.answers) {
             const tree = await ctx.api.getQuestion(review.ids[a.number - 1]);
@@ -671,18 +697,21 @@ export function createServer(getContext, updates) {
             }
             const result = judge(tree, a);
             verdicts[a.number] = result.verdict;
+            syllabus[a.number] = a.syllabus;
             const who = `Review ${a.number}: ${tree.title?.trim() || "(no title)"} [${tree.id}]`;
             const note = a.note?.trim() ? ` Note: ${a.note.trim()}` : "";
             if (result.verdict === "disagree")
                 flagged.push(`- ${who}: you chose ${result.chosenText}; the answer key says ${result.keyText}.${note}`);
             else if (result.verdict === "unclear")
                 flagged.push(`- ${who}: unclear; the answer key says ${result.keyText}.${note}`);
+            if (a.syllabus === "out")
+                flagged.push(`- ${who}: outside the syllabus.${note} A new question: replace it with one on a syllabus point. A copied question: leave it, and tell the reviewer not to publish it.`);
         }
         const count = (v) => Object.values(verdicts).filter((x) => x === v).length;
-        const out = [`Checked ${Object.keys(verdicts).length}: ${count("agree")} agree with the answer key, ${count("disagree")} disagree, ${count("unclear")} unclear.`];
+        const out = [`Checked ${Object.keys(verdicts).length}: ${count("agree")} agree with the answer key, ${count("disagree")} disagree, ${count("unclear")} unclear. ${syllabusCount(syllabus)}`];
         if (flagged.length)
             out.push("", 'Flagged (look at each one again, as "Review after saving" says):', ...flagged);
-        out.push("", await reviewSummary(ctx.config.stateDir, review, verdicts));
+        out.push("", await reviewSummary(ctx.config.stateDir, review, verdicts, syllabus));
         return out.join("\n");
     }));
     server.registerPrompt("create_questions", {
@@ -692,6 +721,7 @@ export function createServer(getContext, updates) {
             course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
             pdf: z.string().optional().describe("Full path of the resource PDF or past paper (or attach it in chat)"),
             sub_module: z.string().optional().describe("Sub-module name (leave empty to take it from the PDF; for a past paper, each question gets the one it tests)"),
+            syllabus: z.string().optional().describe("Full path of the course's official syllabus PDF (optional; every question is then checked against it)"),
             count: z.string().optional().describe("How many questions (default 55)"),
             notes: z.string().optional().describe("Anything else for the AI"),
         },
@@ -703,6 +733,7 @@ export function createServer(getContext, updates) {
             course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
             paper: z.string().optional().describe("Full path of the question paper PDF (or attach it in chat)"),
             mark_scheme: z.string().optional().describe("Full path of the mark scheme PDF. Without one, 55 new multiple-choice questions are written from the paper instead of copying it"),
+            syllabus: z.string().optional().describe("Full path of the course's official syllabus PDF (optional; every question is then checked against it)"),
             notes: z.string().optional().describe("e.g. which questions to import, or anything else for the AI"),
         },
     }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: importExamPrompt(args) } }] }));

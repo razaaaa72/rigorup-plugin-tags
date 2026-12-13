@@ -7,7 +7,9 @@ import { UserFacingError } from "../errors.js";
  * The review after saving (review_questions, check_review_answers). The AI is shown each saved multiple-choice
  * question as Rigorup stores it, with its picture, but without its answer key or explanation and with the options
  * in a new order under new letters. It solves each one again; the server compares its choice with the key.
- * Which questions belong to a review is kept in <stateDir>/reviews.json on this computer.
+ * It also judges each question against the course's syllabus ("in" or "out"); "out" flags the question.
+ * Which questions belong to a review, the course name and each new question's syllabus point are kept in
+ * <stateDir>/reviews.json on this computer.
  */
 export const REVIEW_TYPES = new Set(["multiple_choice", "multi_select"]);
 /** Questions per review_questions call: each may carry a picture. */
@@ -33,11 +35,11 @@ async function writeAll(stateDir, reviews) {
     await writeFile(temp, `${JSON.stringify({ reviews: reviews.slice(-KEEP) }, null, 1)}\n`, { mode: 0o600 });
     await rename(temp, file);
 }
-/** Keeps the saved question ids under a new review code and returns the code. */
-export async function recordReview(stateDir, { courseId, source, ids }) {
+/** Keeps the saved question ids, the course name and the syllabus points under a new review code and returns the code. */
+export async function recordReview(stateDir, { courseId, courseName, source, ids, points = [] }) {
     const code = `rv-${randomBytes(3).toString("hex")}`;
     const reviews = await readAll(stateDir);
-    reviews.push({ code, created_at: new Date().toISOString(), course_id: courseId, source, ids, results: {} });
+    reviews.push({ code, created_at: new Date().toISOString(), course_id: courseId, course_name: courseName ?? null, source, ids, points, results: {}, syllabus: {} });
     await writeAll(stateDir, reviews);
     return code;
 }
@@ -48,12 +50,13 @@ export async function findReview(stateDir, code) {
         throw new UserFacingError(`No review ${wanted} on this computer. Use the review_code that save_questions gave.`);
     return review;
 }
-async function saveResults(stateDir, code, results) {
+async function saveResults(stateDir, code, results, syllabus) {
     const reviews = await readAll(stateDir);
     const review = reviews.find((r) => r.code === code);
     if (!review)
         return;
     review.results = { ...review.results, ...results };
+    review.syllabus = { ...review.syllabus, ...syllabus };
     await writeAll(stateDir, reviews);
 }
 /**
@@ -81,8 +84,11 @@ export function pictureLinks(tree) {
         links.push(tree.image_url);
     return [...new Set(links.filter((u) => typeof u === "string" && u))];
 }
-/** What the AI sees for one question: the question as a student sees it, never the key or the explanation. pictureLines say which picture below is its own. */
-export function reviewSheet(tree, number, pictureLines = []) {
+/**
+ * What the AI sees for one question: the question as a student sees it, never the key or the explanation.
+ * pictureLines say which picture below is its own; point is the syllabus point the question was written for.
+ */
+export function reviewSheet(tree, number, pictureLines = [], point = null) {
     const options = optionsOf(tree);
     const lines = [`Review ${number}. ${typeOf(tree) === "multi_select" ? "More than one option is correct: give every correct letter." : "Exactly one option is correct."}`];
     if (tree.content?.trim())
@@ -93,6 +99,8 @@ export function reviewSheet(tree, number, pictureLines = []) {
     else if (tree.paragraph_id)
         lines.push("", "(This question uses a shared reading passage that is not shown here: read it in the PDF.)");
     lines.push(...pictureLines);
+    if (typeof point === "string" && point.trim())
+        lines.push(`Syllabus point given when it was written: "${point.trim()}"`);
     const order = optionOrder(tree.id, options.length);
     lines.push("Options:", ...order.map((saved, k) => `${letterAt(k)}) ${optionText(options[saved])}`));
     return lines.join("\n");
@@ -127,14 +135,23 @@ export function judge(tree, answer) {
     const agree = chosen.length === key.length && chosen.every((k, i) => k === key[i]);
     return { verdict: agree ? "agree" : "disagree", keyText, chosenText };
 }
-/** Saves this round's verdicts and says what is still to check. */
-export async function reviewSummary(stateDir, review, verdicts) {
-    await saveResults(stateDir, review.code, verdicts);
+/** "Syllabus: 2 in, 1 out." from the syllabus verdicts by review number. */
+export function syllabusCount(syllabus) {
+    const values = Object.values(syllabus ?? {});
+    return `Syllabus: ${values.filter((v) => v === "in").length} in, ${values.filter((v) => v === "out").length} out.`;
+}
+/** Saves this round's verdicts (answers and syllabus) and says what is still to check. */
+export async function reviewSummary(stateDir, review, verdicts, syllabus = {}) {
+    await saveResults(stateDir, review.code, verdicts, syllabus);
     const all = { ...review.results, ...verdicts };
+    const inSyllabus = { ...review.syllabus, ...syllabus };
     const count = (v) => Object.values(all).filter((x) => x === v).length;
     const missing = review.ids.map((_, i) => i + 1).filter((n) => !all[n]);
-    const flagged = Object.entries(all).filter(([, v]) => v !== "agree").map(([n]) => Number(n)).sort((a, b) => a - b);
-    const lines = [`So far in ${review.code}: ${count("agree")} agree with the answer key, ${count("disagree")} disagree, ${count("unclear")} unclear, of ${review.ids.length}.`];
+    const flagged = [...new Set([
+        ...Object.entries(all).filter(([, v]) => v !== "agree").map(([n]) => Number(n)),
+        ...Object.entries(inSyllabus).filter(([, v]) => v === "out").map(([n]) => Number(n)),
+    ])].sort((a, b) => a - b);
+    const lines = [`So far in ${review.code}: ${count("agree")} agree with the answer key, ${count("disagree")} disagree, ${count("unclear")} unclear, of ${review.ids.length}. ${syllabusCount(inSyllabus)}`];
     if (missing.length)
         lines.push(`Still to check: ${missing.length} (call review_questions with from ${missing[0]}).`);
     else

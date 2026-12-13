@@ -13,6 +13,9 @@ This is the Rigorup plugin 0.4.0 with these changes:
 - **Every saved MCQ is checked again** by the AI without its answer key (see
   [Review after saving](#review-after-saving)).
 - **A specimen paper is handled like a past paper**, tagged with the month `Specimen` (see [Tags](#tags)).
+- **Every question is kept inside the course's syllabus**: a past paper must be for the course's
+  syllabus code, every new question names the syllabus point it tests, and the review judges every
+  saved MCQ in or out of the syllabus (see [Syllabus checks](#syllabus-checks)).
 
 Install it instead of the original plugin, not beside it: both are called "rigorup".
 
@@ -61,6 +64,7 @@ of a session, and whenever you ask "who am I signed in as").
 - *Create 20 questions for Photosynthesis from C:\SME\photosynthesis.pdf in IGCSE Biology*
 - *Import C:\Papers\p2.pdf with its mark scheme C:\Papers\p2-ms.pdf into IGCSE Biology*
 - *Create questions from the past paper C:\Papers\0610_s25_qp_22.pdf in IGCSE Biology* (55 new MCQs)
+- *Create questions from C:\SME\experiments.pdf in IGCSE Psychology (0266), with the syllabus C:\Specs\0266_syllabus.pdf*
 - *Fix question "Falling ball": part (b) is worth 3 marks*
 
 Everything is saved as a **draft**. Review and publish it on the Teacher dashboard:
@@ -128,6 +132,30 @@ Picture questions are tagged `image` and `imagebasedquestion`, as well as the ot
 as one picture, and the options are the printed letters "A", "B", "C", "D". Answer options are
 always text in Rigorup, so this is how picture options are stored.
 
+## Syllabus checks
+
+Three guards keep questions inside the course's official syllabus: its board, qualification, tier
+and syllabus code, as the course name gives them (*British Cambridge IGCSE Psychology No Tier (0266)*).
+
+1. **Course code check.** A past paper must be for the course's syllabus. Before saving anything,
+   the plugin refuses a paper whose code is for another syllabus, such as a `0610/22` Biology paper
+   in the `0266` Psychology course. A course whose name has no code in brackets cannot be checked;
+   the save then says so.
+2. **A syllabus point on every new question.** The AI must name the syllabus statement each new
+   question tests (`syllabus_point`); a question without one is not saved. Hard questions get their
+   difficulty from reasoning, never from content beyond the syllabus. A resource PDF written for
+   another board or level stops the AI until the reviewer says what to do.
+3. **A syllabus check in the review.** After saving, the AI judges every saved MCQ "in" or "out" of
+   the syllabus. A new question judged out is replaced; a copied one is left as printed and reported,
+   so the reviewer does not publish it.
+
+**Add the official syllabus PDF** to your message for an exact check: the AI then uses its subject
+content as the only scope and quotes its section numbers. Without it, the AI works from its own
+knowledge of the syllabus and says so in its report.
+
+Limits: only the course code check is exact. The other two are the AI's judgement, so they make
+out-of-syllabus questions much rarer, not impossible. A person still checks every draft.
+
 ## Review after saving
 
 After every save of multiple-choice questions, new or copied, the AI checks them again in the same
@@ -135,7 +163,8 @@ chat, without being asked:
 
 1. The plugin opens each saved question from Rigorup, with its picture, hides the answer key and the
    explanation, and shows the options in a new order under new letters (P, Q, R, S).
-2. The AI solves each question again; the plugin compares its answer with the saved key.
+2. The AI solves each question again; the plugin compares its answer with the saved key. The AI
+   also judges each question "in" or "out" of the course's syllabus.
 3. Every disagreement or unclear question is listed. The AI fixes a new question it wrote; it never
    changes a copied question to match its own answer, only one that was copied wrongly.
 4. The final report gives the result, e.g. *53 of 55 agree with the answer key; flagged: …*.
@@ -162,5 +191,9 @@ Tests (offline, nothing is sent to Rigorup): `node --test server/test/`
   in with your teacher or admin account.
 - **"Nothing drawn. Fix these first"**: a picture failed the plugin's checks. The AI should draw
   it again; nothing was uploaded.
+- **"Nothing saved. The paper's code … is for syllabus …"**: the paper is for another subject or
+  board than the course. Check you have the right paper and the right course.
+- **"Every new question needs syllabus_point"**: the AI left out the syllabus point it tests. It
+  adds them and saves again; a question it cannot tie to the syllabus is replaced.
 - **"Review: it could not be set up on this computer"**: the questions were saved, but the review
   list could not be written. Check those multiple-choice drafts by hand.
