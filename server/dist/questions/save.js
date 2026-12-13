@@ -10,7 +10,7 @@ export function pictureProblems(value, supabaseUrl, where) {
         if (url === undefined || url === null || url === "")
             return;
         if (typeof url !== "string" || !url.startsWith(allowed))
-            out.push(`${path}: picture links must come from crop_pdf_picture (got ${String(url).slice(0, 80)})`);
+            out.push(`${path}: picture links must come from crop_pdf_picture or draw_picture (got ${String(url).slice(0, 80)})`);
     };
     const walk = (node, path) => {
         if (Array.isArray(node)) {

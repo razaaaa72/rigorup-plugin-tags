@@ -5,13 +5,14 @@
  */
 export const SERVER_INSTRUCTIONS = `Rigorup MCP helps the Rigorup academic team put questions into a Rigorup course as drafts, using their own AI.
 Three jobs:
-1. New multiple-choice questions written from a resource PDF, or 55 written from a past paper given without its mark scheme, never copied (prompt create_questions): read_pdf -> write -> save_questions.
-2. A past paper (or exam-style questions) given with its mark scheme, copied exactly with parts, mark schemes and pictures (prompt import_exam_questions): read_pdf -> crop_pdf_picture for each diagram -> save_question_trees (questions with parts) or save_questions (single questions).
+1. New multiple-choice questions written from a resource PDF, or 55 written from a past paper given without its mark scheme, never copied (prompt create_questions): read_pdf -> write (draw_picture for each picture question) -> save_questions -> review.
+2. A past paper (or exam-style questions) given with its mark scheme, copied exactly with parts, mark schemes and pictures (prompt import_exam_questions): read_pdf -> crop_pdf_picture for each diagram -> save_question_trees (questions with parts) or save_questions (single questions) -> review of the multiple-choice questions.
 3. Fixing a saved question (prompt fix_question): get_question (by id, link or title words) -> show the reviewer the change -> fix_question.
 Always start with whoami (sign_in if needed) and get_course_tree for the module ids.
 A course can be given by its name, link or id. If a tool lists several matching courses, ask the reviewer which one and use its id from then on.
 Everything is saved as a draft. The reviewer then opens the Teacher dashboard -> Question database, filters Draft, reviews and publishes.
 Every save creates new drafts: after a partial save, send only what was not saved, never the whole set again.
+When a save gives a review_code, run the review at once in the same chat: review_questions shows the saved multiple-choice questions without their answer keys; solve each again and send your answers with check_review_answers.
 Never ask the reviewer for their password in chat: sign_in opens a local sign-in page for that.
 Every result starts with the Rigorup environment (test or production); mention it when you report back.
 The server sets every question's tags; never write tags_jsonb. Past papers, copied or used to write new questions: send paper (kind, month, year, paper_number, paper_code from the cover page) on every save call. New questions written from a resource PDF or a past paper: give every question its sub_module_id.`;
@@ -27,7 +28,7 @@ One object per question:
 - explanation: the worked reasoning (see the prompt for the team's format).
 - module_id, sub_module_id, micro_module_id: ids from get_course_tree. Give the most specific one you can; set all three when you know them.
 - tags_jsonb: leave it out; the server sets the tags (see "Tags").
-- image_url (optional): a link from crop_pdf_picture.
+- image_url (optional): a link from crop_pdf_picture or draw_picture. One picture per question.
 - open_ended only: points (whole number) and the mark scheme fields listed under "Mark schemes".
 - passage_key (optional, source "pdf_mapping" only): the key of a shared passage in passages: [{"key": "p1", "content": "..."}]. Every passage must be used by at least one question.
 No other fields: the backend refuses unknown ones.
@@ -81,10 +82,11 @@ On every open_ended and drawing part (for save_questions, put these fields on th
 - explanation (optional): a model answer.
 
 ## Pictures
-- Every diagram, graph, table picture or photo a student needs must be cropped with crop_pdf_picture and its link put on the node that shows it. Never put a link you did not get from crop_pdf_picture.
+- Every diagram, graph, table picture or photo a student needs must be cropped with crop_pdf_picture (questions copied from a paper) or drawn with draw_picture (new questions), and its link put on the node that shows it. Never put a link you did not get from one of those two tools.
 - Find the box on the page picture from read_pdf. Include axis labels, keys and the figure's own labels; leave out the question text, the figure number line and the marks.
 - Check the preview crop_pdf_picture returns. If something is cut off or extra text is in it, crop again (use upload false to try a box without uploading).
 - A table that is text can be written as a Markdown table in content instead of a picture.
+- Copied multiple-choice questions whose options A–D are pictures (diagrams, graphs, structures): crop one box that holds all four pictures with their printed letters, put its link in image_url, and make the options the printed letters as text: "A", "B", "C", "D", in that order. The correct answer is the letter the mark scheme gives. A question holds one picture: if its stem has a figure of its own, crop one box that covers both.
 
 ## Maths and formatting
 - Inline maths: \\( x^2 + 1 \\) or $x^2 + 1$. Display maths: \\[ ... \\] or $$ ... $$. Use one kind of marker per expression; never mark twice like $\\(x\\)$.
@@ -92,6 +94,16 @@ On every open_ended and drawing part (for save_questions, put these fields on th
 - Tables: a Markdown table (header row, a | --- | separator row, every row starting and ending with |) with a blank line before and after, or \\begin{array}; never \\begin{tabular}.
 - Write chemical formulae and units exactly, e.g. H\\(_2\\)O, m/s\\(^2\\).
 - Plain characters only: no broken or replacement characters (�).`;
+/** What to do after a save that gives a review_code (review_questions, check_review_answers). */
+export const REVIEW_RULES = `## Review after saving
+A save_questions or save_question_trees call that saves multiple-choice questions ends with a review_code. Run the review straight away, in this chat:
+1. Call review_questions with the review_code. It shows the saved questions as students will see them, with their pictures, but without answer keys or explanations, and with the options in a new order under new letters.
+2. Solve every question again from only what review_questions shows, as a careful student would. Do not look back at your own questions, explanations or answers. If a picture is unreadable, or two options or none could be right, answer "unclear" and say why in note.
+3. Call check_review_answers with your answers for those questions, then review_questions with the next from, until the review is finished.
+4. For every flagged question:
+   - A new question you wrote: find what is wrong (the key, an option, the explanation or the picture) and fix it with get_question and fix_question, then check it again with review_questions from its number. For a wrong picture, draw it again with draw_picture and send fix_question the tree from get_question with the new link in images.
+   - A question copied from a paper: never change a copied question to match your answer. Compare it with the paper and its mark scheme; fix it only if it was copied wrongly, otherwise leave it as it is.
+5. In your report, give the review result: how many agree with the answer key, and every flagged question with its title and what you did about it.`;
 /**
  * A prompt value, or what to do without it. Clients such as Antigravity run a prompt
  * without asking for its arguments, so every one of them can be missing.
@@ -107,6 +119,7 @@ function questionCount(value) {
 }
 /** The team's rules for writing new multiple-choice questions, from a resource PDF or a past paper. */
 function mcqTeamRules(n) {
+    const pictures = Math.round(n * 0.15);
     const sequence = n === 55
         ? `Generate exactly 55 unique questions in this exact difficulty order:
 - 1–11 easy (11), 12–22 medium (11), 23–33 hard (11), 34–37 easy (4), 38–44 medium (7), 45–55 hard (11).
@@ -126,7 +139,7 @@ You are a senior British curriculum examination question designer and assessment
 - Stay within the PDF and, for a resource PDF, within the sub-module. Reuse the PDF's scenarios with changed wording or numbers, or write new scenarios grounded in it; never verbatim.
 - Every question tests a distinct concept, skill, calculation or variation.
 - Never mention the PDF or a source document in a question or explanation.
-- No questions that need a diagram, graph or picture: every question is self-contained text (and a Markdown table where useful).
+- Picture questions follow "Picture questions" below; every other question is self-contained text (and a Markdown table where useful).
 - Never use the phrase "Critical Thinking".
 
 ## Count and difficulty
@@ -139,6 +152,17 @@ ${sequence}
 - About 15% of questions use a table; up to 30% only when the sub-module is about data, results, comparisons or classifications. Spread them out.
 - The table must be needed to answer. Data complete, consistent and accurate.
 - Put the table inside content: the context sentence, a blank line, the Markdown table (header row, | --- | separator, rows all with the same number of columns, no | or line breaks inside a cell), a blank line, then the question.
+
+## Picture questions
+- About ${pictures} of the ${n} questions are picture questions, on syllabus points that a graph, chart or simple diagram suits: rates and other data, results, populations, Punnett squares and genetic crosses, food chains and webs, circuits, ray and force diagrams, apparatus outlines. Fewer if the content has fewer such points; if I ask for a different number, use mine. Spread them out.
+- Draw every picture with draw_picture and put the link it returns in image_url. Never crop or reuse a picture from the PDF.
+- Two forms:
+  - One picture with text options (layout "single"), e.g. a graph the student reads or interprets.
+  - Four pictures in one (layout "four"), e.g. "Which graph shows ...?". The tool labels them Image 1 to Image 4; the options are exactly "Image 1", "Image 2", "Image 3", "Image 4" in that order, so the correct letter is the correct image's number. Each wrong image shows a realistic student error.
+- Only what draw_picture draws accurately: line graphs and bar charts from numbers, and simple line diagrams in SVG (boxes, lines, arrows, labels). Never realistic drawings of cells, organs, organisms or apparatus, and never photos.
+- The picture must be needed to answer, and the stem must not repeat what the picture shows.
+- Check the preview draw_picture returns: exactly one image (or one reading) answers the question; every wrong image is wrong for a reason you can name; labels, numbers and units are readable and right. If anything is wrong, draw it again and use only the new link.
+- The explanation refers to the pictures by name, e.g. "Image 3 is correct because ...".
 
 ## Solve first
 For every question: pick an unused syllabus point; write the title and stem; solve it completely and check every number, unit, sign and rounding; write the explanation; then write 4 options with realistic misconceptions as distractors and put the correct one in its planned position; check that exactly one option is correct and matches the explanation.
@@ -158,7 +182,7 @@ One string, each item on its own line (\\n between lines):
 - Do not write tags: the server tags every question with its sub-module name and, for table questions, "table" and "tablebasedquestion". Give every question its sub_module_id. From a past paper, also send paper on every call (see "From a past paper").
 
 ## Final check before saving
-The exact count and difficulty order; every question has a title that does not reveal the answer; zero content outside the syllabus or the PDF; table count and format; every question has its sub_module_id (and, from a past paper, paper on every call and no question copied from it); explanation format and its last line matching the correct option; balanced answer letters; all maths correct.
+The exact count and difficulty order; every question has a title that does not reveal the answer; zero content outside the syllabus or the PDF; table count and format; picture count, every picture checked and its link from draw_picture; every question has its sub_module_id (and, from a past paper, paper on every call and no question copied from it); explanation format and its last line matching the correct option; balanced answer letters; all maths correct.
 
 # Question format
 Map the team format to save_questions fields: "question" -> content, "options" A–D -> answer_options in that order, "correct_option" -> correct_answers (A = 0, B = 1, C = 2, D = 3), "difficulty" -> lowercase, number -> key ("q1", "q2", ...). question_type is "multiple_choice".`;
@@ -170,7 +194,7 @@ A past paper given without its mark scheme is not imported: write ${n} new multi
 - The whole paper is the content reference: every section and every question type, written-answer questions included. Spread the questions over the topics the paper covers, roughly in proportion to its marks; if I named a sub-module, keep to that one.
 - Never copy a paper question, its options, numbers or context, and never reword one lightly. Write new questions that test the same syllabus points with new scenarios, numbers and wording. Every question is multiple choice.
 - Give each question the sub_module_id (and micro_module_id, if one fits) of the sub-module it tests, from get_course_tree. Leave out topics that match no sub-module; if none matches, stop and ask me.
-- Do not reuse the paper's diagrams, graphs or photos: every question is self-contained text (and a Markdown table where useful).
+- Never crop or reuse the paper's diagrams, graphs or photos: a question that needs a picture gets a new one from draw_picture (see "Picture questions").
 - Paper details: from the cover page take the month as printed, the year, the paper number and the paper code with its variant, and send paper on every save_questions call, with kind "mcq" even when the paper has written answers, e.g. {"kind": "mcq", "month": "May/June", "year": "2025", "paper_number": "Paper 2", "paper_code": "0610/22"}. The server tags every question with its sub-module name, "table" and "tablebasedquestion" for table questions, then those four details. Ask me only if the cover is missing or unreadable.
 - When you report back, also list the sub-modules used with how many questions each, and the tags.`;
 }
@@ -185,15 +209,18 @@ Steps:
 1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
 2. Call get_course_tree with the course name, link or id (if it lists several courses, ask me which one). Find the sub-module (and micro-module, if one fits) and use their ids on every question; from a past paper, each question gets the sub-module it tests. If none matches, stop and ask me.
 3. Read the whole PDF with read_pdf (images false is enough for text; use images true for pages with tables or diagrams).
-4. Write the questions following the team rules and the question format below.
+4. Write the questions following the team rules and the question format below; draw each picture question's picture with draw_picture.
 5. Call save_questions with source "ai_generated" (from a past paper, with paper on every call). If some are refused, fix only those and send only those again.
-6. Tell me the environment, how many were saved, and any warnings.
+6. Run the review for every review_code the saves gave (see "Review after saving").
+7. Tell me the environment, how many were saved, any warnings, and the review result.
 
 ${fromPastPaper(n)}
 
 ${mcqTeamRules(n)}
 
-${QUESTION_RULES}`;
+${QUESTION_RULES}
+
+${REVIEW_RULES}`;
 }
 export function importExamPrompt(args) {
     const scheme = args.mark_scheme?.trim();
@@ -208,14 +235,17 @@ export function importExamPrompt(args) {
 6. Write each question exactly as printed: same wording, numbers, part labels and marks. Do not rewrite, simplify or add to the questions. Leave out "[2]"-style marks from the text (they go in points), answer lines and dotted lines.
 7. Save, with the same paper details on every call. Questions with parts, mark schemes or pictures: save_question_trees, up to 10 questions per call, in paper order. A question that is only one multiple-choice item can go to save_questions with source "pdf_mapping".
 8. If some questions are refused, fix only those and send only those again. Never send saved questions again.
-9. Tell me the environment, how many questions were saved, which were refused and why, any warnings, the tags used, and which mark schemes are AI-drafted.`;
+9. Run the review for every review_code the saves gave (see "Review after saving").
+10. Tell me the environment, how many questions were saved, which were refused and why, any warnings, the tags used, which mark schemes are AI-drafted, and the review result.`;
     if (scheme)
         return `${header}
 Mark scheme: ${scheme}. Use it for every mark scheme and set rubric_source "uploaded"; for a part it does not cover, write one from the syllabus and the marks and set rubric_source "ai_drafted".
 ${notes}
 ${importSteps}
 
-${QUESTION_RULES}`;
+${QUESTION_RULES}
+
+${REVIEW_RULES}`;
     return `${header}
 First check what my message gives:
 - The paper and its mark scheme (the answer key, for a multiple-choice paper): import the paper exactly, by the steps below. Use the mark scheme for every mark scheme and set rubric_source "uploaded"; for a part it does not cover, write one from the syllabus and the marks and set rubric_source "ai_drafted".
@@ -228,15 +258,18 @@ Steps:
 1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
 2. Call get_course_tree with the course name, link or id (if it lists several courses, ask me which one).
 3. Read the whole paper with read_pdf, a few pages at a time (images true for pages with tables or diagrams).
-4. Write the questions following "From a past paper", the team rules and the question format below.
+4. Write the questions following "From a past paper", the team rules and the question format below; draw each picture question's picture with draw_picture.
 5. Call save_questions with source "ai_generated" and paper on every call. If some are refused, fix only those and send only those again.
-6. Tell me the environment, how many were saved, and any warnings.
+6. Run the review for every review_code the saves gave (see "Review after saving").
+7. Tell me the environment, how many were saved, any warnings, and the review result.
 
 ${fromPastPaper(55)}
 
 ${mcqTeamRules(55)}
 
-${QUESTION_RULES}`;
+${QUESTION_RULES}
+
+${REVIEW_RULES}`;
 }
 export function fixQuestionPrompt(args) {
     return `Fix the Rigorup question ${given(args.question, "named in my message (its id, link or words from its title; if I haven't given one, ask me before doing anything else)")}.
@@ -267,6 +300,8 @@ ${SERVER_INSTRUCTIONS}
 For new questions from a resource PDF, or from a past paper given without its mark scheme (55 new multiple-choice questions, never copies), use the create_questions prompt (it carries the team's generation rules). For a past paper given with its mark scheme, use the import_exam_questions prompt. To fix a saved question, use the fix_question prompt.
 
 ${QUESTION_RULES}
+
+${REVIEW_RULES}
 `;
 }
 //# sourceMappingURL=guidance.js.map

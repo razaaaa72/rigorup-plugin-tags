@@ -5,9 +5,11 @@ import { envLine } from "./config.js";
 import { SignedOutError, UserFacingError } from "./errors.js";
 import { createQuestionsPrompt, fixQuestionPrompt, importExamPrompt, SERVER_INSTRUCTIONS } from "./guidance.js";
 import { cropPdf, MAX_PAGES_TEXT_ONLY, MAX_PAGES_WITH_IMAGES, readPdf } from "./pdf/reader.js";
+import { drawPicture, MAX_SVG_LENGTH } from "./pictures/draw.js";
+import { findReview, judge, picturePreview, pictureLinks, recordReview, REVIEW_PAGE, REVIEW_TYPES, reviewSheet, reviewSummary } from "./questions/review.js";
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
 import { generatedTags, paperTags, withTreeTags } from "./questions/tags.js";
-export const VERSION = "0.4.2";
+export const VERSION = "0.5.0";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -54,7 +56,7 @@ const rowSchema = z
     sub_module_id: z.string().optional(),
     micro_module_id: z.string().optional(),
     tags_jsonb: z.array(z.string()).optional().describe("Leave out: the server sets every question's tags."),
-    image_url: z.string().optional().describe("A link returned by crop_pdf_picture."),
+    image_url: z.string().optional().describe("A link returned by crop_pdf_picture or draw_picture."),
     passage_key: z.string().optional().describe("Key of the passage in passages that this question uses."),
 })
     .loose();
@@ -69,6 +71,44 @@ const paperSchema = z
     paper_code: z.string().min(1).max(20).describe('The syllabus code with its variant, e.g. "0610/22".'),
 })
     .describe("The past paper's details from its cover page. Every question saved in this call is tagged with them.");
+const axisSchema = z
+    .object({
+    label: z.string().min(1).max(60).describe('Quantity and unit, e.g. "Temperature / °C".'),
+    min: z.number(),
+    max: z.number(),
+    step: z.number().positive().optional().describe("Gap between numbered marks; leave out to choose one."),
+})
+    .describe("An axis: label, min, max (and step).");
+/** One picture for draw_picture. The fields each kind needs are checked in pictures/draw.js. */
+const panelSchema = z
+    .object({
+    kind: z.enum(["line_graph", "bar_chart", "diagram"]).describe("line_graph and bar_chart are drawn from your numbers; diagram is your own simple SVG."),
+    title: z.string().max(80).optional().describe("Short title above the picture (optional)."),
+    x_axis: axisSchema.optional().describe("line_graph only: the horizontal axis."),
+    y_axis: axisSchema.optional().describe("line_graph and bar_chart: the vertical axis."),
+    lines: z
+        .array(z.object({
+        label: z.string().max(30).optional().describe("Needed when there is more than one line; shown in the key."),
+        points: z.array(z.object({ x: z.number(), y: z.number() })).min(2).max(80).describe("From left to right, inside the axes."),
+    }))
+        .min(1)
+        .max(4)
+        .optional()
+        .describe("line_graph only: up to 4 lines, drawn in black with different dashes and markers."),
+    x_label: z.string().max(60).optional().describe('bar_chart only: what the bars are, e.g. "Gas".'),
+    bars: z
+        .array(z.object({ label: z.string().min(1).max(30), value: z.number() }))
+        .min(2)
+        .max(12)
+        .optional()
+        .describe("bar_chart only: one bar per category, in order."),
+    svg: z
+        .string()
+        .max(MAX_SVG_LENGTH)
+        .optional()
+        .describe('diagram only: SVG with a viewBox, drawn in black lines, shapes and text (font-size large enough to read; the tool says if it is not). No <image>, scripts or links. Simple line diagrams only, e.g. a Punnett square, food web, circuit, ray or force diagram, apparatus outline.'),
+})
+    .loose();
 /** Tags for questions written from a resource PDF or a past paper, from each question's sub-module in the course. */
 async function generatedTagger(ctx, courseId, rows, paperDetails) {
     const tree = await ctx.api.getCourseTree(courseId);
@@ -151,6 +191,21 @@ const FIX_HINTS = {
 };
 const MAX_TREES = 25;
 const nextStep = (env) => `Next: the reviewer opens the Teacher dashboard (${env}) → Question database, filters Draft, reviews and publishes.`;
+/** A saved question the review can check: one multiple-choice item with no parts. */
+const reviewable = (tree) => REVIEW_TYPES.has(tree.type ?? tree.question_type) && !(Array.isArray(tree.parts) && tree.parts.length);
+/** Keeps the saved multiple-choice questions for the review and tells the AI to run it now. */
+async function reviewLine(ctx, courseId, source, ids) {
+    if (!ids.length)
+        return null;
+    const what = `the ${ids.length} multiple-choice question${ids.length === 1 ? "" : "s"} saved in this call`;
+    try {
+        const code = await recordReview(ctx.config.stateDir, { courseId, source, ids });
+        return `Review: call review_questions with review_code "${code}" now, to check ${what}.`;
+    }
+    catch {
+        return `Review: it could not be set up on this computer, so tell the reviewer to check ${what} by hand.`;
+    }
+}
 export function createServer(getContext, updates) {
     const server = new McpServer({ name: "rigorup", version: VERSION }, { instructions: SERVER_INSTRUCTIONS });
     /** Every tool reply; the first one after a newer release is found also carries the update notice. */
@@ -261,7 +316,7 @@ export function createServer(getContext, updates) {
         title: "Fix a saved question",
         description: "Changes a saved question in place. Always call get_question first and show the reviewer what will change. " +
             "Use parts for text, marks, model answers and mark schemes (ids from get_question; leave a field out to keep it). " +
-            "Use tree only to change the question's shape (add, remove or reorder parts, change a type or options): send the whole tree from get_question with its ids kept, edited. " +
+            "Use tree only to change the question's shape (add, remove or reorder parts, change a type or options) or its picture (the new link in images): send the whole tree from get_question with its ids kept, edited. " +
             "Send if_updated_at exactly as get_question showed it, so a change made by someone else in between is not overwritten.",
         inputSchema: {
             question: z.string().min(1).max(2000).describe("Question id or link."),
@@ -279,7 +334,7 @@ export function createServer(getContext, updates) {
                 .min(1)
                 .max(500)
                 .optional(),
-            tree: treeNode.optional().describe("The whole edited tree, ids kept. Only for shape changes."),
+            tree: treeNode.optional().describe("The whole edited tree, ids kept. Only for shape or picture changes."),
         },
         annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
@@ -297,6 +352,9 @@ export function createServer(getContext, updates) {
             const tree = editableTree(args.tree);
             if (String(tree.id ?? "").toLowerCase() !== id)
                 throw new UserFacingError("The tree must keep the question's own id (from get_question).");
+            const pictures = pictureProblems(tree, ctx.config.supabaseUrl, "tree");
+            if (pictures.length)
+                throw new UserFacingError(`Not saved. Fix these pictures first:\n${pictures.slice(0, 40).map((p) => `- ${p}`).join("\n")}`);
             outcome = await ctx.api.updateTree({ if_updated_at: args.if_updated_at, tree });
         }
         if (outcome.ok) {
@@ -350,6 +408,28 @@ export function createServer(getContext, updates) {
             return { text: `Preview of page ${args.page} (${size}). Nothing uploaded. Call again with upload true when the box is right.`, images: preview };
         const url = await ctx.api.uploadPicture(crop.png);
         return { text: `Uploaded the picture from page ${args.page} (${size}).\nLink: ${url}\nCheck the preview below; if the box is wrong, crop again and use the new link.`, images: preview };
+    }));
+    server.registerTool("draw_picture", {
+        title: "Draw a picture for a new question",
+        description: 'Draws a line graph, bar chart or simple line diagram for a new question (never for a question copied from a paper: crop those) and uploads it to Rigorup, returning the link for image_url. layout "single": one picture. layout "four": four pictures in one, which the tool labels Image 1 to Image 4, for a question whose options are "Image 1" to "Image 4". The code refuses a picture that is blank, has the wrong number of panels, has two panels that look the same, has a value outside its axes, or has text too small or overlapping; nothing is uploaded then. Check the returned preview by eye before using the link.',
+        inputSchema: {
+            layout: z.enum(["single", "four"]).describe('"single": one picture. "four": four pictures labelled Image 1 to Image 4.'),
+            panels: z.array(panelSchema).min(1).max(4).describe('The picture ("single": 1) or the four pictures in Image 1 to Image 4 order ("four": 4).'),
+            upload: z.boolean().default(true).describe("false: only show the preview, to check it first."),
+        },
+        annotations: { openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        const drawn = await drawPicture(args.layout, args.panels);
+        const what = args.layout === "four" ? "four pictures in one, labelled Image 1 to Image 4" : "one picture";
+        const head = `${what} (${drawn.width}×${drawn.height} px). Checked in code: ${drawn.checks.join(", ")}.`;
+        const preview = [{ data: drawn.preview, mimeType: "image/png" }];
+        if (!args.upload)
+            return { text: `Preview only: ${head} Nothing uploaded. Call again with upload true when it is right.`, images: preview };
+        const url = await ctx.api.uploadPicture(drawn.png);
+        const use = args.layout === "four"
+            ? 'Use it as image_url, with the options exactly "Image 1", "Image 2", "Image 3", "Image 4" in that order.\nNow check the preview below yourself: exactly one image answers the question; each other image is wrong for a reason you can name; every label, number and unit is readable and right.'
+            : "Use it as image_url.\nNow check the preview below yourself: it shows what the question needs, the correct option follows from it, and every label, number and unit is readable and right.";
+        return { text: `Drew ${head}\nLink: ${url}\n${use} If anything is wrong, draw again and use only the new link.`, images: preview };
     }));
     server.registerTool("save_questions", {
         title: "Save single questions as drafts",
@@ -424,7 +504,12 @@ export function createServer(getContext, updates) {
             results.push({ group, outcome });
         }
         const report = importReport(results, rows.length);
-        return report.failed ? report.text : `${report.text}\n\n${nextStep(ctx.config.env)}`;
+        const savedIds = results.flatMap(({ group, outcome }) => outcome.ok
+            ? outcome.saved.filter((s, i) => { const row = group.rows[s.index ?? i]; return row && reviewable(row); }).map((s) => s.id)
+            : []);
+        const review = await reviewLine(ctx, courseId, args.source, savedIds);
+        const out = [report.text, ...(review ? [review] : []), ...(report.failed ? [] : [nextStep(ctx.config.env)])];
+        return out.join("\n\n");
     }));
     server.registerTool("save_question_trees", {
         title: "Save questions with parts as drafts",
@@ -458,6 +543,7 @@ export function createServer(getContext, updates) {
         const saved = [];
         const refused = [];
         const warnings = [];
+        const reviewIds = [];
         for (const [i, item] of args.questions.entries()) {
             const label = name(item.tree, i);
             try {
@@ -470,6 +556,8 @@ export function createServer(getContext, updates) {
                 });
                 if (outcome.ok) {
                     saved.push(`- ${label}${outcome.id ? ` [${outcome.id}]` : ""}`);
+                    if (outcome.id && reviewable(item.tree))
+                        reviewIds.push(outcome.id);
                     warnings.push(...outcome.warnings.map((w) => `- ${label}: ${w}`));
                 }
                 else {
@@ -491,8 +579,110 @@ export function createServer(getContext, updates) {
             out.push("", "Warnings:", ...warnings.slice(0, 40));
         if (refused.length)
             out.push("", "Not saved (fix these and send only them again):", ...refused.slice(0, 120));
-        else
+        const review = await reviewLine(ctx, courseId, "pdf_mapping", reviewIds);
+        if (review)
+            out.push("", review);
+        if (!refused.length)
             out.push("", nextStep(ctx.config.env));
+        return out.join("\n");
+    }));
+    server.registerTool("review_questions", {
+        title: "Review saved multiple-choice questions",
+        description: `Shows the multiple-choice questions saved under a review_code as Rigorup stores them, with their pictures, but without answer keys or explanations and with the options in a new order under new letters (P, Q, R, S). Solve each one again from only what is shown, then send your answers with check_review_answers. Up to ${REVIEW_PAGE} questions per call; use from for the next ones.`,
+        inputSchema: {
+            review_code: z.string().min(1).max(40).describe('The code save_questions or save_question_trees gave, e.g. "rv-1a2b3c".'),
+            from: z.number().int().min(1).default(1).describe("The first review number to show."),
+        },
+        annotations: { readOnlyHint: true, openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        const review = await findReview(ctx.config.stateDir, args.review_code);
+        const total = review.ids.length;
+        if (args.from > total)
+            throw new UserFacingError(`${review.code} has ${total} question${total === 1 ? "" : "s"}; from must be 1 to ${total}.`);
+        await signedInOrg(ctx);
+        const last = Math.min(total, args.from + REVIEW_PAGE - 1);
+        const blocks = [];
+        const images = [];
+        for (let n = args.from; n <= last; n++) {
+            const tree = await ctx.api.getQuestion(review.ids[n - 1]);
+            if (!tree) {
+                blocks.push(`Review ${n}. It could not be opened (deleted, or this account cannot see it): skip it.`);
+                continue;
+            }
+            if (!reviewable(tree)) {
+                blocks.push(`Review ${n}. It is no longer a single multiple-choice question: skip it.`);
+                continue;
+            }
+            const pictureLines = [];
+            for (const link of pictureLinks(tree)) {
+                try {
+                    images.push({ data: await picturePreview(await ctx.api.downloadPicture(link)), mimeType: "image/png" });
+                    pictureLines.push(`Picture: picture ${images.length} below.`);
+                }
+                catch (error) {
+                    pictureLines.push(`Picture: it could not be opened (${error instanceof UserFacingError ? error.message : "it is not a readable picture"}). Answer "unclear" and say so in note.`);
+                }
+            }
+            blocks.push(reviewSheet(tree, n, pictureLines));
+        }
+        const text = [
+            `Review ${review.code}: questions ${args.from}–${last} of ${total}. Answer keys and explanations are hidden, and the options are in a new order under new letters.`,
+            "Solve each question again from only what is shown here, as a careful student would. Do not look back at the questions, answers or explanations you wrote or saved earlier.",
+            `Then call check_review_answers with review_code "${review.code}" and one answer per question, e.g. {"number": ${args.from}, "choice": "Q"} (every correct letter for a multi-select question), or "choice": "unclear" with a note when a picture is unreadable or no single option fits.`,
+            ...(last < total ? [`After that, call review_questions with from ${last + 1}.`] : []),
+            "",
+            blocks.join("\n\n"),
+        ].join("\n");
+        return images.length ? { text: `${text}\n\nThe pictures follow in order.`, images } : text;
+    }));
+    server.registerTool("check_review_answers", {
+        title: "Check review answers against the answer key",
+        description: "Compares your answers to the questions review_questions showed with their saved answer keys. Lists every question where your answer differs or you answered unclear, with its title, id and key, and says what is still to check.",
+        inputSchema: {
+            review_code: z.string().min(1).max(40).describe("The same review_code as in review_questions."),
+            answers: z
+                .array(z.object({
+                number: z.number().int().min(1).describe("The review number, e.g. 3 for Review 3."),
+                choice: z.string().min(1).max(40).describe('The letter you chose, e.g. "Q"; every correct letter for a multi-select question, e.g. "P, S"; or "unclear".'),
+                note: z.string().max(1000).optional().describe("Why, when you disagree with the question or answer unclear."),
+            }))
+                .min(1)
+                .max(500),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        const review = await findReview(ctx.config.stateDir, args.review_code);
+        const seen = new Set();
+        for (const a of args.answers) {
+            if (a.number > review.ids.length)
+                throw new UserFacingError(`${review.code} has ${review.ids.length} questions; Review ${a.number} is not one of them.`);
+            if (seen.has(a.number))
+                throw new UserFacingError(`Review ${a.number} is answered twice. Send one answer per question.`);
+            seen.add(a.number);
+        }
+        await signedInOrg(ctx);
+        const verdicts = {};
+        const flagged = [];
+        for (const a of args.answers) {
+            const tree = await ctx.api.getQuestion(review.ids[a.number - 1]);
+            if (!tree || !reviewable(tree)) {
+                flagged.push(`- Review ${a.number}: it could not be opened as a multiple-choice question, so it was not checked.`);
+                continue;
+            }
+            const result = judge(tree, a);
+            verdicts[a.number] = result.verdict;
+            const who = `Review ${a.number}: ${tree.title?.trim() || "(no title)"} [${tree.id}]`;
+            const note = a.note?.trim() ? ` Note: ${a.note.trim()}` : "";
+            if (result.verdict === "disagree")
+                flagged.push(`- ${who}: you chose ${result.chosenText}; the answer key says ${result.keyText}.${note}`);
+            else if (result.verdict === "unclear")
+                flagged.push(`- ${who}: unclear; the answer key says ${result.keyText}.${note}`);
+        }
+        const count = (v) => Object.values(verdicts).filter((x) => x === v).length;
+        const out = [`Checked ${Object.keys(verdicts).length}: ${count("agree")} agree with the answer key, ${count("disagree")} disagree, ${count("unclear")} unclear.`];
+        if (flagged.length)
+            out.push("", 'Flagged (look at each one again, as "Review after saving" says):', ...flagged);
+        out.push("", await reviewSummary(ctx.config.stateDir, review, verdicts));
         return out.join("\n");
     }));
     server.registerPrompt("create_questions", {

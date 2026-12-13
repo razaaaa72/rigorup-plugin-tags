@@ -218,6 +218,25 @@ export class ApiClient {
         }
         return `${base}/public/question-images/${path}`;
     }
+    /** Downloads a saved question's picture from Rigorup storage (public links only), so the review can show it. */
+    async downloadPicture(url) {
+        const allowed = `${this.deps.config.supabaseUrl}/storage/v1/object/`;
+        if (typeof url !== "string" || !url.startsWith(allowed))
+            throw new UserFacingError("This picture link is not in Rigorup's storage.");
+        let res;
+        try {
+            res = await this.fetch(url, { method: "GET", signal: AbortSignal.timeout(30_000) });
+        }
+        catch {
+            throw new UserFacingError("Could not download the picture. Check your connection and try again.");
+        }
+        if (!res.ok)
+            throw new UserFacingError(`The picture could not be downloaded (error ${res.status}).`);
+        const data = Buffer.from(await res.arrayBuffer());
+        if (data.length > 20_000_000)
+            throw new UserFacingError("The picture is larger than 20 MB.");
+        return data;
+    }
     /** Sends once; on an expired sign-in, refreshes and sends once more. A second refusal signs the reviewer out. */
     async call(url, init, timeoutMs, auth = "backend") {
         let res = await this.send(url, init(), await this.deps.session.getAccessToken(), timeoutMs, auth);

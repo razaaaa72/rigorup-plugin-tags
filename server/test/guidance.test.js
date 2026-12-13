@@ -46,6 +46,34 @@ test("create_questions also handles a past paper: topics spread over sub-modules
     assert.match(text, /Generate exactly 55 unique questions/);
 });
 
+test("a copied paper whose options are pictures is cropped as one picture with the printed letters as options", async () => {
+    const text = await prompt("import_exam_questions", { mark_scheme: "/papers/0610_s25_ms_22.pdf" });
+    assert.match(text, /options A–D are pictures/);
+    assert.match(text, /crop one box that holds all four pictures with their printed letters/);
+    assert.match(text, /"A", "B", "C", "D"/);
+});
+
+test("new MCQs include about 8 picture questions of 55, drawn with draw_picture, never copied from the PDF", async () => {
+    for (const text of [await prompt("create_questions"), await prompt("import_exam_questions")]) {
+        assert.match(text, /About 8 of the 55 questions are picture questions/);
+        assert.match(text, /draw_picture/);
+        assert.match(text, /"Image 1", "Image 2", "Image 3", "Image 4"/);
+        assert.match(text, /Never crop or reuse/);
+        assert.doesNotMatch(text, /No questions that need a diagram/);
+    }
+    assert.match(await prompt("create_questions", { count: "20" }), /About 3 of the 20 questions are picture questions/);
+});
+
+test("every save of multiple-choice questions is followed by the review in the same chat", async () => {
+    for (const text of [await prompt("create_questions"), await prompt("import_exam_questions"), await prompt("import_exam_questions", { mark_scheme: "/ms.pdf" })]) {
+        assert.match(text, /## Review after saving/);
+        assert.match(text, /review_questions/);
+        assert.match(text, /check_review_answers/);
+        assert.match(text, /never change a copied question to match your answer/);
+    }
+    assert.match(SERVER_INSTRUCTIONS, /review_code/);
+});
+
 test("SKILL.md is in step with the guidance", () => {
     const file = readFileSync(new URL("../../skills/rigorup-questions/SKILL.md", import.meta.url), "utf8");
     assert.equal(file, skillMarkdown());

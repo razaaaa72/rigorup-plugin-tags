@@ -3,10 +3,17 @@
 Create questions and import past papers into Rigorup as drafts, with your own AI.
 Works on Windows and Mac.
 
-This is the Rigorup plugin 0.4.0 with two changes: **the plugin tags every question by the
-academic team's rules** (see [Tags](#tags)), and **a past paper given without its mark scheme
-becomes 55 new MCQs** (see [A past paper on its own](#a-past-paper-on-its-own)). Install it instead
-of the original plugin, not beside it: both are called "rigorup".
+This is the Rigorup plugin 0.4.0 with these changes:
+
+- **The plugin tags every question by the academic team's rules** (see [Tags](#tags)).
+- **A past paper given without its mark scheme becomes 55 new MCQs** (see
+  [A past paper on its own](#a-past-paper-on-its-own)).
+- **New MCQs include picture questions** drawn by the plugin, and copied MCQ papers keep their
+  picture options (see [Picture questions](#picture-questions)).
+- **Every saved MCQ is checked again** by the AI without its answer key (see
+  [Review after saving](#review-after-saving)).
+
+Install it instead of the original plugin, not beside it: both are called "rigorup".
 
 This build talks to the **Rigorup production** environment. Every tool reply starts with
 the environment name, so you always know where questions are saved.
@@ -87,8 +94,53 @@ multiple-choice questions** from the whole paper, without asking first.
 - Spread over the topics the paper covers. Each question goes under the sub-module it tests and is
   tagged with it. If you name one sub-module, the AI keeps to it.
 - Same rules as for a topic PDF: 15 easy, 18 medium, 22 hard; four options; a worked explanation;
-  about 15% table questions; no diagrams.
+  about 15% table questions; about 8 picture questions drawn by the plugin (the paper's own
+  pictures are never reused).
 - Also tagged with the paper's four details from its cover, e.g. `May/June`, `2025`, `Paper 2`, `0610/22`.
+
+## Picture questions
+
+**New MCQs** (from a topic PDF or a past paper on its own): about 8 of every 55 are picture
+questions, on syllabus points a graph or simple diagram suits. Ask for a different number in your
+message if you want one. The plugin draws the pictures itself:
+
+- line graphs and bar charts from numbers, and simple line diagrams (Punnett squares, food webs,
+  circuits, ray and force diagrams, apparatus outlines);
+- never realistic drawings of cells, organs or organisms, and never photos.
+
+Two forms:
+
+- **One picture** with text options, e.g. a graph to read or interpret.
+- **Four pictures in one**, labelled **Image 1** to **Image 4** by the plugin, with the options
+  "Image 1" to "Image 4", e.g. *Which graph shows how enzyme activity changes with temperature?*
+
+Before a picture is uploaded, the plugin checks it in code: the right number of pictures, none
+blank, no two alike, every value inside its axes, text large enough (at least 2.5% of the picture's
+width) and not overlapping, and no scripts, links or photos inside a diagram. If a check fails,
+nothing is uploaded and the AI draws it again. The AI then looks at the picture itself before using it.
+Picture questions get the same tags as other new MCQs.
+
+**Copied MCQ past papers** whose options A–D are pictures: the AI crops the four printed pictures
+as one picture, and the options are the printed letters "A", "B", "C", "D". Answer options are
+always text in Rigorup, so this is how picture options are stored.
+
+## Review after saving
+
+After every save of multiple-choice questions, new or copied, the AI checks them again in the same
+chat, without being asked:
+
+1. The plugin opens each saved question from Rigorup, with its picture, hides the answer key and the
+   explanation, and shows the options in a new order under new letters (P, Q, R, S).
+2. The AI solves each question again; the plugin compares its answer with the saved key.
+3. Every disagreement or unclear question is listed. The AI fixes a new question it wrote; it never
+   changes a copied question to match its own answer, only one that was copied wrongly.
+4. The final report gives the result, e.g. *53 of 55 agree with the answer key; flagged: …*.
+
+Limits: the review runs in the chat that wrote the questions, so it is a careful self-check rather
+than a fully independent one. Open-ended questions, and multiple-choice parts inside multi-part
+questions, are not reviewed. A person still checks every draft before it is published.
+The list of questions to review is kept on this computer in `.rigorup-mcp/reviews.json` in your
+home folder.
 
 Tests (offline, nothing is sent to Rigorup): `node --test server/test/`
 
@@ -104,3 +156,7 @@ Tests (offline, nothing is sent to Rigorup): `node --test server/test/`
   and run the script again.
 - **"This tool is for the academic team"**: the account is a student account. Sign
   in with your teacher or admin account.
+- **"Nothing drawn. Fix these first"**: a picture failed the plugin's checks. The AI should draw
+  it again; nothing was uploaded.
+- **"Review: it could not be set up on this computer"**: the questions were saved, but the review
+  list could not be written. Check those multiple-choice drafts by hand.
