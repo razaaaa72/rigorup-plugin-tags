@@ -1,0 +1,535 @@
+// Tests made from saved questions (create_tests), by the academic team's rules:
+// - a topic PDF: four Focused tests for each sub-module of its questions (Easy, Medium, Hard, Mixed);
+// - a past paper on its own (55 new MCQs): one Comprehensive test "Practice Paper N (Px)";
+// - a past paper with its mark scheme (copied): one Comprehensive test named "Month Year Paper N Code".
+// Runs offline: the Rigorup API is faked.
+// Run from the repository root: node --test server/test/
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createServer } from "../dist/server.js";
+
+const COURSE = "11111111-1111-4111-8111-111111111111";
+const MODULE = "22222222-2222-4222-8222-222222222222";
+const SUB = "33333333-3333-4333-8333-333333333333";
+const SUB2 = "44444444-4444-4444-8444-444444444444";
+const COURSE_NAME = "British Cambridge IGCSE Psychology No Tier (0266)";
+const STRUCTURE = {
+    modules: [{ id: MODULE, title: "Research methods", sub_modules: [
+        { id: SUB, title: "Experiments", micro_modules: [] },
+        { id: SUB2, title: "Case studies", micro_modules: [] },
+    ] }],
+};
+
+const uuid = (n) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, "0")}`;
+
+/**
+ * A fake Rigorup: it keeps saved questions, a question bank for the picker, the course's tests, and every test
+ * written or published.
+ */
+function fakeContext({ bank = [], tests = [] } = {}) {
+    const sent = { picks: [], inserts: [], publishes: [] };
+    const stored = new Map();
+    for (const q of bank)
+        stored.set(q.id, q);
+    const courseTests = [...tests];
+    let next = 1000;
+    const ctx = {
+        config: { env: "test", apiHost: "api.example.test", apiUrl: "https://api.example.test", supabaseUrl: "https://sb.example.test", supabaseAnonKey: "anon", stateDir: mkdtempSync(join(tmpdir(), "rigorup-tests-")) },
+        session: {
+            status: async () => ({ signedIn: true, profile: { userId: "u1", email: "reviewer@example.test", phone: null, role: "teacher", organizationId: "org1" } }),
+        },
+        api: {
+            getCourseTree: async () => ({ course_id: COURSE, course_name: COURSE_NAME, modules: STRUCTURE.modules }),
+            importQuestions: async (request) => {
+                const saved = request.questions.map((row, i) => {
+                    next += 1;
+                    const id = uuid(next);
+                    const { question_type, key, ...rest } = row;
+                    stored.set(id, { id, type: question_type, ...rest, module_id: MODULE, updated_at: "2026-12-14T10:00:00Z" });
+                    return { index: i, id, created: true };
+                });
+                return { ok: true, saved, warnings: [] };
+            },
+            saveTree: async (request) => {
+                next += 1;
+                const id = uuid(next);
+                stored.set(id, { id, ...request.tree, module_id: MODULE });
+                return { ok: true, id, created: true, warnings: [] };
+            },
+            getQuestion: async (id) => stored.get(id) ?? null,
+            getTrees: async (ids) => ids.map((id) => stored.get(id)).filter(Boolean),
+            getQuestionRows: async (ids) => ids.filter((id) => stored.has(id)).map((id) => ({ id, course_id: COURSE, paragraph_id: stored.get(id).paragraph_id ?? null })),
+            getCourseForTests: async () => ({ id: COURSE, subject: "Psychology", marking_schema: null, marking_schema_id: null, course_structure: STRUCTURE }),
+            listTests: async () => courseTests.map((t) => ({ ...t })),
+            pickQuestions: async (body) => {
+                sent.picks.push(body);
+                return pick(bank, body);
+            },
+            insertTest: async (row) => {
+                sent.inserts.push(row);
+                const id = `test-${sent.inserts.length}`;
+                courseTests.push({ id, description: row.description, status: row.status });
+                return { id };
+            },
+            publishTest: async (id, courseId) => {
+                sent.publishes.push({ id, courseId });
+                const t = courseTests.find((x) => x.id === id);
+                if (t)
+                    t.status = "published";
+            },
+        },
+    };
+    return { ctx, sent };
+}
+
+/** The backend picker, simplified: the first questions of each difficulty in the chosen sub-module; a short bucket is filled from another difficulty and reported. */
+function pick(bank, body) {
+    const node = body.modules[0]?.id;
+    const pool = bank.filter((q) => q.sub_module_id === node);
+    const want = body.difficulty_distribution;
+    const chosen = [];
+    const warnings = [];
+    const compensations = [];
+    for (const level of ["EASY", "MEDIUM", "HARD"]) {
+        const have = pool.filter((q) => q.difficulty.toUpperCase() === level);
+        chosen.push(...have.slice(0, want[level]));
+        if (have.length < want[level]) {
+            const short = want[level] - have.length;
+            warnings.push({ difficulty: level, requested: want[level], available: have.length, shortfall: short });
+            const spare = pool.filter((q) => q.difficulty.toUpperCase() !== level && !chosen.includes(q)).slice(0, short);
+            chosen.push(...spare);
+            if (spare.length)
+                compensations.push({ short_difficulty: level, shortfall: short, compensated_from: spare[0].difficulty.toUpperCase(), compensated_count: spare.length });
+        }
+    }
+    return {
+        mode: "generic",
+        total_selected: chosen.length,
+        questions: chosen.map((q) => ({ id: q.id, content: q.content ?? "", question_type: "MCQ", difficulty: q.difficulty.toUpperCase(), module_id: MODULE, sub_module_id: q.sub_module_id, micro_module_id: null, tags: [] })),
+        allocation_breakdown: {},
+        warnings: warnings.length ? warnings : null,
+        compensations: compensations.length ? compensations : null,
+    };
+}
+
+/** A bank question already in Rigorup. */
+let bankNext = 0;
+const banked = (difficulty, sub = SUB, extra = {}) => {
+    bankNext += 1;
+    return { id: uuid(bankNext), type: "multiple_choice", title: `Bank ${bankNext}`, difficulty, sub_module_id: sub, module_id: MODULE, points: 1, ...extra };
+};
+const bankOf = (easy, medium, hard, sub = SUB) => [
+    ...Array.from({ length: easy }, () => banked("easy", sub)),
+    ...Array.from({ length: medium }, () => banked("medium", sub)),
+    ...Array.from({ length: hard }, () => banked("hard", sub)),
+];
+
+async function connect(ctx) {
+    const server = createServer(() => ctx, null);
+    const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverSide);
+    const client = new Client({ name: "tests-test", version: "1.0.0" });
+    await client.connect(clientSide);
+    return client;
+}
+
+const text = (result) => result.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
+
+/** The error text of a refused call, whether it comes back as a result or is thrown; null when it was not refused. */
+async function refusal(client, name, args) {
+    try {
+        const result = await client.callTool({ name, arguments: args });
+        return result.isError ? text(result) : null;
+    }
+    catch (error) {
+        return String(error?.message ?? error);
+    }
+}
+
+const OPTIONS = ["A laboratory experiment", "A case study", "An interview", "A questionnaire"];
+const mcq = (key, extra = {}) => ({
+    key,
+    title: `Research method ${key}`,
+    content: `Which research method controls variables most tightly? (${key})`,
+    question_type: "multiple_choice",
+    answer_options: OPTIONS.map((t) => ({ text: t })),
+    correct_answers: [0],
+    difficulty: "easy",
+    sub_module_id: SUB,
+    syllabus_point: "1.1 Experiments: laboratory experiments and the control of variables",
+    ...extra,
+});
+const PAPER = { kind: "mcq", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0266/22" };
+const OPEN_PAPER = { ...PAPER, kind: "open_ended" };
+const openTree = (title, parts) => ({
+    type: "open_ended",
+    title,
+    content: `${title}: read the source and answer.`,
+    sub_module_id: SUB,
+    parts: parts.map(([label, points, source = "uploaded"]) => ({
+        type: "open_ended",
+        part_label: label,
+        content: `Part ${label}`,
+        points,
+        rubric: { marking_scheme: [{ description: "One point", marks: points }], rubric_source: source },
+    })),
+});
+
+/** The letter each review number shows for an option text, read from review_questions' text. */
+function lettersFor(sheet, optionText) {
+    const letters = {};
+    for (const block of sheet.split(/\n(?=Review \d+\.)/)) {
+        const number = /^Review (\d+)\./.exec(block)?.[1];
+        const letter = new RegExp(`^([P-Z])\\) ${optionText}$`, "m").exec(block)?.[1];
+        if (number && letter)
+            letters[number] = letter;
+    }
+    return letters;
+}
+
+const setCode = (out) => /set_code(?:s)? \["?(qs-[0-9a-f]{6})/.exec(out)?.[1] ?? /"(qs-[0-9a-f]{6})"/.exec(out)?.[1];
+const reviewCode = (out) => /review_code "(rv-[0-9a-f]{6})"/.exec(out)?.[1];
+
+/** Saves the questions, runs the whole review (every answer agrees and is in syllabus unless wrong lists numbers), and returns the set code. */
+async function saveAndReview(client, args, { wrong = [] } = {}) {
+    const saved = text(await client.callTool({ name: "save_questions", arguments: { course: COURSE, ...args } }));
+    const code = setCode(saved);
+    assert.ok(code, saved);
+    const rv = reviewCode(saved);
+    assert.ok(rv, saved);
+    const count = args.questions.length;
+    for (let from = 1; from <= count; from += 8) {
+        const sheet = text(await client.callTool({ name: "review_questions", arguments: { review_code: rv, from } }));
+        const right = lettersFor(sheet, OPTIONS[0]);
+        const answers = Object.entries(right).map(([n, letter]) => wrong.includes(Number(n))
+            ? { number: Number(n), choice: letter === "P" ? "Q" : "P", syllabus: "in", note: "Another option fits better." }
+            : { number: Number(n), choice: letter, syllabus: "in" });
+        const checked = await client.callTool({ name: "check_review_answers", arguments: { review_code: rv, answers } });
+        assert.ok(!checked.isError, text(checked));
+    }
+    return code;
+}
+
+// ── Names, settings and the test's data, as the Teacher dashboard saves them ──────────────────────
+
+test("the focused tests are the team's four, with its question counts, durations and names", async () => {
+    const { FOCUSED_TESTS, focusedName, practiceName, pastPaperName, nextPracticeNumber, COMPREHENSIVE_MINUTES } = await import("../dist/questions/tests.js");
+    assert.deepEqual(FOCUSED_TESTS.map((t) => [t.level, t.easy, t.medium, t.hard, t.minutes]), [
+        ["Easy", 10, 0, 0, 5],
+        ["Medium", 0, 10, 0, 10],
+        ["Hard", 0, 0, 10, 20],
+        ["Mixed", 4, 6, 10, 35],
+    ]);
+    assert.equal(focusedName("Easy", "Opportunity Cost"), "Easy - Opportunity Cost - Sub Module");
+    assert.equal(practiceName(3, "Paper 2"), "Practice Paper 3 (P2)");
+    assert.equal(practiceName(1, null), "Practice Paper 1");
+    assert.equal(pastPaperName(["May/June", "2025", "Paper 2", "0610/22"]), "May/June 2025 Paper 2 0610/22");
+    assert.equal(nextPracticeNumber(["Practice Paper 1 (P1)", "practice paper 4", "Practice Paper 2 (P2)", "Easy - X - Sub Module", "Practice Papers 9"]), 5);
+    assert.equal(nextPracticeNumber([]), 1);
+    assert.equal(COMPREHENSIVE_MINUTES, 60);
+});
+
+test("a test's data lists its questions by topic with their marks, as the Teacher dashboard saves it", async () => {
+    const { buildTestData, courseNodes } = await import("../dist/questions/tests.js");
+    const trees = [
+        { id: "q1", type: "multiple_choice", difficulty: "easy", module_id: MODULE, sub_module_id: SUB, points: 1 },
+        { id: "q2", type: "open_ended", difficulty: "hard", module_id: MODULE, sub_module_id: SUB2, parts: [{ id: "p1", points: 2 }, { id: "p2", own_points: 1, parts: [{ id: "p3", points: 3 }] }] },
+        { id: "q3", type: "multiple_choice", module_id: MODULE, sub_module_id: SUB },
+    ];
+    const data = buildTestData(trees, COURSE);
+    assert.equal(data.version, 2);
+    assert.equal(data.courseId, COURSE);
+    assert.deepEqual(data.questionOrder, ["q1", "q2", "q3"]);
+    assert.deepEqual(data.questionAssignments, { [SUB]: ["q1", "q3"], [SUB2]: ["q2"] });
+    assert.deepEqual(data.nodeMetadata, {
+        [SUB]: { marksAllocated: 2, mode: "manual", randomCount: null },
+        [SUB2]: { marksAllocated: 6, mode: "manual", randomCount: null },
+    });
+    assert.equal(data.totalMarks, 8);
+    assert.deepEqual(data.questionGroups, []);
+    assert.deepEqual(data.analytics, {
+        questionCount: 3,
+        moduleBreakdown: { [SUB]: { questionCount: 2, totalMarks: 2 }, [SUB2]: { questionCount: 1, totalMarks: 6 } },
+        difficultyDistribution: { easy: 1, medium: 1, hard: 1 },
+    });
+    assert.deepEqual(courseNodes(STRUCTURE).map((n) => [n.type, n.title, n.parentId, n.orderIndex]), [
+        ["module", "Research methods", null, 0],
+        ["sub_module", "Experiments", MODULE, 0],
+        ["sub_module", "Case studies", MODULE, 1],
+    ]);
+    assert.deepEqual(courseNodes({ nodes: [{ id: "n" }] }), [{ id: "n" }]);
+});
+
+// ── Topic PDF: four focused tests ─────────────────────────────────────────────────────────────
+
+test("a topic PDF's questions give four published focused tests for their sub-module, picked like the dashboard", async () => {
+    const { ctx, sent } = fakeContext({ bank: bankOf(15, 18, 22) });
+    const client = await connect(ctx);
+    const code = await saveAndReview(client, { questions: [mcq("q1"), mcq("q2"), mcq("q3")] });
+    const result = await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code] } });
+    const out = text(result);
+    assert.ok(!result.isError, out);
+    assert.deepEqual(sent.picks, [
+        [10, 0, 0], [0, 10, 0], [0, 0, 10], [4, 6, 10],
+    ].map(([EASY, MEDIUM, HARD]) => ({
+        course_id: COURSE,
+        weightage_mode: "manual",
+        modules: [{ id: SUB, weightage: 100 }],
+        question_count: EASY + MEDIUM + HARD,
+        difficulty_distribution: { EASY, MEDIUM, HARD },
+        question_types: ["MCQ"],
+    })));
+    assert.deepEqual(sent.inserts.map((r) => [r.description, r.type, r.time_limit_minutes, r.test_data.questionOrder.length]), [
+        ["Easy - Experiments - Sub Module", "focused", 5, 10],
+        ["Medium - Experiments - Sub Module", "focused", 10, 10],
+        ["Hard - Experiments - Sub Module", "focused", 20, 10],
+        ["Mixed - Experiments - Sub Module", "focused", 35, 20],
+    ]);
+    assert.deepEqual(sent.inserts[3].test_data.analytics.difficultyDistribution, { easy: 4, medium: 6, hard: 10 });
+    assert.equal(sent.publishes.length, 4);
+    assert.match(out, /Published: Easy - Experiments - Sub Module \(10 questions, 5 minutes\)/);
+    assert.match(out, /Published: Mixed - Experiments - Sub Module \(20 questions, 35 minutes\)/);
+});
+
+test("every test row has the fields the dashboard writes, and is saved as a draft before it is published", async () => {
+    const { ctx, sent } = fakeContext({ bank: bankOf(10, 10, 10) });
+    const client = await connect(ctx);
+    const code = await saveAndReview(client, { questions: [mcq("q1")] });
+    await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code] } });
+    const row = sent.inserts[0];
+    assert.equal(row.course_id, COURSE);
+    assert.equal(row.mode, "normal");
+    assert.equal(row.status, "draft");
+    assert.equal(row.subject, "Psychology");
+    assert.equal(row.marking_schema, "mastery");
+    assert.equal(row.marking_schema_id, null);
+    assert.equal(row.organization_id, "org1");
+    assert.equal(row.created_by, "u1");
+    assert.equal(row.test_structure_snapshot.version, 2);
+    assert.equal(row.test_structure_snapshot.nodes.length, 3);
+    assert.deepEqual(row.metadata, {
+        description: "Easy - Experiments - Sub Module",
+        duration_minutes: 5,
+        totalMarks: 10,
+        total_marks: 10,
+        questionCount: 10,
+        difficultyDistribution: { easy: 10, medium: 0, hard: 0 },
+        creation_pending: false,
+    });
+    assert.deepEqual(sent.publishes[0], { id: "test-1", courseId: COURSE });
+});
+
+test("a focused test the bank cannot fill exactly is not made, and the report says what is missing", async () => {
+    const { ctx, sent } = fakeContext({ bank: bankOf(12, 10, 7) });
+    const client = await connect(ctx);
+    const code = await saveAndReview(client, { questions: [mcq("q1")] });
+    const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code] } }));
+    assert.deepEqual(sent.inserts.map((r) => r.description), ["Easy - Experiments - Sub Module", "Medium - Experiments - Sub Module"]);
+    assert.match(out, /Not made: Hard - Experiments - Sub Module: it needs 10 hard questions; the sub-module has 7/);
+    assert.match(out, /Not made: Mixed - Experiments - Sub Module: it needs 10 hard questions; the sub-module has 7/);
+});
+
+test("a focused test that already exists is skipped, and one the picker filled from another sub-module is not made", async () => {
+    const other = banked("hard", SUB2);
+    const bank = [...bankOf(10, 10, 9), other];
+    const { ctx, sent } = fakeContext({ bank, tests: [{ id: "old", description: "Easy - Experiments - Sub Module", status: "published" }] });
+    ctx.api.pickQuestions = async (body) => {
+        sent.picks.push(body);
+        const res = pick(bank, body);
+        if (body.difficulty_distribution.HARD === 10)
+            res.questions[res.questions.length - 1] = { ...res.questions[res.questions.length - 1], id: other.id, sub_module_id: SUB2, difficulty: "HARD" };
+        return { ...res, warnings: null, compensations: null };
+    };
+    const client = await connect(ctx);
+    const code = await saveAndReview(client, { questions: [mcq("q1")] });
+    const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code] } }));
+    assert.match(out, /Skipped: Easy - Experiments - Sub Module already exists/);
+    assert.deepEqual(sent.inserts.map((r) => r.description), ["Medium - Experiments - Sub Module"]);
+    assert.match(out, /Not made: Hard - Experiments - Sub Module: .*not in this sub-module/);
+});
+
+test("a focused test is not made when the picker chose a question with a reading passage", async () => {
+    const bank = [...bankOf(9, 10, 10), banked("easy", SUB, { paragraph_id: "para-1" })];
+    const { ctx, sent } = fakeContext({ bank });
+    const client = await connect(ctx);
+    const code = await saveAndReview(client, { questions: [mcq("q1")] });
+    const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code] } }));
+    assert.match(out, /Not made: Easy - Experiments - Sub Module: .*reading passage.*Teacher dashboard/);
+    assert.ok(!sent.inserts.some((r) => r.description.startsWith("Easy")));
+});
+
+test("focused tests wait until the review is finished with nothing flagged", async () => {
+    const { ctx, sent } = fakeContext({ bank: bankOf(10, 10, 10) });
+    const client = await connect(ctx);
+    const saved = text(await client.callTool({ name: "save_questions", arguments: { course: COURSE, questions: [mcq("q1"), mcq("q2")] } }));
+    const code = setCode(saved);
+    const unfinished = await refusal(client, "create_tests", { course: COURSE, set_codes: [code] });
+    assert.match(unfinished ?? "", /Finish the review first/);
+    const flaggedCode = await saveAndReview(client, { questions: [mcq("q3"), mcq("q4")] }, { wrong: [2] });
+    const flagged = await refusal(client, "create_tests", { course: COURSE, set_codes: [flaggedCode] });
+    assert.match(flagged ?? "", /flagged.*Review 2/s);
+    assert.equal(sent.inserts.length, 0);
+});
+
+// ── Past paper on its own: Practice Paper N (Px) ──────────────────────────────────────────────
+
+test("55 new MCQs from a past paper give one published comprehensive test, Practice Paper N (Px), 60 minutes", async () => {
+    const { ctx, sent } = fakeContext({ tests: [
+        { id: "a", description: "Practice Paper 1 (P1)", status: "published" },
+        { id: "b", description: "Practice Paper 2 (P2)", status: "archived" },
+    ] });
+    const client = await connect(ctx);
+    const questions = Array.from({ length: 10 }, (_, i) => mcq(`q${i + 1}`, { difficulty: ["easy", "medium", "hard"][i % 3] }));
+    const code = await saveAndReview(client, { questions, paper: PAPER });
+    const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code] } }));
+    assert.equal(sent.picks.length, 0);
+    assert.equal(sent.inserts.length, 1);
+    const row = sent.inserts[0];
+    assert.equal(row.description, "Practice Paper 3 (P2)");
+    assert.equal(row.type, "comprehensive");
+    assert.equal(row.time_limit_minutes, 60);
+    assert.equal(row.test_data.questionOrder.length, 10);
+    assert.deepEqual(row.test_data.analytics.difficultyDistribution, { easy: 4, medium: 3, hard: 3 });
+    assert.equal(sent.publishes.length, 1);
+    assert.match(out, /Published: Practice Paper 3 \(P2\) \(10 questions, 60 minutes\)/);
+    const again = await refusal(client, "create_tests", { course: COURSE, set_codes: [code] });
+    assert.match(again ?? "", /already made.*Practice Paper 3 \(P2\)/s);
+});
+
+test("a practice paper whose review still has a flag is saved as a draft and not published", async () => {
+    const { ctx, sent } = fakeContext();
+    const client = await connect(ctx);
+    const code = await saveAndReview(client, { questions: [mcq("q1"), mcq("q2"), mcq("q3")], paper: PAPER }, { wrong: [3] });
+    const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code] } }));
+    assert.equal(sent.inserts.length, 1);
+    assert.equal(sent.publishes.length, 0);
+    assert.match(out, /Draft \(not published\): Practice Paper 1 \(P2\)[\s\S]*Review 3/);
+});
+
+// ── Past paper with its mark scheme: one comprehensive test named by its details ──────────────────
+
+test("a copied past paper saved in two calls gives one comprehensive test named Month Year Paper N Code, in paper order", async () => {
+    const { ctx, sent } = fakeContext();
+    const client = await connect(ctx);
+    const first = text(await client.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: OPEN_PAPER, questions: [{ tree: openTree("Question 1", [["a", 2], ["b", 3]]) }] } }));
+    const second = text(await client.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: OPEN_PAPER, questions: [{ tree: openTree("Question 2", [["a", 4]]) }] } }));
+    const codes = [setCode(first), setCode(second)];
+    assert.ok(codes.every(Boolean), `${first}\n${second}`);
+    const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: codes } }));
+    assert.equal(sent.inserts.length, 1);
+    const row = sent.inserts[0];
+    assert.equal(row.description, "May/June 2025 Paper 2 0266/22");
+    assert.equal(row.type, "comprehensive");
+    assert.equal(row.time_limit_minutes, 60);
+    assert.equal(row.test_data.questionOrder.length, 2);
+    assert.equal(row.test_data.totalMarks, 9);
+    assert.equal(sent.publishes.length, 1);
+    assert.match(out, /Published: May\/June 2025 Paper 2 0266\/22 \(2 questions, 60 minutes\)/);
+});
+
+test("a copied paper with an AI-drafted mark scheme is saved as a draft, and the same paper is never made twice", async () => {
+    const { ctx, sent } = fakeContext({ tests: [{ id: "x", description: "May/June 2025 Paper 2 0266/22", status: "published" }] });
+    const client = await connect(ctx);
+    const saved = text(await client.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: OPEN_PAPER, questions: [{ tree: openTree("Question 1", [["a", 2]]) }] } }));
+    const twice = await refusal(client, "create_tests", { course: COURSE, set_codes: [setCode(saved)] });
+    assert.match(twice ?? "", /already exists/);
+    const { ctx: ctx2, sent: sent2 } = fakeContext();
+    const client2 = await connect(ctx2);
+    const drafted = text(await client2.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: OPEN_PAPER, questions: [{ tree: openTree("Question 1", [["a", 2], ["b", 2, "ai_drafted"]]) }] } }));
+    const out = text(await client2.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [setCode(drafted)] } }));
+    assert.equal(sent.inserts.length, 0);
+    assert.equal(sent2.inserts.length, 1);
+    assert.equal(sent2.publishes.length, 0);
+    assert.match(out, /Draft \(not published\): May\/June 2025 Paper 2 0266\/22[\s\S]*AI-drafted mark scheme/);
+});
+
+test("sets of different kinds, papers or unknown codes are refused before anything is written", async () => {
+    const { ctx, sent } = fakeContext({ bank: bankOf(10, 10, 10) });
+    const client = await connect(ctx);
+    const topic = await saveAndReview(client, { questions: [mcq("q1")] });
+    const practice = await saveAndReview(client, { questions: [mcq("q2")], paper: PAPER });
+    const otherPaper = await saveAndReview(client, { questions: [mcq("q3")], paper: { ...PAPER, paper_code: "0266/12", paper_number: "Paper 1" } });
+    assert.match(await refusal(client, "create_tests", { course: COURSE, set_codes: [topic, practice] }) ?? "", /same kind/);
+    assert.match(await refusal(client, "create_tests", { course: COURSE, set_codes: [practice, otherPaper] }) ?? "", /same paper/);
+    assert.match(await refusal(client, "create_tests", { course: COURSE, set_codes: ["qs-000000"] }) ?? "", /No question set qs-000000/);
+    assert.equal(sent.inserts.length, 0);
+});
+
+test("sets without paper details, or new questions with no review, are not turned into published tests", async () => {
+    const { writeFileSync } = await import("node:fs");
+    const { ctx, sent } = fakeContext({ bank: bankOf(10, 10, 10) });
+    const client = await connect(ctx);
+    const base = { created_at: "2026-12-14T10:00:00Z", course_id: COURSE, ids: [], ai_drafted: [], sub_modules: [SUB], tests: [] };
+    const stored = text(await client.callTool({ name: "save_questions", arguments: { course: COURSE, questions: [mcq("q1")], paper: PAPER } }));
+    const id = /\[([0-9a-f-]{36})\]/.exec(stored)?.[1] ?? uuid(1001);
+    writeFileSync(join(ctx.config.stateDir, "sets.json"), JSON.stringify({ sets: [
+        { ...base, code: "qs-00000a", kind: "past_paper", paper: null, ids: [id], review_code: null },
+        { ...base, code: "qs-00000b", kind: "topic", paper: null, ids: [id], review_code: null },
+        { ...base, code: "qs-00000c", kind: "practice", paper: ["May/June", "2025", "Paper 2", "0266/22"], ids: [id], review_code: null },
+    ] }));
+    assert.match(await refusal(client, "create_tests", { course: COURSE, set_codes: ["qs-00000a"] }) ?? "", /no paper details/);
+    assert.match(await refusal(client, "create_tests", { course: COURSE, set_codes: ["qs-00000b"] }) ?? "", /were not reviewed/);
+    assert.equal(sent.inserts.length, 0);
+    const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: ["qs-00000c"] } }));
+    assert.equal(sent.inserts.length, 1);
+    assert.equal(sent.publishes.length, 0);
+    assert.match(out, /Draft \(not published\): Practice Paper 1 \(P2\).*not reviewed/);
+});
+
+// ── The Rigorup calls ───────────────────────────────────────────────────────────────────────
+
+test("the API client picks, reads and writes tests with the reviewer's own sign-in, like the dashboard", async () => {
+    const { ApiClient } = await import("../dist/api/client.js");
+    const calls = [];
+    const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    const api = new ApiClient({
+        config: { apiUrl: "https://api.example.test", supabaseUrl: "https://sb.example.test", supabaseAnonKey: "anon" },
+        session: { getAccessToken: async () => "tok", forceRefresh: async () => "tok2", expire: async () => {} },
+        fetch: async (url, init) => {
+            calls.push({ url: String(url), method: init.method, headers: init.headers, body: init.body });
+            if (String(url).includes("/generate/generic"))
+                return reply(200, { total_selected: 0, questions: [], allocation_breakdown: {} });
+            if (String(url).includes("/api/questions/trees"))
+                return reply(200, []);
+            if (init.method === "POST")
+                return reply(201, [{ id: "t1" }]);
+            if (init.method === "PATCH")
+                return reply(200, [{ id: "t1", status: "published" }]);
+            return reply(200, []);
+        },
+    });
+    await api.pickQuestions({ course_id: COURSE });
+    const ids = Array.from({ length: 150 }, (_, i) => uuid(i + 1));
+    await api.getTrees(ids);
+    assert.equal(await api.insertTest({ description: "T" }).then((r) => r.id), "t1");
+    await api.publishTest("t1", COURSE);
+    const [picked, trees1, trees2, insert, publish] = calls;
+    assert.equal(picked.url, "https://api.example.test/api/v1/test-creation/generate/generic");
+    assert.equal(picked.method, "POST");
+    assert.equal(picked.headers.Authorization, "Bearer tok");
+    assert.match(trees1.url, /^https:\/\/api\.example\.test\/api\/questions\/trees\?ids=/);
+    assert.equal(decodeURIComponent(trees1.url.split("ids=")[1]).split(",").length, 100);
+    assert.equal(decodeURIComponent(trees2.url.split("ids=")[1]).split(",").length, 50);
+    assert.equal(insert.url, "https://sb.example.test/rest/v1/test_papers_v2");
+    assert.equal(insert.method, "POST");
+    assert.equal(insert.headers.apikey, "anon");
+    assert.equal(insert.headers.Prefer, "return=representation");
+    assert.match(publish.url, /^https:\/\/sb\.example\.test\/rest\/v1\/test_papers_v2\?id=eq\.t1&course_id=eq\./);
+    assert.equal(publish.method, "PATCH");
+    assert.equal(JSON.parse(publish.body).status, "published");
+});
+
+test("a publish that changes no row is an error, so the test is reported as a draft", async () => {
+    const { ApiClient } = await import("../dist/api/client.js");
+    const api = new ApiClient({
+        config: { apiUrl: "https://api.example.test", supabaseUrl: "https://sb.example.test", supabaseAnonKey: "anon" },
+        session: { getAccessToken: async () => "tok", forceRefresh: async () => "tok", expire: async () => {} },
+        fetch: async () => new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } }),
+    });
+    await assert.rejects(api.publishTest("t1", COURSE), /could not be published/);
+});

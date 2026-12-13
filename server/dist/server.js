@@ -6,11 +6,13 @@ import { SignedOutError, UserFacingError } from "./errors.js";
 import { createQuestionsPrompt, fixQuestionPrompt, importExamPrompt, SERVER_INSTRUCTIONS } from "./guidance.js";
 import { cropPdf, MAX_PAGES_TEXT_ONLY, MAX_PAGES_WITH_IMAGES, readPdf } from "./pdf/reader.js";
 import { drawPicture, MAX_SVG_LENGTH } from "./pictures/draw.js";
-import { findReview, judge, picturePreview, pictureLinks, recordReview, REVIEW_PAGE, REVIEW_TYPES, reviewSheet, reviewSummary, syllabusCount } from "./questions/review.js";
+import { findReview, judge, picturePreview, pictureLinks, recordReview, REVIEW_PAGE, REVIEW_TYPES, reviewSheet, reviewState, reviewSummary, syllabusCount } from "./questions/review.js";
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
+import { addTests, findSets, recordSet, setKind } from "./questions/sets.js";
 import { courseCodeCheck } from "./questions/syllabus.js";
 import { generatedTags, paperTags, withTreeTags } from "./questions/tags.js";
-export const VERSION = "0.6.0";
+import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, nextPracticeNumber, pastPaperName, pickProblem, practiceName, testRow, topicNode } from "./questions/tests.js";
+export const VERSION = "0.7.0";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -200,14 +202,61 @@ const reviewable = (tree) => REVIEW_TYPES.has(tree.type ?? tree.question_type) &
  */
 async function reviewLine(ctx, { courseId, courseName, source, ids, points }) {
     if (!ids.length)
-        return null;
+        return { code: null, text: null };
     const what = `the ${ids.length} multiple-choice question${ids.length === 1 ? "" : "s"} saved in this call`;
     try {
         const code = await recordReview(ctx.config.stateDir, { courseId, courseName, source, ids, points });
-        return `Review: call review_questions with review_code "${code}" now, to check ${what}.`;
+        return { code, text: `Review: call review_questions with review_code "${code}" now, to check ${what}.` };
     }
     catch {
-        return `Review: it could not be set up on this computer, so tell the reviewer to check ${what} by hand.`;
+        return { code: null, text: `Review: it could not be set up on this computer, so tell the reviewer to check ${what} by hand.` };
+    }
+}
+const SET_NEXT = {
+    topic: "it makes the four Focused tests of each sub-module of these questions",
+    practice: 'it makes their comprehensive test "Practice Paper N (Px)"',
+    past_paper: "it makes the paper's comprehensive test, named by its month, year, paper number and code",
+};
+/** True when a question or any of its parts has a mark scheme the AI wrote. */
+function aiDrafted(node) {
+    if (!node || typeof node !== "object")
+        return false;
+    if (node.rubric_source === "ai_drafted" || node.rubric?.rubric_source === "ai_drafted")
+        return true;
+    return (Array.isArray(node.parts) ? node.parts : []).some(aiDrafted);
+}
+/** Every sub-module a question or its parts sit under. */
+function subModulesOf(node) {
+    if (!node || typeof node !== "object")
+        return [];
+    const own = typeof node.sub_module_id === "string" && node.sub_module_id ? [node.sub_module_id] : [];
+    return [...own, ...(Array.isArray(node.parts) ? node.parts : []).flatMap(subModulesOf)];
+}
+/**
+ * Keeps the questions a save call saved as a question set for create_tests, and says how to make their tests.
+ * saved: [{id, question}] in the order sent.
+ */
+async function setLine(ctx, { courseId, source, paper, saved, reviewCode }) {
+    if (!saved.length)
+        return null;
+    const kind = setKind(source, Boolean(paper));
+    try {
+        const code = await recordSet(ctx.config.stateDir, {
+            courseId,
+            kind,
+            paper: paper ? paper.slice(0, 4) : null,
+            ids: saved.map((s) => s.id),
+            reviewCode,
+            aiDrafted: saved.filter((s) => aiDrafted(s.question)).map((s) => s.id),
+            subModules: saved.flatMap((s) => subModulesOf(s.question)),
+        });
+        const when = kind === "past_paper"
+            ? "When every question of this paper is saved and its review (if any) is finished, call create_tests with the set codes of all this paper's saves, in order"
+            : "When the review is finished with nothing flagged, call create_tests with this set code (and those of any other saves of this job)";
+        return `Question set: "${code}" (${saved.length} question${saved.length === 1 ? "" : "s"}). ${when}: ${SET_NEXT[kind]}.`;
+    }
+    catch {
+        return "Tests: the question set could not be kept on this computer, so tell the reviewer to make this job's tests on the Teacher dashboard.";
     }
 }
 export function createServer(getContext, updates) {
@@ -525,7 +574,11 @@ export function createServer(getContext, updates) {
             })
             : []);
         const review = await reviewLine(ctx, { courseId, courseName: courseTree.course_name, source: args.source, ids: reviewed.map((r) => r.id), points: reviewed.map((r) => r.point) });
-        const out = [report.text, ...(codeLine ? [codeLine] : []), ...(review ? [review] : []), ...(report.failed ? [] : [nextStep(ctx.config.env)])];
+        const savedRows = results.flatMap(({ group, outcome }) => outcome.ok
+            ? outcome.saved.map((s, i) => ({ id: s.id, question: group.rows[s.index ?? i] ?? {} }))
+            : []);
+        const set = await setLine(ctx, { courseId, source: args.source, paper: args.paper ? paperDetails : null, saved: savedRows, reviewCode: review.code });
+        const out = [report.text, ...(codeLine ? [codeLine] : []), ...(review.text ? [review.text] : []), ...(set ? [set] : []), ...(report.failed ? [] : [nextStep(ctx.config.env)])];
         return out.join("\n\n");
     }));
     server.registerTool("save_question_trees", {
@@ -564,6 +617,7 @@ export function createServer(getContext, updates) {
         const refused = [];
         const warnings = [];
         const reviewIds = [];
+        const savedTrees = [];
         for (const [i, item] of args.questions.entries()) {
             const label = name(item.tree, i);
             try {
@@ -578,6 +632,8 @@ export function createServer(getContext, updates) {
                     saved.push(`- ${label}${outcome.id ? ` [${outcome.id}]` : ""}`);
                     if (outcome.id && reviewable(item.tree))
                         reviewIds.push(outcome.id);
+                    if (outcome.id)
+                        savedTrees.push({ id: outcome.id, question: item.tree });
                     warnings.push(...outcome.warnings.map((w) => `- ${label}: ${w}`));
                 }
                 else {
@@ -600,8 +656,11 @@ export function createServer(getContext, updates) {
         if (refused.length)
             out.push("", "Not saved (fix these and send only them again):", ...refused.slice(0, 120));
         const review = await reviewLine(ctx, { courseId, courseName, source: "pdf_mapping", ids: reviewIds, points: reviewIds.map(() => null) });
-        if (review)
-            out.push("", review);
+        if (review.text)
+            out.push("", review.text);
+        const set = await setLine(ctx, { courseId, source: "pdf_mapping", paper: tags, saved: savedTrees, reviewCode: review.code });
+        if (set)
+            out.push("", set);
         if (!refused.length)
             out.push("", nextStep(ctx.config.env));
         return out.join("\n");
@@ -712,6 +771,177 @@ export function createServer(getContext, updates) {
         if (flagged.length)
             out.push("", 'Flagged (look at each one again, as "Review after saving" says):', ...flagged);
         out.push("", await reviewSummary(ctx.config.stateDir, review, verdicts, syllabus));
+        return out.join("\n");
+    }));
+    server.registerTool("create_tests", {
+        title: "Make the tests of saved questions",
+        description: "Makes and publishes the tests of questions saved in this chat, by the academic team's rules, from the question set codes the save tools gave. " +
+            "Topic PDF questions: the four Focused tests of each of their sub-modules, picked from the course's whole question bank like the Teacher dashboard's Create New Test (MCQ, 100% on the sub-module): " +
+            "Easy (10 easy, 5 min), Medium (10 medium, 10 min), Hard (10 hard, 20 min), Mixed (4 easy, 6 medium, 10 hard, 35 min), named \"Easy - <sub-module> - Sub Module\"; a test the bank cannot fill exactly is not made, and one whose name exists is skipped. " +
+            "New MCQs from a past paper: one Comprehensive test of all of them, 60 minutes, \"Practice Paper N (Px)\". " +
+            "A copied past paper: one Comprehensive test of all its questions in the order saved, 60 minutes, named \"<month> <year> <paper number> <code>\". " +
+            "Call it once the review is finished. Focused tests need a review with nothing flagged; a comprehensive test with a flag left, or with an AI-drafted mark scheme, is saved as a draft for a person to publish.",
+        inputSchema: {
+            course,
+            set_codes: z
+                .array(z.string().regex(/^qs-[0-9a-f]{6}$/i))
+                .min(1)
+                .max(30)
+                .describe("The question set codes of this job's saves (one per save call), in the order saved."),
+        },
+        annotations: { destructiveHint: false, openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        await signedInOrg(ctx);
+        const { profile } = await ctx.session.status();
+        const courseId = await resolveCourse(ctx, args.course);
+        const codes = [...new Set(args.set_codes.map((c) => c.trim().toLowerCase()))];
+        const sets = await findSets(ctx.config.stateDir, codes);
+        if (sets.some((s) => s.course_id !== courseId))
+            throw new UserFacingError("Nothing made. These question sets were saved to another course: send the course they were saved to.");
+        const kind = sets[0].kind;
+        if (sets.some((s) => s.kind !== kind))
+            throw new UserFacingError("Nothing made. The question sets are not of the same kind (topic PDF, past paper on its own, copied past paper): make each job's tests from its own sets.");
+        if (kind !== "topic" && sets.some((s) => JSON.stringify(s.paper) !== JSON.stringify(sets[0].paper)))
+            throw new UserFacingError("Nothing made. The question sets are not from the same paper: make each paper's test from its own sets.");
+        if (kind !== "topic" && !(Array.isArray(sets[0].paper) && sets[0].paper.length >= 4 && sets[0].paper.every((d) => String(d ?? "").trim())))
+            throw new UserFacingError("Nothing made. These question sets have no paper details (month, year, paper number, code) to name the test by: make it on the Teacher dashboard.");
+        const unreviewed = kind === "past_paper" ? [] : sets.filter((s) => !s.review_code).map((s) => s.code);
+        if (kind === "topic" && unreviewed.length)
+            throw new UserFacingError(`Nothing made. The questions of ${unreviewed.join(", ")} were not reviewed, so their focused tests are left to the Teacher dashboard.`);
+        const before = sets.flatMap((s) => s.tests ?? []);
+        if (kind !== "topic" && before.length)
+            throw new UserFacingError(`Nothing made. Tests were already made from these question sets: ${before.map((t) => t.name).join("; ")}. A set makes its test once.`);
+        // The review must be finished: every question answered.
+        const unanswered = [];
+        const flagged = [];
+        for (const set of sets) {
+            if (!set.review_code)
+                continue;
+            const state = reviewState(await findReview(ctx.config.stateDir, set.review_code));
+            if (state.missing.length)
+                unanswered.push(`${set.review_code} (Review ${state.missing.join(", ")})`);
+            flagged.push(...state.flagged.map((n) => `Review ${n} of ${set.review_code}`));
+        }
+        if (unanswered.length)
+            throw new UserFacingError(`Nothing made. Finish the review first: no answer yet for ${unanswered.join("; ")}. Then call create_tests again.`);
+        if (kind === "topic" && flagged.length)
+            throw new UserFacingError(`Nothing made. The review flagged ${flagged.join(", ")}. Focused tests pick from the whole bank, so fix those questions (fix_question), review them again, then call create_tests again.`);
+        const [course, existing] = await Promise.all([ctx.api.getCourseForTests(courseId), ctx.api.listTests(courseId)]);
+        const norm = (name) => String(name ?? "").trim().toLowerCase();
+        const taken = new Set(existing.filter((t) => t.status !== "archived").map((t) => norm(t.description)));
+        const now = new Date().toISOString();
+        const lines = [];
+        const made = [];
+        /** The questions' whole trees in the given order, or why a test cannot be made from them. */
+        const loadTrees = async (ids) => {
+            const [trees, rows] = await Promise.all([ctx.api.getTrees(ids), ctx.api.getQuestionRows(ids)]);
+            const byId = new Map(trees.map((t) => [t.id, t]));
+            const rowById = new Map(rows.map((r) => [r.id, r]));
+            const lost = ids.filter((id) => !byId.has(id) || rowById.get(id)?.course_id !== courseId);
+            if (lost.length)
+                return { problem: `${lost.length} of its questions ${lost.length === 1 ? "was" : "were"} not found in this course` };
+            const passages = ids.filter((id) => rowById.get(id)?.paragraph_id);
+            if (passages.length)
+                return { problem: `it has ${passages.length} question${passages.length === 1 ? "" : "s"} with a reading passage, which the Teacher dashboard groups itself: make this test on the Teacher dashboard` };
+            const topicless = ids.filter((id) => !topicNode(byId.get(id)));
+            if (topicless.length)
+                return { problem: `${topicless.length} of its questions ${topicless.length === 1 ? "has" : "have"} no module or sub-module` };
+            return { trees: ids.map((id) => byId.get(id)) };
+        };
+        /** Saves a test as a draft, then publishes it unless there is a reason to leave it for a person. */
+        const make = async ({ name, type, minutes, trees, draftReasons }) => {
+            const testData = buildTestData(trees, courseId);
+            const { id } = await ctx.api.insertTest(testRow({ course, courseId, name, type, minutes, testData, profile, now }));
+            made.push({ id, name });
+            taken.add(norm(name));
+            const what = `${name} (${trees.length} question${trees.length === 1 ? "" : "s"}, ${minutes} minutes)`;
+            if (draftReasons.length) {
+                lines.push(`- Draft (not published): ${what}. Why: ${draftReasons.join(" ")} A person checks it and publishes it on the Teacher dashboard.`);
+                return;
+            }
+            try {
+                await ctx.api.publishTest(id, courseId);
+                lines.push(`- Published: ${what}`);
+            }
+            catch (error) {
+                if (!(error instanceof UserFacingError) || error instanceof SignedOutError)
+                    throw error;
+                lines.push(`- Draft (not published): ${what}. Why: ${error.message}`);
+            }
+        };
+        try {
+            if (kind === "topic") {
+                const tree = await ctx.api.getCourseTree(courseId);
+                const titles = new Map(tree.modules.flatMap((m) => m.sub_modules.map((s) => [s.id, s.title?.trim() || null])));
+                for (const sub of [...new Set(sets.flatMap((s) => s.sub_modules ?? []))]) {
+                    const title = titles.get(sub);
+                    if (!title) {
+                        lines.push(`- Not made: the focused tests of sub-module ${sub}: it is not in the course, or has no title.`);
+                        continue;
+                    }
+                    for (const spec of FOCUSED_TESTS) {
+                        const name = focusedName(spec.level, title);
+                        if (taken.has(norm(name))) {
+                            lines.push(`- Skipped: ${name} already exists in the course.`);
+                            continue;
+                        }
+                        try {
+                            const picked = await ctx.api.pickQuestions({
+                                course_id: courseId,
+                                weightage_mode: "manual",
+                                modules: [{ id: sub, weightage: 100 }],
+                                question_count: spec.easy + spec.medium + spec.hard,
+                                difficulty_distribution: { EASY: spec.easy, MEDIUM: spec.medium, HARD: spec.hard },
+                                question_types: ["MCQ"],
+                            });
+                            const problem = pickProblem(spec, picked, sub);
+                            if (problem) {
+                                lines.push(`- Not made: ${name}: ${problem}.`);
+                                continue;
+                            }
+                            const loaded = await loadTrees(picked.questions.map((q) => q.id));
+                            if (loaded.problem) {
+                                lines.push(`- Not made: ${name}: ${loaded.problem}.`);
+                                continue;
+                            }
+                            await make({ name, type: "focused", minutes: spec.minutes, trees: loaded.trees, draftReasons: [] });
+                        }
+                        catch (error) {
+                            if (!(error instanceof UserFacingError) || error instanceof SignedOutError)
+                                throw error;
+                            lines.push(`- Not made: ${name}: ${error.message}`);
+                        }
+                    }
+                }
+            }
+            else {
+                const name = kind === "practice"
+                    ? practiceName(nextPracticeNumber(existing.map((t) => t.description)), sets[0].paper?.[2])
+                    : pastPaperName(sets[0].paper);
+                if (taken.has(norm(name)))
+                    throw new UserFacingError(`Nothing made. The test "${name}" already exists in this course: a paper's test is made once. If it is wrong, a person fixes it on the Teacher dashboard.`);
+                const loaded = await loadTrees([...new Set(sets.flatMap((s) => s.ids))]);
+                if (loaded.problem)
+                    throw new UserFacingError(`Nothing made: ${loaded.problem}.`);
+                const reasons = [];
+                if (flagged.length)
+                    reasons.push(`the review flagged ${flagged.join(", ")}.`);
+                if (unreviewed.length)
+                    reasons.push(`the questions of ${unreviewed.join(", ")} were not reviewed.`);
+                const drafted = sets.flatMap((s) => s.ai_drafted ?? []);
+                if (drafted.length)
+                    reasons.push(`${drafted.length} question${drafted.length === 1 ? " has" : "s have"} an AI-drafted mark scheme to check.`);
+                await make({ name, type: "comprehensive", minutes: COMPREHENSIVE_MINUTES, trees: loaded.trees, draftReasons: reasons });
+            }
+        }
+        finally {
+            if (made.length)
+                await addTests(ctx.config.stateDir, codes, made).catch(() => { });
+        }
+        const heading = { topic: "Focused tests", practice: "Comprehensive test (new MCQs from a past paper)", past_paper: "Comprehensive test (copied past paper)" }[kind];
+        const out = [`${heading}: ${made.length} made.`, ...lines];
+        if (made.length)
+            out.push("", "Published tests are live: teachers can assign them now. A draft waits on the course's Tests tab for a person to check and publish it.");
         return out.join("\n");
     }));
     server.registerPrompt("create_questions", {

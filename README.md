@@ -1,6 +1,7 @@
 # Rigorup plugin for Antigravity (with team tags)
 
-Create questions and import past papers into Rigorup as drafts, with your own AI.
+Create questions and import past papers into Rigorup as drafts, with your own AI, then make their
+Focused and Comprehensive tests.
 Works on Windows and Mac.
 
 This is the Rigorup plugin 0.4.0 with these changes:
@@ -16,6 +17,9 @@ This is the Rigorup plugin 0.4.0 with these changes:
 - **Every question is kept inside the course's syllabus**: a past paper must be for the course's
   syllabus code, every new question names the syllabus point it tests, and the review judges every
   saved MCQ in or out of the syllabus (see [Syllabus checks](#syllabus-checks)).
+- **The AI makes the job's tests after the review**: four Focused tests per sub-module for a topic
+  PDF, a "Practice Paper N (Px)" for a past paper on its own, and a test named by the paper's
+  details for a copied past paper (see [Tests](#tests)).
 
 Install it instead of the original plugin, not beside it: both are called "rigorup".
 
@@ -175,7 +179,34 @@ questions, are not reviewed. A person still checks every draft before it is publ
 The list of questions to review is kept on this computer in `.rigorup-mcp/reviews.json` in your
 home folder.
 
-Tests (offline, nothing is sent to Rigorup): `node --test server/test/`
+## Tests
+
+When the review is finished, the AI calls `create_tests` with the question set codes its saves gave
+(`qs-…`, one per save). The plugin makes the tests by the academic team's rules, in the format the
+Teacher dashboard saves, and publishes them:
+
+| The job | Tests made |
+|---|---|
+| New MCQs from a topic PDF | For each sub-module of the questions, four Focused tests picked from the course's whole question bank, like the dashboard's Create New Test (MCQ, 100% on the sub-module): **Easy** (10 easy, 5 min), **Medium** (10 medium, 10 min), **Hard** (10 hard, 20 min), **Mixed** (4 easy + 6 medium + 10 hard, 35 min), named e.g. *Easy - Opportunity Cost - Sub Module* |
+| 55 new MCQs from a past paper on its own | One Comprehensive test of all of them, 60 min, named *Practice Paper N (Px)*: N follows the highest Practice Paper number in the course, x is the paper number (Paper 2 → P2) |
+| A past paper copied with its mark scheme | One Comprehensive test of all its questions in paper order, 60 min, named by its details, e.g. *May/June 2025 Paper 2 0610/22* |
+
+Safety checks:
+
+- Focused tests are made only after a review with nothing flagged. A focused test the bank cannot
+  fill exactly (e.g. fewer than 10 hard questions in the sub-module) is not made, and one whose name
+  already exists in the course is skipped; the report says which and why.
+- A comprehensive test whose review still has a flag, or with an AI-drafted mark scheme, is saved as
+  a **draft** for a person to check and publish on the Teacher dashboard (course → Tests).
+- A paper's test is made once: the same question sets, or a name already in the course, are refused.
+- Questions with a reading passage are left to the Teacher dashboard, which groups them itself.
+- Tests are published while their questions are still drafts in the Question database, as on the
+  dashboard: students see them as soon as a teacher assigns the test.
+
+The question sets are kept on this computer in `.rigorup-mcp/sets.json` in your home folder, so make
+the tests in the same chat and on the same computer as the save.
+
+Tests of the plugin (offline, nothing is sent to Rigorup): `node --test server/test/`
 
 ## Problems
 
@@ -197,3 +228,9 @@ Tests (offline, nothing is sent to Rigorup): `node --test server/test/`
   adds them and saves again; a question it cannot tie to the syllabus is replaced.
 - **"Review: it could not be set up on this computer"**: the questions were saved, but the review
   list could not be written. Check those multiple-choice drafts by hand.
+- **"Nothing made. Finish the review first"** or **"The review flagged …"**: the AI finishes the
+  review, or fixes and checks again the flagged questions, then calls `create_tests` again.
+- **"Not made: Hard - … : it needs 10 hard questions; the sub-module has 7"**: the course's bank is
+  too small for that focused test. Add questions to the sub-module, then ask for the tests again.
+- **"No question set qs-… on this computer"**: the tests must be made on the computer that saved
+  the questions. Otherwise make them on the Teacher dashboard.

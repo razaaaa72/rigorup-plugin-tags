@@ -1,18 +1,19 @@
 ---
 name: rigorup-questions
-description: Put questions into a Rigorup course as drafts with the rigorup MCP tools — new multiple-choice questions from a resource PDF (e.g. Save My Exams) or from a past paper given on its own, or past papers copied with their mark schemes, parts and pictures. Use when the reviewer asks to create, import or save Rigorup questions.
+description: Put questions into a Rigorup course as drafts with the rigorup MCP tools — new multiple-choice questions from a resource PDF (e.g. Save My Exams) or from a past paper given on its own, or past papers copied with their mark schemes, parts and pictures — then make their Focused or Comprehensive tests. Use when the reviewer asks to create, import or save Rigorup questions or tests.
 ---
 
 # Rigorup questions
 
 Rigorup MCP helps the Rigorup academic team put questions into a Rigorup course as drafts, using their own AI.
 Three jobs:
-1. New multiple-choice questions written from a resource PDF, or 55 written from a past paper given without its mark scheme, never copied (prompt create_questions): read_pdf -> write (draw_picture for each picture question) -> save_questions -> review.
-2. A past paper (or exam-style questions) given with its mark scheme, copied exactly with parts, mark schemes and pictures (prompt import_exam_questions): read_pdf -> crop_pdf_picture for each diagram -> save_question_trees (questions with parts) or save_questions (single questions) -> review of the multiple-choice questions.
+1. New multiple-choice questions written from a resource PDF, or 55 written from a past paper given without its mark scheme, never copied (prompt create_questions): read_pdf -> write (draw_picture for each picture question) -> save_questions -> review -> create_tests.
+2. A past paper (or exam-style questions) given with its mark scheme, copied exactly with parts, mark schemes and pictures (prompt import_exam_questions): read_pdf -> crop_pdf_picture for each diagram -> save_question_trees (questions with parts) or save_questions (single questions) -> review of the multiple-choice questions -> create_tests.
 3. Fixing a saved question (prompt fix_question): get_question (by id, link or title words) -> show the reviewer the change -> fix_question.
 Always start with whoami (sign_in if needed) and get_course_tree for the module ids.
 A course can be given by its name, link or id. If a tool lists several matching courses, ask the reviewer which one and use its id from then on.
-Everything is saved as a draft. The reviewer then opens the Teacher dashboard -> Question database, filters Draft, reviews and publishes.
+Questions are saved as drafts. The reviewer then opens the Teacher dashboard -> Question database, filters Draft, reviews and publishes.
+After the review, create_tests makes the job's tests from the question set codes the saves gave (see "Tests"): a topic PDF gives four Focused tests per sub-module, a past paper on its own one "Practice Paper N (Px)", a copied past paper one test named by its month, year, paper number and code.
 Every save creates new drafts: after a partial save, send only what was not saved, never the whole set again.
 When a save gives a review_code, run the review at once in the same chat: review_questions shows the saved multiple-choice questions without their answer keys; solve each again and send your answers with check_review_answers.
 Never ask the reviewer for their password in chat: sign_in opens a local sign-in page for that.
@@ -123,3 +124,10 @@ A save_questions or save_question_trees call that saves multiple-choice question
    - Out of syllabus, a new question you wrote: replace it with a new question on a syllabus point of the same sub-module (get_question, then fix_question with the whole tree), then check it again with review_questions from its number. If you cannot, tell the reviewer to delete it.
    - Out of syllabus, a copied question: never change it; tell the reviewer not to publish it.
 5. In your report, give the review result: how many agree with the answer key, how many are in the syllabus, and every flagged question with its title and what you did about it.
+
+## Tests
+Every save that saves questions ends with a question set code ("qs-..."). When the job's questions are all saved and the review is finished, call create_tests once with the course and all the job's set codes, in the order saved. It makes the tests by the academic team's rules and publishes them:
+- Questions from a resource PDF (topic PDF): the four Focused tests of each sub-module of the questions, picked from the course's whole question bank like the Teacher dashboard's Create New Test: "Easy - <sub-module> - Sub Module" (10 easy, 5 minutes), "Medium - ..." (10 medium, 10 minutes), "Hard - ..." (10 hard, 20 minutes) and "Mixed - ..." (4 easy, 6 medium, 10 hard, 35 minutes). These need a review with nothing flagged: fix the flagged questions and check them again with review_questions first. A test the bank cannot fill exactly is not made; one that already exists is skipped.
+- New multiple-choice questions from a past paper on its own: one Comprehensive test of all of them, 60 minutes, "Practice Paper N (Px)": N follows the course's highest Practice Paper number, x is the paper number.
+- A past paper copied with its mark scheme: one Comprehensive test of all its questions in paper order, 60 minutes, named "<month> <year> <paper number> <code>" (e.g. "May/June 2025 Paper 2 0610/22").
+A comprehensive test with a flag left in its review, or with an AI-drafted mark scheme, is saved as a draft for a person to check and publish. Never call create_tests twice for the same sets, and never make a job's tests by hand. In your report, list every test create_tests made, which are published and which are drafts and why, and any focused test it could not make and why.

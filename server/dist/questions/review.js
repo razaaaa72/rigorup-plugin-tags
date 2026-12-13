@@ -50,6 +50,19 @@ export async function findReview(stateDir, code) {
         throw new UserFacingError(`No review ${wanted} on this computer. Use the review_code that save_questions gave.`);
     return review;
 }
+/**
+ * Where a review stands: the numbers not yet answered, and the numbers flagged (an answer that differs from the key,
+ * unclear, or out of syllabus). A test is made from its questions only once every number is answered.
+ */
+export function reviewState(review) {
+    const results = review.results ?? {};
+    const syllabus = review.syllabus ?? {};
+    const numbers = review.ids.map((_, i) => i + 1);
+    return {
+        missing: numbers.filter((n) => !results[n]),
+        flagged: numbers.filter((n) => (results[n] && results[n] !== "agree") || syllabus[n] === "out"),
+    };
+}
 async function saveResults(stateDir, code, results, syllabus) {
     const reviews = await readAll(stateDir);
     const review = reviews.find((r) => r.code === code);

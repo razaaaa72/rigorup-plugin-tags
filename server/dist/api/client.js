@@ -33,6 +33,19 @@ const treeOkSchema = z.object({
     tree: z.object({ id: z.string() }).loose().nullish(),
     warnings: z.array(z.unknown()).nullish(),
 });
+/** The question picker's answer (backend models/test_creation.py GenerateGenericResponse). */
+const pickedSchema = z.object({
+    total_selected: z.number(),
+    questions: z.array(z.object({
+        id: z.string(),
+        difficulty: z.string().nullish(),
+        sub_module_id: z.string().nullish(),
+        module_id: z.string().nullish(),
+        micro_module_id: z.string().nullish(),
+    }).loose()),
+    warnings: z.array(z.object({ difficulty: z.string(), requested: z.number(), available: z.number(), shortfall: z.number() }).loose()).nullish(),
+    compensations: z.array(z.unknown()).nullish(),
+}).loose();
 /** A course row the reviewer can see (Supabase `courses`, under the same row rules as the Teacher dashboard). */
 const courseRowSchema = z.object({
     id: z.string(),
@@ -217,6 +230,91 @@ export class ApiClient {
             throw new UserFacingError(`Rigorup storage refused the picture: ${message.slice(0, 300)}`);
         }
         return `${base}/public/question-images/${path}`;
+    }
+    /**
+     * POST /api/v1/test-creation/generate/generic (backend/app/routers/test_creation_generate.py): the question
+     * picker the dashboard's Create New Test uses. It picks at random from the course's bank, drafts included.
+     */
+    async pickQuestions(body) {
+        const res = await this.call(`${this.deps.config.apiUrl}/api/v1/test-creation/generate/generic`, () => jsonInit(body), 60_000);
+        const data = await readJson(res);
+        if (!res.ok)
+            throw new UserFacingError(backendDetail(data, `Rigorup could not pick questions (error ${res.status}).`));
+        const parsed = pickedSchema.safeParse(data);
+        if (!parsed.success)
+            throw new UserFacingError("Rigorup's question picker sent an unexpected answer. Try again.");
+        return parsed.data;
+    }
+    /** GET /api/questions/trees: whole questions with their parts, 100 per call, in the order Rigorup sends them. */
+    async getTrees(ids) {
+        const out = [];
+        for (let i = 0; i < ids.length; i += 100) {
+            const batch = ids.slice(i, i + 100);
+            const res = await this.call(`${this.deps.config.apiUrl}/api/questions/trees?ids=${encodeURIComponent(batch.join(","))}`, () => ({ method: "GET" }), 60_000);
+            const data = await readJson(res);
+            if (!res.ok)
+                throw new UserFacingError(backendDetail(data, `Rigorup could not load the questions (error ${res.status}).`));
+            const parsed = z.array(z.object({ id: z.string() }).loose()).safeParse(data);
+            if (!parsed.success)
+                throw new UserFacingError("Rigorup sent unexpected questions. Try again.");
+            out.push(...parsed.data);
+        }
+        return out;
+    }
+    /** Each question's course and reading passage, which the trees leave out (as the dashboard reads them). */
+    async getQuestionRows(ids) {
+        const out = [];
+        for (let i = 0; i < ids.length; i += 100) {
+            const params = new URLSearchParams({ select: "id,course_id,paragraph_id", id: `in.(${ids.slice(i, i + 100).join(",")})` });
+            out.push(...await this.rest("questions", params, z.array(z.object({ id: z.string(), course_id: z.string().nullish(), paragraph_id: z.string().nullish() }))));
+        }
+        return out;
+    }
+    /** The course fields a test copies: its subject, marking schema and structure. */
+    async getCourseForTests(courseId) {
+        const params = new URLSearchParams({ select: "id,subject,marking_schema,marking_schema_id,course_structure", id: `eq.${courseId}`, limit: "1" });
+        const rows = await this.rest("courses", params, z.array(z.object({
+            id: z.string(),
+            subject: z.string().nullish(),
+            marking_schema: z.string().nullish(),
+            marking_schema_id: z.string().nullish(),
+            course_structure: z.unknown(),
+        })));
+        if (!rows.length)
+            throw new UserFacingError("That course was not found, or this account cannot see it.");
+        return rows[0];
+    }
+    /** The course's tests (any status), to find a name already used and the next Practice Paper number. */
+    async listTests(courseId) {
+        const params = new URLSearchParams({ select: "id,description,status", course_id: `eq.${courseId}`, limit: "5000" });
+        return this.rest("test_papers_v2", params, z.array(z.object({ id: z.string(), description: z.string().nullish(), status: z.string().nullish() })));
+    }
+    /** Saves a new test row as the dashboard does (Supabase test_papers_v2, under the reviewer's own row rules). */
+    async insertTest(row) {
+        const rows = await this.restWrite("POST", "test_papers_v2", null, row);
+        const id = rows[0]?.id;
+        if (typeof id !== "string")
+            throw new UserFacingError("Rigorup did not say which test it saved. Check the course's Tests tab before trying again.");
+        return { id };
+    }
+    /** Publishes a saved test as the dashboard's Publish button does: one row must change. */
+    async publishTest(id, courseId) {
+        const params = new URLSearchParams({ id: `eq.${id}`, course_id: `eq.${courseId}` });
+        const rows = await this.restWrite("PATCH", "test_papers_v2", params, { status: "published", updated_at: new Date().toISOString() });
+        if (rows.length !== 1)
+            throw new UserFacingError("The test was saved as a draft but could not be published: Rigorup changed no row. Publish it on the Teacher dashboard.");
+    }
+    /** A write through Supabase REST under the reviewer's own row rules; returns the rows written. */
+    async restWrite(method, table, params, body) {
+        const query = params ? `?${params.toString()}` : "";
+        const res = await this.call(`${this.deps.config.supabaseUrl}/rest/v1/${table}${query}`, () => ({ method, body: JSON.stringify(body), headers: { "Content-Type": "application/json", Prefer: "return=representation" } }), 30_000, "rest");
+        const data = await readJson(res);
+        if (!res.ok) {
+            const raw = data && typeof data === "object" ? data.message : undefined;
+            const message = typeof raw === "string" ? raw : `error ${res.status}`;
+            throw new UserFacingError(`Rigorup refused to save the test: ${message.slice(0, 300)}`);
+        }
+        return Array.isArray(data) ? data : [];
     }
     /** Downloads a saved question's picture from Rigorup storage (public links only), so the review can show it. */
     async downloadPicture(url) {
