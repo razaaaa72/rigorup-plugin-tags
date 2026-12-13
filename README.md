@@ -71,10 +71,10 @@ The plugin sets every question's tags itself; tags the AI writes are replaced.
 
 | What you upload | Tags on every question |
 |---|---|
-| MCQs written from a topic PDF | the sub-module name in lowercase, and without spaces if it has several words (`air pollution`, `airpollution`); plus `table` and `tablebasedquestion` for a question with a table |
+| MCQs written from a topic PDF | the sub-module name in lowercase, and without spaces if it has several words (`air pollution`, `airpollution`); plus `table` and `tablebasedquestion` for a question with a table, and `image` and `imagebasedquestion` for a picture question |
 | MCQ past paper | month, year, paper number, paper code: `May/June`, `2025`, `Paper 2`, `0610/22` |
 | Open-ended past paper (question paper + mark scheme) | the same four, then `openendedquestion` |
-| New MCQs written from a past paper given on its own | the sub-module name (both forms), `table` and `tablebasedquestion` as for a topic PDF, then the paper's month, year, paper number and paper code; never `openendedquestion` |
+| New MCQs written from a past paper given on its own | the sub-module name (both forms), the table and image tags as for a topic PDF, then the paper's month, year, paper number and paper code; never `openendedquestion` |
 
 For a past paper the AI reads the details from the cover page and asks you to confirm them before
 saving, unless you give them in your message:
@@ -118,7 +118,7 @@ Before a picture is uploaded, the plugin checks it in code: the right number of 
 blank, no two alike, every value inside its axes, text large enough (at least 2.5% of the picture's
 width) and not overlapping, and no scripts, links or photos inside a diagram. If a check fails,
 nothing is uploaded and the AI draws it again. The AI then looks at the picture itself before using it.
-Picture questions get the same tags as other new MCQs.
+Picture questions are tagged `image` and `imagebasedquestion`, as well as the other tags for new MCQs. Questions copied from a past paper keep only the paper's tags, with or without a picture.
 
 **Copied MCQ past papers** whose options A–D are pictures: the AI crops the four printed pictures
 as one picture, and the options are the printed letters "A", "B", "C", "D". Answer options are

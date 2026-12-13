@@ -57,7 +57,7 @@ Do not use fill_blank, matching or grid: write them as open_ended with the mark 
 
 ## Tags
 The server tags every question; tags you write are replaced.
-- Questions written from a resource PDF (save_questions, source "ai_generated"): the sub-module name in lowercase and, if it has several words, also without spaces ("air pollution", "airpollution"); plus "table" and "tablebasedquestion" when the content has a Markdown table. Every question needs its sub_module_id.
+- Questions written from a resource PDF (save_questions, source "ai_generated"): the sub-module name in lowercase and, if it has several words, also without spaces ("air pollution", "airpollution"); plus "table" and "tablebasedquestion" when the content has a Markdown table, and "image" and "imagebasedquestion" when it has a picture (image_url). Every question needs its sub_module_id.
 - New multiple-choice questions written from a past paper given without its mark scheme (save_questions, source "ai_generated"): the same sub-module tags, then the paper's month, year, paper number and paper code. Every question needs its sub_module_id; send paper on every call with kind "mcq", even when the paper has written answers.
 - Questions copied from a past paper (save_questions with source "pdf_mapping", and save_question_trees): send paper on every call:
   {"kind": "mcq" or "open_ended", "month": "May/June", "year": "2025", "paper_number": "Paper 2", "paper_code": "0610/22"}
@@ -179,7 +179,7 @@ One string, each item on its own line (\\n between lines):
 - Spread the correct letter evenly across A–D, never the same letter twice in a row, no pattern.
 
 ## Tags
-- Do not write tags: the server tags every question with its sub-module name and, for table questions, "table" and "tablebasedquestion". Give every question its sub_module_id. From a past paper, also send paper on every call (see "From a past paper").
+- Do not write tags: the server tags every question with its sub-module name, "table" and "tablebasedquestion" for table questions, and "image" and "imagebasedquestion" for picture questions. Give every question its sub_module_id. From a past paper, also send paper on every call (see "From a past paper").
 
 ## Final check before saving
 The exact count and difficulty order; every question has a title that does not reveal the answer; zero content outside the syllabus or the PDF; table count and format; picture count, every picture checked and its link from draw_picture; every question has its sub_module_id (and, from a past paper, paper on every call and no question copied from it); explanation format and its last line matching the correct option; balanced answer letters; all maths correct.
@@ -195,7 +195,7 @@ A past paper given without its mark scheme is not imported: write ${n} new multi
 - Never copy a paper question, its options, numbers or context, and never reword one lightly. Write new questions that test the same syllabus points with new scenarios, numbers and wording. Every question is multiple choice.
 - Give each question the sub_module_id (and micro_module_id, if one fits) of the sub-module it tests, from get_course_tree. Leave out topics that match no sub-module; if none matches, stop and ask me.
 - Never crop or reuse the paper's diagrams, graphs or photos: a question that needs a picture gets a new one from draw_picture (see "Picture questions").
-- Paper details: from the cover page take the month as printed, the year, the paper number and the paper code with its variant, and send paper on every save_questions call, with kind "mcq" even when the paper has written answers, e.g. {"kind": "mcq", "month": "May/June", "year": "2025", "paper_number": "Paper 2", "paper_code": "0610/22"}. The server tags every question with its sub-module name, "table" and "tablebasedquestion" for table questions, then those four details. Ask me only if the cover is missing or unreadable.
+- Paper details: from the cover page take the month as printed, the year, the paper number and the paper code with its variant, and send paper on every save_questions call, with kind "mcq" even when the paper has written answers, e.g. {"kind": "mcq", "month": "May/June", "year": "2025", "paper_number": "Paper 2", "paper_code": "0610/22"}. The server tags every question with its sub-module name, "table" and "tablebasedquestion" for table questions, "image" and "imagebasedquestion" for picture questions, then those four details. Ask me only if the cover is missing or unreadable.
 - When you report back, also list the sub-modules used with how many questions each, and the tags.`;
 }
 export function createQuestionsPrompt(args) {

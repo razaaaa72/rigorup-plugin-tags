@@ -5,7 +5,7 @@ import { UserFacingError } from "../errors.js";
  *
  * - Questions written from a resource PDF (source ai_generated): the sub-module name in lowercase and,
  *   when it has several words, also without spaces; plus "table" and "tablebasedquestion" when the question
- *   has a Markdown table.
+ *   has a Markdown table, and "image" and "imagebasedquestion" when it has a picture (image_url).
  * - MCQ past papers (paper.kind "mcq"): month, year, paper number, paper code, e.g.
  *   "May/June", "2025", "Paper 2", "0610/22".
  * - Open-ended past papers (paper.kind "open_ended"): the same four, then "openendedquestion".
@@ -15,6 +15,8 @@ import { UserFacingError } from "../errors.js";
 export const OPEN_ENDED_TAG = "openendedquestion";
 export const TABLE_TAG = "table";
 export const TABLE_BASED_TAG = "tablebasedquestion";
+export const IMAGE_TAG = "image";
+export const IMAGE_BASED_TAG = "imagebasedquestion";
 const MONTHS = new Map([
     ["january", "January"], ["jan", "Jan"],
     ["february", "February"], ["feb", "Feb"],
@@ -93,6 +95,8 @@ export function generatedTags(row, subModuleTitle, paperDetails = []) {
     const tags = subModuleTags(subModuleTitle);
     if (hasMarkdownTable(row.content))
         tags.push(TABLE_TAG, TABLE_BASED_TAG);
+    if (typeof row.image_url === "string" && row.image_url.trim())
+        tags.push(IMAGE_TAG, IMAGE_BASED_TAG);
     return [...new Set([...tags, ...paperDetails])];
 }
 /** The tree with the tags on the question itself and none on its parts. Returns a copy. */

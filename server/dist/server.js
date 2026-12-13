@@ -9,7 +9,7 @@ import { drawPicture, MAX_SVG_LENGTH } from "./pictures/draw.js";
 import { findReview, judge, picturePreview, pictureLinks, recordReview, REVIEW_PAGE, REVIEW_TYPES, reviewSheet, reviewSummary } from "./questions/review.js";
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
 import { generatedTags, paperTags, withTreeTags } from "./questions/tags.js";
-export const VERSION = "0.5.0";
+export const VERSION = "0.5.1";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -434,7 +434,7 @@ export function createServer(getContext, updates) {
     server.registerTool("save_questions", {
         title: "Save single questions as drafts",
         description: "Saves questions without parts (multiple_choice, multi_select, open_ended) to the course as drafts for the reviewer. The backend checks them; each group of up to 200 is saved all or nothing, and problems come back by key. Every call creates new drafts, so after a partial save send only the questions that were not saved. " +
-            "The server sets the tags: ai_generated questions get their sub-module name (each question needs sub_module_id) and \"table\" and \"tablebasedquestion\" when the content has a Markdown table, then, when they were written from a past paper and paper is sent, its month, year, paper number and paper code; pdf_mapping questions need paper and get its details as tags.",
+            "The server sets the tags: ai_generated questions get their sub-module name (each question needs sub_module_id) and \"table\" and \"tablebasedquestion\" when the content has a Markdown table, and \"image\" and \"imagebasedquestion\" when it has image_url, then, when they were written from a past paper and paper is sent, its month, year, paper number and paper code; pdf_mapping questions need paper and get its details as tags.",
         inputSchema: {
             course,
             source: z

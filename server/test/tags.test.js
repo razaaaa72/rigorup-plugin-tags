@@ -98,6 +98,45 @@ test("generated MCQs get the sub-module tag in both forms, plus table and tableb
     ]);
 });
 
+const PICTURE = "https://sb.example.test/storage/v1/object/public/question-images/u1/drawn-1.png";
+
+test("generated MCQs with a picture also get image and imagebasedquestion, after any table tags", async () => {
+    const { ctx, sent } = fakeContext();
+    const client = await connect(ctx);
+    const result = await client.callTool({ name: "save_questions", arguments: {
+        course: COURSE,
+        source: "ai_generated",
+        questions: [
+            mcq("q1", { sub_module_id: SUB_AIR, image_url: PICTURE, tags_jsonb: ["imagebasedquestion", "random"] }),
+            mcq("q2", { sub_module_id: SUB_AIR, image_url: PICTURE, content: TABLE }),
+            mcq("q3", { sub_module_id: SUB_PHOTO, tags_jsonb: ["image"] }),
+        ],
+    } });
+    assert.ok(!result.isError, text(result));
+    assert.deepEqual(sent.imports.flatMap((r) => r.questions).map((q) => q.tags_jsonb), [
+        ["air pollution", "airpollution", "image", "imagebasedquestion"],
+        ["air pollution", "airpollution", "table", "tablebasedquestion", "image", "imagebasedquestion"],
+        ["photosynthesis"],
+    ]);
+});
+
+test("new MCQs from a past paper with a picture get the image tags before the paper details; copied paper questions keep exactly the paper details", async () => {
+    const { ctx, sent } = fakeContext();
+    const client = await connect(ctx);
+    const generated = await client.callTool({ name: "save_questions", arguments: {
+        course: COURSE, source: "ai_generated", paper: PAPER,
+        questions: [mcq("q1", { sub_module_id: SUB_PHOTO, image_url: PICTURE })],
+    } });
+    assert.ok(!generated.isError, text(generated));
+    assert.deepEqual(sent.imports[0].questions[0].tags_jsonb, ["photosynthesis", "image", "imagebasedquestion", "May/June", "2025", "Paper 2", "0610/22"]);
+    const copied = await client.callTool({ name: "save_questions", arguments: {
+        course: COURSE, source: "pdf_mapping", paper: PAPER,
+        questions: [mcq("q1", { image_url: PICTURE })],
+    } });
+    assert.ok(!copied.isError, text(copied));
+    assert.deepEqual(sent.imports[1].questions[0].tags_jsonb, ["May/June", "2025", "Paper 2", "0610/22"]);
+});
+
 test("generated MCQs without a sub-module are refused before anything is saved", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
