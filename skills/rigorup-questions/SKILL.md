@@ -68,6 +68,7 @@ The server tags every question; tags you write are replaced.
   {"kind": "mcq" or "open_ended", "month": "May/June", "year": "2025", "paper_number": "Paper 2", "paper_code": "0610/22"}
   kind "mcq" for a multiple-choice paper; "open_ended" for a paper of written answers with a mark scheme.
   Take month (the session as printed), year, paper number and paper code with its variant from the cover page. For codes like 0610/22, the first digit after the slash is the paper number.
+  A specimen paper is a past paper: send month "Specimen" and the year it is for ("For examination from 2027" -> "2027"). Its code has no variant: 0266/02 is Paper 2.
   Each question is tagged: month, year, paper number, paper code, and "openendedquestion" for an open-ended paper.
 
 ## Mark schemes

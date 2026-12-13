@@ -12,6 +12,7 @@ This is the Rigorup plugin 0.4.0 with these changes:
   picture options (see [Picture questions](#picture-questions)).
 - **Every saved MCQ is checked again** by the AI without its answer key (see
   [Review after saving](#review-after-saving)).
+- **A specimen paper is handled like a past paper**, tagged with the month `Specimen` (see [Tags](#tags)).
 
 Install it instead of the original plugin, not beside it: both are called "rigorup".
 
@@ -74,6 +75,7 @@ The plugin sets every question's tags itself; tags the AI writes are replaced.
 | MCQs written from a topic PDF | the sub-module name in lowercase, and without spaces if it has several words (`air pollution`, `airpollution`); plus `table` and `tablebasedquestion` for a question with a table, and `image` and `imagebasedquestion` for a picture question |
 | MCQ past paper | month, year, paper number, paper code: `May/June`, `2025`, `Paper 2`, `0610/22` |
 | Open-ended past paper (question paper + mark scheme) | the same four, then `openendedquestion` |
+| Specimen paper (on its own or with its mark scheme) | as for a past paper, with `Specimen` as the month and the year it is for: `Specimen`, `2027`, `Paper 2`, `0266/02` |
 | New MCQs written from a past paper given on its own | the sub-module name (both forms), the table and image tags as for a topic PDF, then the paper's month, year, paper number and paper code; never `openendedquestion` |
 
 For a past paper the AI reads the details from the cover page and asks you to confirm them before
@@ -82,13 +84,15 @@ saving, unless you give them in your message:
 - *Import C:\Papers\0610_s25_qp_42.pdf with its mark scheme C:\Papers\0610_s25_ms_42.pdf into IGCSE Biology. Paper details: May/June, 2025, Paper 4, 0610/42.*
 
 Wrong details (for example `Paper 4` with the code `0610/22`) are refused before anything is saved.
+A Cambridge specimen code has no variant: `0266/02` is Paper 2.
 Tags go on the whole question; parts get none.
 
 ## A past paper on its own
 
 A past paper is copied exactly only when you give its mark scheme too (the answer key, for an MCQ
 paper). Given **only the paper**, MCQ or open-ended, the AI does not copy it: it writes **55 new
-multiple-choice questions** from the whole paper, without asking first.
+multiple-choice questions** from the whole paper, without asking first. A specimen paper works the
+same way: on its own it gives 55 new MCQs; with its mark scheme it is copied.
 
 - New wording, numbers and scenarios that test the same syllabus points; no paper question is copied.
 - Spread over the topics the paper covers. Each question goes under the sub-module it tests and is

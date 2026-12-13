@@ -46,6 +46,14 @@ test("create_questions also handles a past paper: topics spread over sub-modules
     assert.match(text, /Generate exactly 55 unique questions/);
 });
 
+test("a specimen paper is treated as a past paper, with Specimen as its month", async () => {
+    for (const text of [await prompt("create_questions"), await prompt("import_exam_questions"), await prompt("import_exam_questions", { mark_scheme: "/ms.pdf" })]) {
+        assert.match(text, /A specimen paper is a past paper/);
+        assert.match(text, /month "Specimen"/);
+        assert.match(text, /For examination from 2027/);
+    }
+});
+
 test("a copied paper whose options are pictures is cropped as one picture with the printed letters as options", async () => {
     const text = await prompt("import_exam_questions", { mark_scheme: "/papers/0610_s25_ms_22.pdf" });
     assert.match(text, /options A–D are pictures/);

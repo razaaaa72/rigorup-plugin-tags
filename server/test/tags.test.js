@@ -249,6 +249,45 @@ test("wrong paper details are refused with the reason", async () => {
     }
 });
 
+// A specimen paper is a past paper: its session is "Specimen", and a Cambridge specimen code such as 0266/02 is Paper 2.
+const SPECIMEN = { kind: "open_ended", month: "Specimen", year: "2027", paper_number: "Paper 2", paper_code: "0266/02" };
+
+test("a specimen paper copied with its mark scheme is tagged Specimen, its year, paper number, code and openendedquestion", async () => {
+    const { ctx, sent } = fakeContext();
+    const client = await connect(ctx);
+    const result = await client.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: SPECIMEN, questions: [{ tree: tree() }] } });
+    assert.ok(!result.isError, text(result));
+    assert.deepEqual(sent.trees[0].tree.tags_jsonb, ["Specimen", "2027", "Paper 2", "0266/02", "openendedquestion"]);
+});
+
+test("new MCQs written from a specimen paper on its own get their sub-module tags and the specimen's details", async () => {
+    const { ctx, sent } = fakeContext();
+    const client = await connect(ctx);
+    const result = await client.callTool({ name: "save_questions", arguments: {
+        course: COURSE, source: "ai_generated", paper: { ...SPECIMEN, kind: "mcq", month: "SPECIMEN PAPER" },
+        questions: [mcq("q1", { sub_module_id: SUB_AIR })],
+    } });
+    assert.ok(!result.isError, text(result));
+    assert.deepEqual(sent.imports[0].questions[0].tags_jsonb, ["air pollution", "airpollution", "Specimen", "2027", "Paper 2", "0266/02"]);
+});
+
+test("specimen paper details that do not match are still refused", async () => {
+    const cases = [
+        // 0266/02 is Paper 2, not Paper 3.
+        [{ ...SPECIMEN, paper_number: "Paper 3" }, /that code is Paper 2/],
+        // A code like 0266/02 with an exam session is a specimen code: the AI is told to send month "Specimen".
+        [{ ...SPECIMEN, month: "May/June" }, /"Specimen"/],
+    ];
+    for (const [paper, reason] of cases) {
+        const { ctx, sent } = fakeContext();
+        const client = await connect(ctx);
+        const result = await client.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper, questions: [{ tree: tree() }] } });
+        assert.equal(result.isError, true, JSON.stringify(paper));
+        assert.match(text(result), reason);
+        assert.equal(sent.trees.length, 0);
+    }
+});
+
 test("open-ended paper questions get the five tags on the question, and parts carry no tags", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);

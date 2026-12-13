@@ -9,7 +9,7 @@ import { drawPicture, MAX_SVG_LENGTH } from "./pictures/draw.js";
 import { findReview, judge, picturePreview, pictureLinks, recordReview, REVIEW_PAGE, REVIEW_TYPES, reviewSheet, reviewSummary } from "./questions/review.js";
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
 import { generatedTags, paperTags, withTreeTags } from "./questions/tags.js";
-export const VERSION = "0.5.1";
+export const VERSION = "0.5.2";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -65,10 +65,10 @@ const treeNode = z.record(z.string(), z.unknown());
 const paperSchema = z
     .object({
     kind: z.enum(["mcq", "open_ended"]).describe('"mcq": a multiple-choice paper. "open_ended": a paper of written answers with a mark scheme.'),
-    month: z.string().min(1).max(40).describe('The exam session as printed on the cover, e.g. "May/June".'),
+    month: z.string().min(1).max(40).describe('The exam session as printed on the cover, e.g. "May/June", or "Specimen" for a specimen paper.'),
     year: z.union([z.string().min(1).max(10), z.number().int()]).describe('Four digits, e.g. "2025".'),
     paper_number: z.string().min(1).max(20).describe('e.g. "Paper 2".'),
-    paper_code: z.string().min(1).max(20).describe('The syllabus code with its variant, e.g. "0610/22".'),
+    paper_code: z.string().min(1).max(20).describe('The syllabus code with its variant, e.g. "0610/22" (a specimen paper\'s has none, e.g. "0266/02").'),
 })
     .describe("The past paper's details from its cover page. Every question saved in this call is tagged with them.");
 const axisSchema = z

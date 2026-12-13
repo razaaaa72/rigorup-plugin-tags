@@ -63,6 +63,7 @@ The server tags every question; tags you write are replaced.
   {"kind": "mcq" or "open_ended", "month": "May/June", "year": "2025", "paper_number": "Paper 2", "paper_code": "0610/22"}
   kind "mcq" for a multiple-choice paper; "open_ended" for a paper of written answers with a mark scheme.
   Take month (the session as printed), year, paper number and paper code with its variant from the cover page. For codes like 0610/22, the first digit after the slash is the paper number.
+  A specimen paper is a past paper: send month "Specimen" and the year it is for ("For examination from 2027" -> "2027"). Its code has no variant: 0266/02 is Paper 2.
   Each question is tagged: month, year, paper number, paper code, and "openendedquestion" for an open-ended paper.
 
 ## Mark schemes
@@ -203,7 +204,7 @@ export function createQuestionsPrompt(args) {
     return `Create multiple-choice questions for the Rigorup course ${given(args.course, ASK_COURSE)} from the PDF ${given(args.pdf, ASK_PDF)}.
 Sub-module: ${args.sub_module?.trim() || "for a resource PDF, infer it from the PDF and tell me which one you chose; for a past paper, the one each question tests"}.
 ${args.notes?.trim() ? `Notes from the reviewer: ${args.notes.trim()}\n` : ""}
-The PDF is a resource (study material, e.g. a Save My Exams module) or a past paper (an exam board cover page with a paper code such as 0610/22). If the PDF is a past paper, also follow "From a past paper" below.
+The PDF is a resource (study material, e.g. a Save My Exams module) or a past paper (an exam board cover page with a paper code such as 0610/22; a specimen paper counts as a past paper). If the PDF is a past paper, also follow "From a past paper" below.
 
 Steps:
 1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
@@ -230,7 +231,7 @@ export function importExamPrompt(args) {
 1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
 2. Call get_course_tree with the course name, link or id (if it lists several courses, ask me which one). Place each question under the most specific module, sub-module and micro-module that fits (set the ids on the root).
 3. Read the paper with read_pdf, a few pages at a time, with images true so you see the diagrams and layout. Read the mark scheme the same way. Import no questions from the cover page, instructions or blank pages.
-4. From the cover page, take the paper details: kind ("mcq" for a multiple-choice paper, "open_ended" for written answers with a mark scheme), month as printed (e.g. "May/June"), year (e.g. "2025"), paper number (e.g. "Paper 2") and paper code with its variant (e.g. "0610/22"). They become every question's tags. If I did not give them in my message, show them to me and wait for my yes before the first save.
+4. From the cover page, take the paper details: kind ("mcq" for a multiple-choice paper, "open_ended" for written answers with a mark scheme), month as printed (e.g. "May/June"; "Specimen" for a specimen paper), year (e.g. "2025"), paper number (e.g. "Paper 2") and paper code with its variant (e.g. "0610/22"). They become every question's tags. If I did not give them in my message, show them to me and wait for my yes before the first save.
 5. For every diagram, graph or picture a student needs, call crop_pdf_picture and check the preview.
 6. Write each question exactly as printed: same wording, numbers, part labels and marks. Do not rewrite, simplify or add to the questions. Leave out "[2]"-style marks from the text (they go in points), answer lines and dotted lines.
 7. Save, with the same paper details on every call. Questions with parts, mark schemes or pictures: save_question_trees, up to 10 questions per call, in paper order. A question that is only one multiple-choice item can go to save_questions with source "pdf_mapping".
