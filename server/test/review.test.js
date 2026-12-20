@@ -11,6 +11,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../dist/server.js";
 import { withExplanation } from "./helpers/explained.js";
+import { withJobs } from "./helpers/job.js";
+import { withPaperFixtures } from "./helpers/paper.js";
+import { withSnapshotApi } from "./helpers/snapshots.js";
 
 const COURSE = "11111111-1111-4111-8111-111111111111";
 const MODULE = "22222222-2222-4222-8222-222222222222";
@@ -63,12 +66,13 @@ function fakeContext() {
 }
 
 async function connect(ctx) {
+    withSnapshotApi(ctx);
     const server = createServer(() => ctx, null);
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
     await server.connect(serverSide);
     const client = new Client({ name: "review-test", version: "1.0.0" });
     await client.connect(clientSide);
-    return client;
+    return withPaperFixtures(withJobs(client));
 }
 
 const text = (result) => result.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
@@ -170,7 +174,11 @@ test("check_review_answers compares each answer with the key and flags disagreem
     assert.match(out, /1 unclear/);
     assert.match(out, /Review 2: Acid rain q2[\s\S]*Oxygen[\s\S]*Sulfur dioxide/);
     assert.match(out, /Review 3: Acid rain q3[\s\S]*Two options could be right/);
-    assert.match(out, /Review finished/);
+    assert.match(out, /Answers checked\. Next, the explanation check/);
+    // Stage 2: the explanation and reference check; the review then finishes with the stage-1 flags kept.
+    const checks = await client.callTool({ name: "check_explanations", arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar" })) } });
+    assert.ok(!checks.isError, text(checks));
+    assert.match(text(checks), /Review finished\. Flagged: Review 2, Review 3\./);
 });
 
 test("an unknown review code or option letter is refused", async () => {

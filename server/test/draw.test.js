@@ -142,6 +142,8 @@ test("fix_question can swap in a drawn picture, but not a link from outside Rigo
         sent.push(body);
         return { ok: true, warnings: [] };
     };
+    // fix_question opens the question first, to check what the fix changes.
+    ctx.api.getQuestion = async (qid) => ({ id: qid, type: "multiple_choice", title: "Enzymes", content: "Which graph ...?", images: [], updated_at: "2026-12-13T10:00:00Z" });
     const server = createServer(() => ctx, null);
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
     await server.connect(serverSide);

@@ -1,0 +1,197 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { UserFacingError } from "../errors.js";
+import { compactNumbers } from "./papers.js";
+import { featureCount, REFERENCE_SHARE } from "./quality.js";
+/**
+ * A question job: every save of one piece of work (e.g. 50 new MCQs from a topic's resources), kept on this
+ * computer (<stateDir>/jobs.json) so its plan is checked across all of its saves, not save by save:
+ * - the difficulty split (14 easy, 16 medium, 20 hard in the standard 50), never more of a level than planned;
+ * - at least so many picture and table questions, and at least 60% mirroring a verified reference question;
+ *   a save that would leave too few questions to reach them is refused;
+ * - repeats of a question saved earlier in the job.
+ * Its upload_id is sent with every save, so the backend gives a question sent again under the same key the same id
+ * (question_import.derived_id): a retry after an error or a time-out updates the draft instead of copying it.
+ */
+const FILE = "jobs.json";
+const KEEP = 100;
+async function readAll(stateDir) {
+    try {
+        const data = JSON.parse(await readFile(join(stateDir, FILE), "utf8"));
+        return Array.isArray(data?.jobs) ? data.jobs : [];
+    }
+    catch {
+        return [];
+    }
+}
+async function writeAll(stateDir, jobs) {
+    await mkdir(stateDir, { recursive: true, mode: 0o700 });
+    const file = join(stateDir, FILE);
+    const temp = `${file}.${randomBytes(4).toString("hex")}.tmp`;
+    await writeFile(temp, `${JSON.stringify({ jobs: jobs.slice(-KEEP) }, null, 1)}\n`, { mode: 0o600 });
+    await rename(temp, file);
+}
+export const LEVELS = ["easy", "medium", "hard"];
+/** The standard split: 14 easy, 16 medium, 20 hard of 50, in proportion for another count. */
+export function standardSplit(count) {
+    if (count === 50)
+        return { easy: 14, medium: 16, hard: 20 };
+    const easy = Math.round(count * 0.28);
+    const medium = Math.min(count - easy, Math.round(count * 0.32));
+    return { easy, medium, hard: count - easy - medium };
+}
+/**
+ * A job's plan from start_job's arguments. Any change to the standard split, pictures or tables needs the
+ * reviewer's reason; the 60% reference share never changes.
+ */
+export function jobPlan({ count = 50, easy, medium, hard, images, tables, examImages = 0, reason }) {
+    const levels = [easy, medium, hard];
+    const given = levels.filter((v) => v !== undefined).length;
+    if (given && given < 3)
+        throw new UserFacingError("Send easy, medium and hard together, or none of them for the standard split.");
+    if ((given || images !== undefined || tables !== undefined) && !String(reason ?? "").trim())
+        throw new UserFacingError("Changing the standard plan (difficulty split, pictures or tables) needs plan_reason: what the reviewer asked for. Without that, leave them out.");
+    const split = given ? { easy, medium, hard } : standardSplit(count);
+    if (split.easy + split.medium + split.hard !== count)
+        throw new UserFacingError(`easy + medium + hard is ${split.easy + split.medium + split.hard}; it must be ${count}.`);
+    const standardImages = Math.min(count, Math.max(featureCount(count), examImages));
+    const plan = {
+        count,
+        ...split,
+        images: images ?? standardImages,
+        tables: tables ?? Math.min(count, featureCount(count)),
+        references: Math.ceil(count * REFERENCE_SHARE),
+        exam_images: examImages,
+        reason: given || images !== undefined || tables !== undefined ? String(reason).trim() : null,
+    };
+    if (plan.images > count || plan.tables > count)
+        throw new UserFacingError(`A job of ${count} questions cannot have ${Math.max(plan.images, plan.tables)} picture or table questions.`);
+    return plan;
+}
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** "50 questions: 14 easy, 16 medium, 20 hard; at least 3 picture questions, …". */
+export function planText(plan) {
+    const pictures = plan.images ? `at least ${plural(plan.images, "picture question")}${plan.exam_images > featureCount(plan.count) && plan.images === plan.exam_images ? ` (the exam questions PDF has ${plan.exam_images})` : ""}` : "no picture questions";
+    const tables = plan.tables ? `at least ${plural(plan.tables, "table question")}` : "no table questions";
+    return `${plural(plan.count, "question")}: ${plan.easy} easy, ${plan.medium} medium, ${plan.hard} hard; ${pictures}, ${tables}; at least ${plural(plan.references, "question")} mirror a verified reference question (60%).${plan.reason ? ` Changed from the standard plan because: ${plan.reason}` : ""}`;
+}
+export async function startJob(stateDir, { courseId, courseName, kind = "new_mcqs", plan, referencePdfs, extra = {} }) {
+    const job = {
+        code: `jb-${randomBytes(3).toString("hex")}`,
+        created_at: new Date().toISOString(),
+        course_id: courseId,
+        course_name: courseName ?? null,
+        kind,
+        plan,
+        reference_pdfs: referencePdfs,
+        upload_id: randomUUID(),
+        saved: {},
+        ...extra,
+    };
+    const jobs = await readAll(stateDir);
+    jobs.push(job);
+    await writeAll(stateDir, jobs);
+    return job;
+}
+export async function findJob(stateDir, code) {
+    const wanted = String(code).trim().toLowerCase();
+    const job = (await readAll(stateDir)).find((j) => j.code === wanted);
+    if (!job)
+        throw new UserFacingError(`No job ${wanted} on this computer. Use the job_code start_job gave (or start the job again on this computer).`);
+    return job;
+}
+/** Writes the job back (a newer copy of the same code replaces the older). */
+export async function saveJob(stateDir, job) {
+    const jobs = await readAll(stateDir);
+    const at = jobs.findIndex((j) => j.code === job.code);
+    if (at >= 0)
+        jobs[at] = job;
+    else
+        jobs.push(job);
+    await writeAll(stateDir, jobs);
+}
+/** The counts of a job's saved questions (saved: key -> {difficulty, image, table, verified}). */
+export function jobTotals(saved) {
+    const items = Object.values(saved);
+    const count = (test) => items.filter(test).length;
+    return {
+        saved: items.length,
+        easy: count((q) => q.difficulty === "easy"),
+        medium: count((q) => q.difficulty === "medium"),
+        hard: count((q) => q.difficulty === "hard"),
+        images: count((q) => q.image),
+        tables: count((q) => q.table),
+        references: count((q) => q.verified),
+    };
+}
+/**
+ * Why a save does not fit the job's plan, or []: incoming is {key: {difficulty, image, table, verified}}, which
+ * replaces a saved question of the same key (a retry or a correction).
+ */
+export function capacityProblems(job, incoming) {
+    const plan = job.plan;
+    const after = jobTotals({ ...job.saved, ...incoming });
+    const added = jobTotals(Object.fromEntries(Object.entries(incoming).filter(([k]) => !job.saved[k])));
+    const out = [];
+    if (after.saved > plan.count)
+        return [`this save would make ${after.saved} questions; the job has ${plan.count}. Start another job for more questions.`];
+    for (const level of LEVELS)
+        if (after[level] > plan[level])
+            out.push(`the ${plural(added[level], `${level} question`)} would make ${after[level]}; the plan has ${plan[level]}.`);
+    const left = plan.count - after.saved;
+    const need = (have, want, one, many) => {
+        const short = want - have;
+        if (short > left)
+            out.push(`${short} more ${short === 1 ? `${one} is` : `${many} are`} needed, but only ${left} would be left in the job.`);
+    };
+    need(after.images, plan.images, "picture question", "picture questions");
+    need(after.tables, plan.tables, "table question", "table questions");
+    need(after.references, plan.references, "question with a verified reference", "questions with a verified reference");
+    return out;
+}
+/** Where a job stands: complete, and what is still missing. */
+export function jobState(job) {
+    const plan = job.plan;
+    const t = jobTotals(job.saved);
+    const missing = [];
+    if (t.saved < plan.count)
+        missing.push(`${t.saved} of ${plan.count} saved`);
+    for (const level of LEVELS)
+        if (t[level] !== plan[level] && t.saved >= plan.count)
+            missing.push(`${t[level]} ${level} of ${plan[level]}`);
+    if (t.images < plan.images)
+        missing.push(`${t.images} of ${plan.images} picture questions`);
+    if (t.tables < plan.tables)
+        missing.push(`${t.tables} of ${plan.tables} table questions`);
+    if (t.references < plan.references)
+        missing.push(`${t.references} of ${plan.references} verified references`);
+    return { complete: !missing.length, missing, totals: t };
+}
+/** "Job jb-1a2b3c: 20 of 50 saved. easy 6/14, medium 8/16, hard 6/20; pictures 1/3; tables 1/3; references 12/30. …" */
+export function jobLine(job) {
+    const plan = job.plan;
+    const { complete, missing, totals: t } = jobState(job);
+    return `Job ${job.code}: ${t.saved} of ${plan.count} saved. easy ${t.easy}/${plan.easy}, medium ${t.medium}/${plan.medium}, hard ${t.hard}/${plan.hard}; pictures ${t.images}/${plan.images}; tables ${t.tables}/${plan.tables}; references ${t.references}/${plan.references}. ${complete ? "The job is complete." : `Still to do: ${missing.join("; ")}.`}`;
+}
+/** Where a paper job stands: every question of its inventory saved, and the numbers still missing. */
+export function paperState(job) {
+    const numbers = job.inventory?.questions.map((q) => q.number) ?? [];
+    const missing = numbers.filter((n) => !job.saved[n]);
+    return { complete: Boolean(job.inventory) && !missing.length, missing, numbers };
+}
+/** "Job jb-1a2b3c: 1 of 2 questions of the paper saved. Still to save: 2." */
+export function paperLine(job) {
+    const { missing, numbers } = paperState(job);
+    return `Job ${job.code}: ${numbers.length - missing.length} of ${numbers.length} questions of the paper saved. ${missing.length ? `Still to save: ${compactNumbers(missing)}.` : "Every question of the paper is saved."}`;
+}
+/** The paper job that saved a question, if one did on this computer. */
+export async function paperJobOf(stateDir, id) {
+    const wanted = String(id).toLowerCase();
+    return (await readAll(stateDir)).find((job) => job.kind === "paper" && Object.values(job.saved ?? {}).some((q) => String(q.id).toLowerCase() === wanted)) ?? null;
+}
+
+export async function jobOfQuestion(stateDir, id) {
+    const wanted = String(id).toLowerCase();
+    return (await readAll(stateDir)).find((job) => Object.values(job.saved ?? {}).some((q) => String(q.id).toLowerCase() === wanted)) ?? null;
+}

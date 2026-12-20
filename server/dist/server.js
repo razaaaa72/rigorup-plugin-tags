@@ -3,17 +3,21 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { envLine } from "./config.js";
 import { SignedOutError, UserFacingError } from "./errors.js";
-import { createQuestionsPrompt, fixQuestionPrompt, importExamPrompt, SERVER_INSTRUCTIONS } from "./guidance.js";
+import { createQuestionsPrompt, diagnosticPrompt, fixQuestionPrompt, importExamPrompt, SERVER_INSTRUCTIONS } from "./guidance.js";
 import { cropPdf, MAX_PAGES_TEXT_ONLY, MAX_PAGES_WITH_IMAGES, readPdf } from "./pdf/reader.js";
 import { drawPicture, MAX_SVG_LENGTH } from "./pictures/draw.js";
-import { findReview, judge, picturePreview, pictureLinks, recordReview, REVIEW_PAGE, REVIEW_TYPES, reviewSheet, reviewState, reviewSummary, syllabusCount } from "./questions/review.js";
+import { explanationSheet, findReview, judge, picturePreview, pictureLinks, questionVersion, recordReview, REVIEW_PAGE, REVIEW_TYPES, reviewSheet, reviewState, reviewSummary, syllabusCount, voidReviews, writtenParts, writtenSheet } from "./questions/review.js";
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
-import { addTests, findSets, recordSet, setKind } from "./questions/sets.js";
-import { courseMap, distributionLine, duplicateProblems, explanationProblems, mappingProblems, referenceCheck, rowMathsProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
-import { courseCodeCheck } from "./questions/syllabus.js";
-import { generatedTags, paperTags, withTreeTags } from "./questions/tags.js";
+import { addTests, findSets, recordSet, setKind, setsForJob } from "./questions/sets.js";
+import { diagnosticEvidence, diagnosticPlan, diagnosticProblems, diagnosticSetProblems, DIAGNOSTIC_MINUTES } from "./questions/diagnostics.js";
+import { contentSimilarity, courseMap, distributionLine, duplicateProblems, explanationProblems, fingerprint, hasPicture, hasTable, literalNewlineProblems, mappingProblems, mathsProblems, rowTextProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
+import { capacityProblems, findJob, jobLine, jobOfQuestion, jobPlan, jobState, paperLine, paperState, planText, saveJob, startJob } from "./questions/jobs.js";
+import { checkReference, comparable, examImageEstimate, pageText, pdfKey, recordRead, findSource } from "./questions/sources.js";
+import { compactNumbers, inventoryProblems, labelTokens, paperTypeProblems, questionNumber, sameTreeIdentity, schemeProblems, schemeTextVerified, showLabel, structureProblems, visualTags } from "./questions/papers.js";
+import { courseCodeCheck, courseCodes } from "./questions/syllabus.js";
+import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questions/tags.js";
 import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, nextPracticeNumber, pastPaperName, pickProblem, practiceName, testRow, topicNode } from "./questions/tests.js";
-export const VERSION = "0.8.0";
+export const VERSION = "0.9.0";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -63,7 +67,18 @@ const rowSchema = z
     image_url: z.string().optional().describe("A link returned by crop_pdf_picture or draw_picture."),
     passage_key: z.string().optional().describe("Key of the passage in passages that this question uses."),
     syllabus_point: z.string().max(600).optional().describe('New questions (source ai_generated) only, and required there: the syllabus statement the question tests, quoted from the syllabus PDF with its section number when you have it, e.g. "1.1 Experiments: laboratory experiments". Kept for the review; not saved in Rigorup.'),
-    reference: z.string().max(300).optional().describe('New questions (source ai_generated): the reference question this one closely mirrors (same concept, structure, difficulty and approach), e.g. "Exam questions p.3 Q4(b)" or "Textbook ch.6 end-of-chapter Q12". At least 60% of a save of 10 or more new questions need it. Kept on this computer; not saved in Rigorup.'),
+    reference: z
+        .union([
+        z.object({
+            pdf: z.string().min(1).max(2000).describe("Full path of the reference PDF: one of the job's reference_pdfs, read with read_pdf."),
+            page: z.number().int().min(1).describe("The page the reference question is printed on."),
+            question: z.string().min(1).max(40).describe('Its number as printed, e.g. "4(b)" or "12".'),
+            quote: z.string().min(1).max(400).describe("At least 6 of its words, copied exactly from that page."),
+        }),
+        z.string().max(300),
+    ])
+        .optional()
+        .describe('New questions (source ai_generated): the reference question this one closely mirrors (same concept, assessment objective, difficulty, structure and approach, with new values, wording or context), as {pdf, page, question, quote}. The server checks the page, the number and the quote in the PDF itself; at least 60% of the job\'s questions need a verified reference. Kept on this computer; not saved in Rigorup.'),
 })
     .loose();
 const treeNode = z.record(z.string(), z.unknown());
@@ -164,6 +179,13 @@ async function signedInOrg(ctx) {
         throw new UserFacingError("This account has no organisation, so it cannot save questions. Sign in with your Rigorup academic team account.");
     return org;
 }
+async function diagnosticOrg(ctx) {
+    const org = await signedInOrg(ctx);
+    const type = await ctx.api.getDiagnosticOrgType(org);
+    if (type !== "coaching" && type !== "publisher")
+        throw new UserFacingError("Diagnostic tests are available to Coaching and Publisher organisations. Your organisation's eligibility could not be confirmed.");
+    return org;
+}
 /** Flags GET /tree adds; the rest is what PATCH /parts itself saves back (status, school and course included). */
 const LOAD_FLAGS = ["in_use", "locked", "live_assignments"];
 /** Who/when fields left out of what the AI reads, to keep it short. Kept when saving. */
@@ -202,12 +224,14 @@ const reviewable = (tree) => REVIEW_TYPES.has(tree.type ?? tree.question_type) &
  * Keeps the saved multiple-choice questions for the review, with the course's name and each new question's
  * syllabus point (null for a copied one), and tells the AI to run it now.
  */
-async function reviewLine(ctx, { courseId, courseName, source, ids, points }) {
+async function reviewLine(ctx, { courseId, courseName, source, ids, points, refs = [], kind = "mcq" }) {
     if (!ids.length)
         return { code: null, text: null };
-    const what = `the ${ids.length} multiple-choice question${ids.length === 1 ? "" : "s"} saved in this call`;
+    const what = kind === "open_ended"
+        ? `the ${ids.length} open-ended question${ids.length === 1 ? "" : "s"} saved in this call, part by part`
+        : `the ${ids.length} multiple-choice question${ids.length === 1 ? "" : "s"} saved in this call`;
     try {
-        const code = await recordReview(ctx.config.stateDir, { courseId, courseName, source, ids, points });
+        const code = await recordReview(ctx.config.stateDir, { courseId, courseName, source, ids, points, refs, kind });
         return { code, text: `Review: call review_questions with review_code "${code}" now, to check ${what}.` };
     }
     catch {
@@ -216,7 +240,7 @@ async function reviewLine(ctx, { courseId, courseName, source, ids, points }) {
 }
 const SET_NEXT = {
     topic: "it makes the four Focused tests of each sub-module of these questions",
-    practice: 'it makes their comprehensive test "Practice Paper N (Px)"',
+    practice: 'it makes the adapted paper\'s comprehensive test "Practice Paper N (Px)"',
     past_paper: "it makes the paper's comprehensive test, named by its month, year, paper number and code",
 };
 /** True when a question or any of its parts has a mark scheme the AI wrote. */
@@ -238,10 +262,10 @@ function subModulesOf(node) {
  * Keeps the questions a save call saved as a question set for create_tests, and says how to make their tests.
  * saved: [{id, question}] in the order sent.
  */
-async function setLine(ctx, { courseId, source, paper, saved, reviewCode }) {
+async function setLine(ctx, { courseId, source, paper, saved, reviewCode, reviewCodes = null, jobCode = null, kind: chosen = null, inventory = false }) {
     if (!saved.length)
         return null;
-    const kind = setKind(source, Boolean(paper));
+    const kind = chosen ?? setKind(source, Boolean(paper));
     try {
         const code = await recordSet(ctx.config.stateDir, {
             courseId,
@@ -251,15 +275,277 @@ async function setLine(ctx, { courseId, source, paper, saved, reviewCode }) {
             reviewCode,
             aiDrafted: saved.filter((s) => aiDrafted(s.question)).map((s) => s.id),
             subModules: saved.flatMap((s) => subModulesOf(s.question)),
+            jobCode,
+            extra: { review_codes: (reviewCodes ?? [reviewCode]).filter(Boolean), inventory },
         });
-        const when = kind === "past_paper"
-            ? "When every question of this paper is saved and its review (if any) is finished, call create_tests with the set codes of all this paper's saves, in order"
+        const when = kind !== "topic"
+            ? "When every question of this paper is saved and reviewed, call create_tests with the set codes of all this paper's saves, in order"
             : "When the review is finished with nothing flagged, call create_tests with this set code (and those of any other saves of this job)";
         return `Question set: "${code}" (${saved.length} question${saved.length === 1 ? "" : "s"}). ${when}: ${SET_NEXT[kind]}.`;
     }
     catch {
         return "Tests: the question set could not be kept on this computer, so tell the reviewer to make this job's tests on the Teacher dashboard.";
     }
+}
+/** A saved id is registered only when a set points to a review that actually contains it. */
+async function registeredIds(ctx, code) {
+    const ids = new Set();
+    for (const set of await setsForJob(ctx.config.stateDir, code)) {
+        for (const reviewCode of set.review_codes ?? [set.review_code]) {
+            if (!reviewCode) continue;
+            const review = await findReview(ctx.config.stateDir, reviewCode).catch(() => null);
+            if (review?.course_id === set.course_id)
+                for (const id of review.ids) if (set.ids.includes(id)) ids.add(id);
+        }
+    }
+    return ids;
+}
+/** Save the exact server-side version used to validate each newly saved question. */
+async function snapshotSaved(ctx, job, ids) {
+    if (!job || !ids.length) return;
+    const trees = await ctx.api.getTrees([...new Set(ids)]);
+    const versions = new Map(trees.map((t) => [t.id, questionVersion(t)]));
+    for (const item of Object.values(job.saved)) {
+        if (!ids.includes(item.id)) continue;
+        if (!versions.has(item.id))
+            throw new UserFacingError("A saved question could not be reloaded. Check the course before retrying.");
+        item.validation_version = versions.get(item.id);
+    }
+    await saveJob(ctx.config.stateDir, job);
+}
+/** Read supplied official scheme text again. Missing or unreadable pages remain unverified. */
+async function readSchemePages(ctx, job) {
+    const pages = new Map();
+    if (job?.mode !== "exact" || !job.mark_scheme_pdf) return pages;
+    const source = await findSource(ctx.config.stateDir, job.mark_scheme_pdf);
+    for (const page of source?.pages ?? []) {
+        try { pages.set(page, await pageText(job.mark_scheme_pdf, page)); } catch { /* requires human review */ }
+    }
+    // A scheme for another paper can contain similar answers. Require the paper code on its cover.
+    const code = String(job.paper?.[3] ?? "").toLowerCase();
+    if (!code || !String(pages.get(1) ?? "").toLowerCase().includes(code)) return new Map();
+    return pages;
+}
+/** Lines that tell the AI which reviewed questions changed and must be reviewed again. */
+function voidedLines(voided) {
+    return voided.map((v) => `- Review ${v.number} of ${v.code} must be checked again (its earlier review no longer counts): call review_questions with review_code "${v.code}" and from ${v.number}.`);
+}
+/** The node of a question tree with this id (the question itself or one of its parts), or null. */
+function nodeById(node, id) {
+    if (!node || typeof node !== "object")
+        return null;
+    if (String(node.id ?? "").toLowerCase() === String(id).toLowerCase())
+        return node;
+    for (const part of Array.isArray(node.parts) ? node.parts : []) {
+        const found = nodeById(part, id);
+        if (found)
+            return found;
+    }
+    return null;
+}
+const isSingleMcq = (node) => REVIEW_TYPES.has(node?.type ?? node?.question_type) && !(Array.isArray(node?.parts) && node.parts.length);
+const mcqRow = (node, explanation) => ({ question_type: node.type ?? node.question_type, answer_options: node.answer_options, correct_answers: node.correct_answers, explanation });
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+/**
+ * The Quality Standards checks on what a fix changes: maths and typed \n in every changed text, and the explanation
+ * of a multiple-choice question when the fix changes it, its options or its key (an older question whose text alone
+ * is corrected keeps its explanation as it is).
+ */
+function fixProblems(current, args, paperJob = null) {
+    const out = [];
+    if (args.parts) {
+        for (const p of args.parts) {
+            const node = nodeById(current, p.id);
+            const where = !node || node === current ? "question" : `part ${node.part_label ?? p.id}`;
+            // A new mark scheme for an answerable part adds up to the part's marks (recalculated after any change).
+            if (node && Array.isArray(p.marking_scheme) && p.marking_scheme.length) {
+                const kids = Array.isArray(node.parts) && node.parts.length;
+                const worth = Number(p.points ?? (kids ? node.own_points : node.points));
+                const marks = p.marking_scheme.map((i) => Number(i?.marks));
+                const total = marks.reduce((a, b) => a + b, 0);
+                if (Number.isFinite(worth) && worth > 0 && marks.every(Number.isFinite) && total < worth)
+                    out.push(`${where}: the mark scheme gives ${total} mark${total === 1 ? "" : "s"}; the part is worth ${worth}.`);
+            }
+            for (const field of ["content", "explanation"])
+                if (typeof p[field] === "string")
+                    out.push(...mathsProblems(p[field], `${where} ${field}`), ...literalNewlineProblems(p[field], `${where} ${field}`));
+            if (p.marking_scheme !== undefined || p.rubric_extras !== undefined)
+                out.push(...treeMathsProblems({ marking_scheme: p.marking_scheme, rubric_extras: p.rubric_extras }, where));
+            if (node && isSingleMcq(node) && typeof p.explanation === "string" && p.explanation !== node.explanation)
+                out.push(...explanationProblems(mcqRow(node, p.explanation), where));
+        }
+        return out;
+    }
+    const tree = args.tree;
+    out.push(...treeMathsProblems(tree, "question"));
+    // A question of a paper job keeps the paper question's parts and marks, and its scheme rules.
+    if (paperJob) {
+        const key = Object.entries(paperJob.saved).find(([, q]) => String(q.id).toLowerCase() === String(current.id).toLowerCase())?.[0];
+        const inventory = paperJob.inventory?.questions.find((q) => q.number === key);
+        if (inventory?.parts?.length) {
+            out.push(...structureProblems(inventory, tree, `Question ${key}`));
+            out.push(...schemeProblems(tree, { adapted: paperJob.mode === "adapted", hasScheme: Boolean(paperJob.mark_scheme_pdf) }, `Question ${key}`));
+        }
+    }
+    if (isSingleMcq(tree) && (!same(tree.explanation, current.explanation) || !same(tree.correct_answers, current.correct_answers) || !same(tree.answer_options, current.answer_options)))
+        out.push(...explanationProblems(mcqRow(tree, tree.explanation), "question"));
+    return out;
+}
+/** Refresh cached job totals from the stored questions. Changed content loses its reference verification. */
+async function refreshJob(ctx, job) {
+    const entries = Object.entries(job.saved ?? {});
+    const trees = await ctx.api.getTrees(entries.map(([, q]) => q.id));
+    const byId = new Map(trees.map((t) => [t.id, t]));
+    for (const [key, saved] of entries) {
+        const tree = byId.get(saved.id);
+        if (!tree) throw new UserFacingError(`Job ${job.code}: saved question ${key} could not be loaded. Check it before creating tests.`);
+        const version = questionVersion(tree);
+        if (!saved.validation_version || saved.validation_version !== version) {
+            saved.verified = false;
+            saved.reference_verified = false;
+            if (saved.diagnostic) saved.diagnostic.verified = false;
+            if (job.kind === "paper") saved.scheme_verified = false;
+            saved.validation_version = version;
+        }
+        if (saved.fp) {
+            const fp = fingerprint({ ...tree, syllabus_point: saved.fp.point }, key);
+            if (fp.text !== saved.fp.text) {
+                saved.verified = false;
+                if (saved.diagnostic) saved.diagnostic.verified = false;
+                if (job.kind === "paper") saved.scheme_verified = false;
+            }
+            saved.fp = fp;
+            saved.difficulty = tree.difficulty ?? null;
+            saved.image = visualTags(tree).includes("image");
+            saved.table = visualTags(tree).includes("table");
+        }
+    }
+    await saveJob(ctx.config.stateDir, job);
+    return job;
+}
+/** True when a node or any part sets its own module ids. */
+const setsModules = (node) => Boolean(node && typeof node === "object" && (node.module_id || node.sub_module_id || node.micro_module_id || (Array.isArray(node.parts) && node.parts.some(setsModules))));
+/** review_questions for open-ended questions: blind (stage 1) or with each part's mark scheme (stage 2, marking check). */
+async function writtenReview(ctx, review, from, marking) {
+    const total = review.ids.length;
+    const last = Math.min(total, from + REVIEW_PAGE - 1);
+    const blocks = [];
+    const images = [];
+    for (let n = from; n <= last; n++) {
+        const tree = await ctx.api.getQuestion(review.ids[n - 1]);
+        if (!tree) {
+            blocks.push(`Review ${n}. It could not be opened (deleted, or this account cannot see it): skip it.`);
+            continue;
+        }
+        const pictureLines = [];
+        const links = [];
+        const collect = (node) => {
+            links.push(...pictureLinks(node));
+            for (const kid of Array.isArray(node?.parts) ? node.parts : [])
+                collect(kid);
+        };
+        collect(tree);
+        for (const link of [...new Set(links)]) {
+            try {
+                images.push({ data: await picturePreview(await ctx.api.downloadPicture(link)), mimeType: "image/png" });
+                pictureLines.push(`Picture: picture ${images.length} below.`);
+            }
+            catch (error) {
+                pictureLines.push(`Picture: it could not be opened (${error instanceof UserFacingError ? error.message : "it is not a readable picture"}). Answer a part that needs it "unclear" and say so.`);
+            }
+        }
+        blocks.push(writtenSheet(tree, n, { pictureLines, marking: marking ? (review.results?.[n]?.parts ?? {}) : null }));
+        if (marking && review.refs?.[n - 1]) {
+            const ref = review.refs[n - 1];
+            let text = "";
+            if (await findSource(ctx.config.stateDir, ref.pdf)) {
+                try { text = await pageText(ref.pdf, ref.page); } catch { /* inspect the PDF manually */ }
+            }
+            blocks.push(`Reference: question ${ref.question}, page ${ref.page} of ${ref.pdf}. Quote: "${ref.quote}".` +
+                (text.trim() ? `\nPage text: ${text.trim().slice(0, 4000)}` : "\nRead the source page by eye before judging similarity."));
+        }
+    }
+    const course = `Course: ${review.course_name?.trim() || "(not recorded: use the course named in this chat)"}.`;
+    const next = last < total ? [`After that, call review_questions with from ${last + 1}.`] : [];
+    const text = marking
+        ? [
+            `Marking check of review ${review.code}: questions ${from}–${last} of ${total}. Each part is shown with its mark scheme beside your blind answer.`,
+            course,
+            'For every part judge the mark scheme: "agree" when it is correct, every marking point is creditworthy, its marks add up to the part\'s, it would give your correct answer full marks, and it allows the correct alternatives and partial credit; "disagree" when it is wrong, misses a point or alternative, or its marks do not add up, with a note; "unclear" when you cannot tell (an unreadable picture, a missing table), with a note. Never change an official scheme yourself: a disagreement is flagged for the reviewer.',
+            'When a reference is shown, also judge whether the adapted question preserves its concept, approach and difficulty. Send reference "similar" or "not_similar" with a note explaining any mismatch.',
+            `Then call check_marking with review_code "${review.code}" and one check per question, with every part, e.g. {"number": ${from}, "parts": [{"part": "(a)", "verdict": "agree"}]}.`,
+            ...next,
+            "",
+            blocks.join("\n\n"),
+        ].join("\n")
+        : [
+            `Review ${review.code}: questions ${from}–${last} of ${total}, open-ended, part by part. Mark schemes and model answers are hidden.`,
+            course,
+            "Answer every part again from only what is shown, as a careful student would, with the working a mark scheme would credit. Do not look back at what you wrote or saved earlier.",
+            'Also judge the syllabus of each question: "in" when a student of this course can answer it with only its official syllabus content; "out" when it needs anything beyond it, with a note naming what.',
+            `Then call answer_parts with review_code "${review.code}" and one answer per question, with every part, e.g. {"number": ${from}, "syllabus": "in", "parts": [{"part": "(a)", "answer": "..."}]}.`,
+            ...next,
+            "",
+            blocks.join("\n\n"),
+        ].join("\n");
+    return images.length ? { text: `${text}\n\nThe pictures follow in order.`, images } : text;
+}
+/** The parts of review n's question, read from Rigorup; throws when it cannot be opened. */
+async function partsOf(ctx, review, n) {
+    if (n > review.ids.length)
+        throw new UserFacingError(`${review.code} has ${review.ids.length} questions; Review ${n} is not one of them.`);
+    const tree = await ctx.api.getQuestion(review.ids[n - 1]);
+    if (!tree)
+        throw new UserFacingError(`Review ${n} could not be opened (deleted, or this account cannot see it).`);
+    return { tree, parts: writtenParts(tree).map((p) => p.label) };
+}
+const partLabel = (label) => showLabel(labelTokens(label));
+/** start_job kind "paper": the paper (and its scheme) read, the details checked against the course, the mode clear. */
+async function startPaperJob(ctx, args) {
+    if (!args.paper_pdf || !args.paper)
+        throw new UserFacingError("Not started. A paper job needs paper_pdf (the question paper, read with read_pdf) and paper (its details from the cover page).");
+    if (args.mode === "exact" && !args.exact_reason?.trim())
+        throw new UserFacingError('Not started. An exact copy is made only when the reviewer asks for one: send exact_reason with their request. Otherwise use mode "adapted", which keeps the paper\'s format with new wording, values and context.');
+    const tags = paperTags(args.paper);
+    const paperPdf = pdfKey(args.paper_pdf);
+    const schemePdf = args.mark_scheme_pdf ? pdfKey(args.mark_scheme_pdf) : null;
+    for (const pdf of [paperPdf, schemePdf].filter(Boolean)) {
+        const source = await findSource(ctx.config.stateDir, pdf);
+        if (!source || (pdf === schemePdf && source.pages.length !== source.page_count))
+            throw new UserFacingError(`Not started. Read every page of ${pdf} with read_pdf first.`);
+    }
+    await signedInOrg(ctx);
+    const courseId = await resolveCourse(ctx, args.course);
+    const courseTree = await ctx.api.getCourseTree(courseId);
+    const codeLine = courseCodeCheck(courseTree.course_name, tags[3]);
+    const mcq = args.paper.kind === "mcq";
+    const job = await startJob(ctx.config.stateDir, {
+        courseId,
+        courseName: courseTree.course_name,
+        kind: "paper",
+        plan: null,
+        referencePdfs: [paperPdf],
+        extra: { mode: args.mode, paper_pdf: paperPdf, mark_scheme_pdf: schemePdf, paper: tags, paper_kind: args.paper.kind, exact_reason: args.exact_reason?.trim() || null, inventory: null, uncertain: {} },
+    });
+    const what = args.mode === "exact"
+        ? `an exact copy of ${tags.join(" ")} (the reviewer asked: "${job.exact_reason}"), named "${tags.slice(0, 4).join(" ")}"${schemePdf ? ", with its official mark scheme" : "; no mark scheme was given, so every scheme is AI-drafted for the reviewer to check"}`
+        : mcq
+            ? `an adapted multiple-choice paper of the same number of questions, in the same order: each one mirrors its paper question (same concept, objective and difficulty) with new wording, values, context and options, and is made into "Practice Paper N (${tags[2].replace(/^Paper\s*/i, "P")})". It stays multiple choice: ask the reviewer before changing it into another format`
+            : `an adapted open-ended paper: every question and part in order, with the same marks, concepts, difficulty and assessment objectives, new wording, values and context, redrawn pictures, and an AI-drafted mark scheme${schemePdf ? " that keeps the official scheme's marking logic, recalculated for the new values" : ""}, made into "Practice Paper N (${tags[2].replace(/^Paper\s*/i, "P")})". The adapted scheme is never presented as the official one`;
+    return [
+        `Job ${job.code} started: ${what}. Send job_code "${job.code}" with every save of this paper.`,
+        codeLine,
+        `Next: call record_inventory with job_code "${job.code}": every question of the paper with its page, marks and parts (label, page, marks, diagram), and the paper's total marks. The server checks it page by page against the PDF. Then save every question under its number as key; the paper's test waits until every question is saved and reviewed.`,
+    ].join("\n");
+}
+/** A key the job already holds, sent with another question's words: it would overwrite the earlier draft. */
+function keyReuseProblems(job, rows, keys) {
+    return rows.flatMap((row, i) => {
+        const before = job.saved[keys[i]];
+        if (!before?.fp || before.fp.content === String(row.content ?? "") || contentSimilarity(before.fp.content, row.content) >= 0.5)
+            return [];
+        return [`${keys[i]}: this key is an earlier question of this job ("${before.fp.content.slice(0, 60)}…"), and sending it again would overwrite that draft. Give a new question a new key; to change the earlier one, use fix_question.`];
+    });
 }
 export function createServer(getContext, updates) {
     const server = new McpServer({ name: "rigorup", version: VERSION }, { instructions: SERVER_INSTRUCTIONS });
@@ -399,6 +685,25 @@ export function createServer(getContext, updates) {
         if (!args.parts === !args.tree)
             throw new UserFacingError("Send either parts (text, marks, marking) or tree (shape changes), not both and not neither.");
         await signedInOrg(ctx);
+        const current = await ctx.api.getQuestion(id);
+        if (!current)
+            throw new UserFacingError("That question was not found, or this account cannot see it. Check the id.");
+        const job = await jobOfQuestion(ctx.config.stateDir, current.id ?? id);
+        const diagnosticKey = job?.kind === "diagnostic" ? Object.entries(job.saved).find(([, q]) => q.id === (current.id ?? id))?.[0] : null;
+        const problems = diagnosticKey ? [] : fixProblems(current, args, job?.kind === "paper" ? job : null);
+        if (diagnosticKey) {
+            if (args.parts?.some((p) => p.id !== current.id))
+                problems.push("A diagnostic question cannot contain parts.");
+            const edited = args.tree ?? { ...current, ...(args.parts?.[0] ?? {}) };
+            problems.push(...diagnosticProblems(edited, diagnosticKey));
+            const mapping = job.blueprint?.questions?.[diagnosticKey];
+            if (!mapping || String(edited.sub_module_id ?? "").toLowerCase() !== mapping.sub_module_id.toLowerCase())
+                problems.push("The diagnostic sub-module must match its blueprint.");
+        }
+        if (!problems.length && args.tree && setsModules(args.tree) && typeof current.course_id === "string")
+            problems.push(...treeMappingProblems(courseMap(await ctx.api.getCourseTree(current.course_id)), args.tree, "question"));
+        if (problems.length)
+            throw new UserFacingError(`Not saved. Fix these first (Quality Standards), then send the fix again:\n${problems.slice(0, 60).map((p) => `- ${p}`).join("\n")}`);
         let outcome;
         if (args.parts) {
             outcome = await ctx.api.editParts(id, { if_updated_at: args.if_updated_at, parts: args.parts });
@@ -416,6 +721,21 @@ export function createServer(getContext, updates) {
             const out = ["Saved. The question was changed in place (same id, same status)."];
             if (outcome.warnings.length)
                 out.push("", "Warnings:", ...outcome.warnings.map((w) => `- ${w}`));
+            // A changed question is reviewed again: its earlier verdicts no longer count.
+            const rootId = current.id ?? id;
+            const voided = await voidReviews(ctx.config.stateDir, rootId);
+            if (job) {
+                const entry = Object.values(job.saved).find((q) => q.id === rootId);
+                if (entry) {
+                    entry.verified = false;
+                    entry.reference_verified = false;
+                    if (entry.diagnostic) entry.diagnostic.verified = false;
+                    if (job.kind === "paper") entry.scheme_verified = false;
+                }
+                await refreshJob(ctx, job);
+            }
+            if (voided.length)
+                out.push("", "Review again:", ...voidedLines(voided));
             out.push("", "Call get_question again before another fix: updated_at has changed.");
             return out.join("\n");
         }
@@ -432,8 +752,10 @@ export function createServer(getContext, updates) {
             images: z.boolean().default(true).describe("Include a picture of each page."),
         },
         annotations: { readOnlyHint: true },
-    }, (args) => runTool(async () => {
+    }, (args) => runTool(async (ctx) => {
         const read = await readPdf(args.path, args.from_page, args.to_page, args.images);
+        // Which pages were read is kept on this computer: references and paper inventories are checked against them.
+        await recordRead(ctx.config.stateDir, read.path, read.pageCount, read.pages).catch(() => { });
         const first = read.pages[0].number;
         const last = read.pages.at(-1).number;
         const text = [
@@ -486,9 +808,311 @@ export function createServer(getContext, updates) {
             : "Use it as image_url.\nNow check the preview below yourself: it shows what the question needs, the correct option follows from it, and every label, number and unit is readable and right.";
         return { text: `Drew ${head}\nLink: ${url}\n${use} If anything is wrong, draw again and use only the new link.`, images: preview };
     }));
+    server.registerTool("start_diagnostic_job", {
+        title: "Start a diagnostic test",
+        description: "Starts a text-only diagnostic job of 20 original MCQs across the course syllabus. Read the reference paper and any official syllabus first with read_pdf. Use the returned job_code with save_questions, review every question, then call create_diagnostic_test.",
+        inputSchema: {
+            course,
+            paper_pdf: pdfPath.describe("Reference examination paper, used for style and difficulty only."),
+            syllabus_pdf: pdfPath.optional().describe("Official syllabus for the applicable board, tier and examination years."),
+            course_structure_pdf: pdfPath.optional().describe("Optional course structure reference."),
+        },
+        annotations: { destructiveHint: false, openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        await diagnosticOrg(ctx);
+        const files = [args.paper_pdf, args.syllabus_pdf, args.course_structure_pdf].filter(Boolean).map(pdfKey);
+        for (const pdf of files) {
+            const source = await findSource(ctx.config.stateDir, pdf);
+            if (!source || source.pages.length < source.page_count)
+                throw new UserFacingError(`Read every page of ${pdf} with read_pdf before starting the diagnostic.`);
+        }
+        const courseId = await resolveCourse(ctx, args.course);
+        const tree = await ctx.api.getCourseTree(courseId);
+        const cover = await pageText(args.paper_pdf, 1);
+        const paperCodes = [...new Set([...cover.matchAll(/\b(\d{4})\/[0-9A-Z]{1,3}\b/gi)].map((m) => m[1]))];
+        const courseCodesFound = courseCodes(tree.course_name);
+        if (paperCodes.length && courseCodesFound.length && !paperCodes.some((c) => courseCodesFound.includes(c)))
+            throw new UserFacingError("The reference paper's syllabus code does not match the selected course.");
+        const job = await startJob(ctx.config.stateDir, {
+            courseId, courseName: tree.course_name, kind: "diagnostic", plan: diagnosticPlan(),
+            referencePdfs: [pdfKey(args.paper_pdf)],
+            extra: { paper_code_verified: Boolean(paperCodes.some((c) => courseCodesFound.includes(c))), syllabus_pdf: args.syllabus_pdf ? pdfKey(args.syllabus_pdf) : null,
+                course_structure_pdf: args.course_structure_pdf ? pdfKey(args.course_structure_pdf) : null },
+        });
+        return [
+            `Diagnostic job_code "${job.code}" for ${tree.course_name ?? courseId}.`,
+            "Save q1–q8 as medium and q9–q20 as hard. Use four options, one correct answer, no images or tables. Balance the correct positions five each, never repeating consecutively.",
+            "Use the paper for style only. Cover the whole applicable official syllabus, construct original questions and map each to its sub-module and syllabus point.",
+            "Call record_diagnostic_blueprint before saving, with the course identity and all 20 syllabus mappings. Cite official syllabus quotes when available. Missing evidence remains flagged for review.",
+            "Use Unicode maths and a conceptual paragraph followed by numbered Step 1: lines. End with 'Therefore, the correct answer is: <exact option text>'. Never refer to option letters or positions.",
+            "After saving, run both review stages for every question. Then call create_diagnostic_test with the job_code.",
+        ].join("\n");
+    }));
+    server.registerTool("record_diagnostic_blueprint", {
+        title: "Record diagnostic syllabus coverage",
+        description: "Records the course identity and the ordered syllabus mapping for all 20 diagnostic questions. Exact quotes are checked against the supplied syllabus PDF; missing evidence stays unverified.",
+        inputSchema: {
+            job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i),
+            identity: z.object({
+                board: z.string().min(1), qualification: z.string().min(1), subject: z.string().min(1),
+                code: z.string().min(1), tier: z.string().min(1), exam_years: z.string().min(1),
+                assessment_objectives: z.string().min(1),
+            }),
+            identity_evidence: z.array(z.object({
+                field: z.enum(["board", "qualification", "subject", "code", "tier", "exam_years", "assessment_objectives"]),
+                page: z.number().int().min(1), quote: z.string().min(1).max(600),
+            })).default([]),
+            questions: z.array(z.object({
+                key: z.string().regex(/^q([1-9]|1\d|20)$/),
+                sub_module_id: z.string().min(1), syllabus_point: z.string().min(1),
+                evidence: z.object({ page: z.number().int().min(1), quote: z.string().min(1).max(600) }).optional(),
+            })).length(20),
+        },
+        annotations: { destructiveHint: false, openWorldHint: false },
+    }, (args) => runTool(async (ctx) => {
+        await diagnosticOrg(ctx);
+        const job = await findJob(ctx.config.stateDir, args.job_code);
+        if (job.kind !== "diagnostic") throw new UserFacingError("This is not a diagnostic job.");
+        if (job.diagnostic_test_id || job.diagnostic_test_pending)
+            throw new UserFacingError("A diagnostic test was already created or its creation is uncertain.");
+        const course = await ctx.api.getCourseTree(job.course_id);
+        const map = courseMap(course);
+        const knownCodes = courseCodes(course.course_name);
+        if (knownCodes.length && !knownCodes.includes(args.identity.code.trim().toUpperCase()))
+            throw new UserFacingError("The blueprint syllabus code does not match the selected course.");
+        const keys = args.questions.map((q) => q.key);
+        if (new Set(keys).size !== 20 || Array.from({ length: 20 }, (_, i) => `q${i + 1}`).some((k) => !keys.includes(k)))
+            throw new UserFacingError("Record exactly q1 through q20 once each.");
+        const identityVerified = {};
+        for (const [field, value] of Object.entries(args.identity)) {
+            const evidence = args.identity_evidence.filter((e) => e.field === field);
+            identityVerified[field] = false;
+            for (const e of evidence) {
+                if (await diagnosticEvidence(ctx.config.stateDir, job.syllabus_pdf, e, findSource) &&
+                    comparable(e.quote).includes(comparable(value))) identityVerified[field] = true;
+            }
+        }
+        const blueprint = {};
+        for (const q of args.questions) {
+            if (!map.subParent.has(q.sub_module_id.toLowerCase()))
+                throw new UserFacingError(`${q.key}: sub_module_id is not in the course.`);
+            const verified = await diagnosticEvidence(ctx.config.stateDir, job.syllabus_pdf, q.evidence, findSource);
+            if (q.evidence && !verified) throw new UserFacingError(`${q.key}: the syllabus quote was not found on that page.`);
+            if (verified && !comparable(q.evidence.quote).includes(comparable(q.syllabus_point)))
+                throw new UserFacingError(`${q.key}: syllabus_point must be an exact phrase in the cited syllabus quote.`);
+            blueprint[q.key] = { ...q, verified };
+        }
+        job.blueprint = { identity: args.identity, identity_evidence: args.identity_evidence, identity_verified: identityVerified, questions: blueprint };
+        await saveJob(ctx.config.stateDir, job);
+        const unverified = Object.entries(identityVerified).filter(([, ok]) => !ok).map(([k]) => k);
+        return `Recorded 20 syllabus mappings. ${unverified.length ? `Identity evidence remains unverified for: ${unverified.join(", ")}. ` : ""} ` +
+            `${Object.values(blueprint).filter((q) => !q.verified).length} mappings lack verified text evidence. Confirm official source and academic alignment before publishing.`;
+    }));
+    server.registerTool("get_diagnostic_blueprint", {
+        title: "Inspect diagnostic syllabus coverage",
+        description: "Shows the recorded curriculum identity, evidence and per-question coverage for review.",
+        inputSchema: { job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i) },
+        annotations: { readOnlyHint: true, openWorldHint: false },
+    }, (args) => runTool(async (ctx) => {
+        await diagnosticOrg(ctx);
+        const job = await findJob(ctx.config.stateDir, args.job_code);
+        if (job.kind !== "diagnostic" || !job.blueprint) throw new UserFacingError("No diagnostic blueprint is recorded for this job.");
+        return JSON.stringify({ identity: job.blueprint.identity, identity_verified: job.blueprint.identity_verified,
+            paper_code_verified: job.paper_code_verified, syllabus_pdf: job.syllabus_pdf,
+            questions: job.blueprint.questions, review: job.blueprint.review ?? null }, null, 2);
+    }));
+    server.registerTool("check_diagnostic_blueprint", {
+        title: "Record the diagnostic coverage review",
+        description: "After reviewing the saved questions against the applicable official syllabus, record whether identity and coverage were verified. Uncertainty remains visible on the draft.",
+        inputSchema: {
+            job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i),
+            identity: z.enum(["matches", "uncertain"]),
+            coverage: z.enum(["adequate", "uncertain"]),
+            official_source: z.enum(["confirmed_by_reviewer", "unverified"]),
+            note: z.string().min(1).max(2000),
+        },
+        annotations: { destructiveHint: false, openWorldHint: false },
+    }, (args) => runTool(async (ctx) => {
+        await diagnosticOrg(ctx);
+        const job = await findJob(ctx.config.stateDir, args.job_code);
+        if (job.kind !== "diagnostic" || !job.blueprint || !jobState(job).complete)
+            throw new UserFacingError("Save all 20 questions and record the diagnostic blueprint first.");
+        await refreshJob(ctx, job);
+        const mapping = Object.entries(job.saved).every(([key, saved]) => {
+            const q = job.blueprint.questions[key];
+            return q && q.sub_module_id.toLowerCase() === String(saved.sub_module_id ?? "").toLowerCase() &&
+                q.syllabus_point === saved.diagnostic?.point;
+        });
+        if (!mapping) throw new UserFacingError("Saved questions no longer match the diagnostic blueprint.");
+        if (args.identity === "matches" && (args.official_source !== "confirmed_by_reviewer" || !job.paper_code_verified ||
+            Object.values(job.blueprint.identity_verified).some((v) => !v)))
+            throw new UserFacingError("The curriculum identity is not fully supported by official syllabus evidence. Record it as uncertain.");
+        if (args.coverage === "adequate" && (args.official_source !== "confirmed_by_reviewer" ||
+            Object.values(job.blueprint.questions).some((q) => !q.verified)))
+            throw new UserFacingError("Coverage lacks verified syllabus text evidence. Record it as uncertain.");
+        if (args.coverage === "adequate")
+            for (const [key, saved] of Object.entries(job.saved)) saved.diagnostic.verified = job.blueprint.questions[key].verified;
+        job.blueprint.review = { identity: args.identity, coverage: args.coverage, official_source: args.official_source,
+            note: args.note, versions: Object.fromEntries(Object.entries(job.saved).map(([k, q]) => [k, q.validation_version])) };
+        await saveJob(ctx.config.stateDir, job);
+        return "Recorded the diagnostic curriculum review. The test will remain a draft for final review.";
+    }));
+    server.registerTool("start_job", {
+        title: "Start a job",
+        description: "Starts a job and returns its job_code, which every save of the job sends. " +
+            'kind "new_mcqs" (default): new questions written from a topic\'s resources (the standard 50 multiple-choice questions). Its plan is checked across all of its saves: the difficulty split (14 easy, 16 medium, 20 hard of 50), at least 3 picture and 3 table questions (as many pictures as the exam questions PDF has, when that is more), and at least 60% of the questions mirroring a verified reference question of the reference PDFs. Change the standard plan only when the reviewer asks, with plan_reason. ' +
+            'kind "paper": a past paper, kept in its own format. mode "adapted" (default): an equivalent paper with every question and part in order, the same marks, concepts and difficulty, new wording, values and context, redrawn pictures and an AI-drafted mark scheme, made into "Practice Paper N (Px)". mode "exact": an exact copy, only when the reviewer asked for one (exact_reason). Next, record_inventory lists every question of the paper. ' +
+            "Read every PDF named here with read_pdf first.",
+        inputSchema: {
+            course,
+            kind: z.enum(["new_mcqs", "paper"]).default("new_mcqs").describe('"new_mcqs": new questions from a topic\'s resources. "paper": a past paper in its own format.'),
+            reference_pdfs: z
+                .array(pdfPath)
+                .min(1)
+                .max(10)
+                .optional()
+                .describe('kind "new_mcqs" (required): full paths of the reference PDFs the new questions mirror: the exam questions PDF, a textbook (its end-of-chapter exercises), notes with worked examples. Read each one with read_pdf first.'),
+            paper_pdf: pdfPath.optional().describe('kind "paper" (required): the question paper PDF, every page read with read_pdf.'),
+            mark_scheme_pdf: pdfPath.optional().describe('kind "paper": its mark scheme PDF, when the reviewer gave one (read it with read_pdf).'),
+            paper: paperSchema.optional().describe('kind "paper" (required): the paper\'s details from its cover page.'),
+            mode: z.enum(["adapted", "exact"]).default("adapted").describe('kind "paper": "adapted" (default) or "exact" (only when the reviewer asked for an exact copy).'),
+            exact_reason: z.string().max(500).optional().describe('mode "exact": the reviewer\'s request for an exact copy, in their words.'),
+            count: z.number().int().min(1).max(500).default(50).describe("How many questions (default 50, the standard)."),
+            easy: z.number().int().min(0).max(500).optional().describe("Only when the reviewer asks for another split: easy, medium and hard together, adding up to count."),
+            medium: z.number().int().min(0).max(500).optional(),
+            hard: z.number().int().min(0).max(500).optional(),
+            images: z.number().int().min(0).max(500).optional().describe("Only when the reviewer asks for another number of picture questions."),
+            tables: z.number().int().min(0).max(500).optional().describe("Only when the reviewer asks for another number of table questions."),
+            exam_images: z.number().int().min(0).max(500).optional().describe("How many questions of the exam questions PDF have a picture (diagram, graph, photo), counted page by page. When it is more than the standard, the job needs that many picture questions."),
+            exam_questions_pdf: pdfPath.optional().describe("The exam questions PDF, also included in reference_pdfs and read in full. Text-based picture counts are checked and flagged for visual review."),
+            plan_reason: z.string().max(500).optional().describe("What the reviewer asked for, when the plan differs from the standard. Needed with easy, medium, hard, images or tables."),
+        },
+        annotations: { destructiveHint: false, openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        if (args.kind === "paper")
+            return startPaperJob(ctx, args);
+        if (!args.reference_pdfs?.length)
+            throw new UserFacingError("Not started. A job of new questions needs reference_pdfs: the exam questions PDF, textbook or notes the new questions mirror (read each with read_pdf first).");
+        const pdfs = [...new Set(args.reference_pdfs.map(pdfKey))];
+        const unread = [];
+        for (const pdf of pdfs)
+            if (!(await findSource(ctx.config.stateDir, pdf)))
+                unread.push(pdf);
+        if (unread.length)
+            throw new UserFacingError(`Not started. These reference PDFs were not read on this computer: read it with read_pdf first (every page you take reference questions from).\n${unread.map((p) => `- ${p}`).join("\n")}`);
+        const examPdf = args.exam_questions_pdf ? pdfKey(args.exam_questions_pdf) : null;
+        if (examPdf && (!pdfs.includes(examPdf) || (await findSource(ctx.config.stateDir, examPdf))?.pages.length !== (await findSource(ctx.config.stateDir, examPdf))?.page_count))
+            throw new UserFacingError("Read the entire exam questions PDF and include it in reference_pdfs.");
+        const estimate = examPdf ? await examImageEstimate(ctx.config.stateDir, examPdf) : null;
+        const examImages = Math.max(args.exam_images ?? 0, estimate?.count ?? 0);
+        const plan = jobPlan({ count: args.count, easy: args.easy, medium: args.medium, hard: args.hard, images: args.images, tables: args.tables, examImages, reason: args.plan_reason });
+        if (examImages > plan.images) plan.images = examImages;
+        if (plan.images > plan.count) throw new UserFacingError("The exam image count exceeds the number of questions in this job.");
+        await signedInOrg(ctx);
+        const courseId = await resolveCourse(ctx, args.course);
+        const courseTree = await ctx.api.getCourseTree(courseId);
+        const job = await startJob(ctx.config.stateDir, { courseId, courseName: courseTree.course_name, plan, referencePdfs: pdfs,
+            extra: { exam_image_count: examPdf || args.exam_images !== undefined ? { pdf: examPdf, detected: estimate?.count ?? null, declared: args.exam_images ?? null, needs_review: true } : null } });
+        return [
+            `Job ${job.code} started for ${courseTree.course_name?.trim() || courseId}. Send job_code "${job.code}" with every save_questions call of this job.`,
+            `Plan: ${planText(plan)}`,
+            `Reference PDFs: ${pdfs.join("; ")}.`,
+            ...(job.exam_image_count ? [`Exam image count needs visual confirmation. Text detection found ${estimate?.count ?? "no checked"} questions; the plan uses ${plan.images} picture questions.`] : []),
+            "Each new question that mirrors a reference question gives reference {pdf, page, question, quote}: the server finds the page, the question's number and the quoted words in the PDF itself. A reference on a scanned page (no text) is kept for the review but does not count as verified. The review later judges whether each question really mirrors its reference.",
+            "Save in batches of any size; a save that would leave too few questions to reach the plan is refused. Give every question of the job its own key. If a save fails or times out, send the same questions again with the same keys: drafts already saved are updated, not copied.",
+        ].join("\n");
+    }));
+    server.registerTool("record_exam_image_count", {
+        title: "Record the exam paper's picture-question count",
+        description: "After visually inspecting every page of the exam questions PDF, record which question numbers use pictures on each page. Count each question once even if it has several pictures. Leave uncertain counts unconfirmed for a person to review.",
+        inputSchema: {
+            job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i),
+            pages: z.array(z.object({
+                page: z.number().int().min(1),
+                questions: z.array(z.number().int().min(1).max(999)).max(999),
+            })).min(1).max(1000),
+            note: z.string().min(1).max(1000).describe("Describe the visual check and any limitations."),
+        },
+        annotations: { destructiveHint: false, openWorldHint: false },
+    }, (args) => runTool(async (ctx) => {
+        const job = await findJob(ctx.config.stateDir, args.job_code);
+        const count = job.exam_image_count;
+        if (job.kind !== "new_mcqs" || !count?.pdf)
+            throw new UserFacingError("This job has no exam questions PDF. Start a job with exam_questions_pdf first.");
+        const source = await findSource(ctx.config.stateDir, count.pdf);
+        if (!source || source.visual_pages?.length !== source.page_count)
+            throw new UserFacingError("Read every page of the exam questions PDF with images true before recording its picture count.");
+        const pages = new Set(args.pages.map((p) => p.page));
+        if (pages.size !== source.page_count || args.pages.length !== source.page_count ||
+            Array.from({ length: source.page_count }, (_, i) => i + 1).some((p) => !pages.has(p)))
+            throw new UserFacingError("Record every page exactly once, including pages with no picture questions.");
+        const questions = new Set(args.pages.flatMap((p) => p.questions));
+        const minimum = Math.max(count.detected ?? 0, count.declared ?? 0);
+        if (questions.size < minimum)
+            throw new UserFacingError("The visual count is below the previously detected or declared count. Resolve the discrepancy before starting a corrected job.");
+        if (questions.size > job.plan.count)
+            throw new UserFacingError("The exam has more picture questions than this job can contain.");
+        job.plan.images = Math.max(job.plan.images, questions.size);
+        job.plan.exam_images = questions.size;
+        job.exam_image_count = { ...count, reviewed_count: questions.size, pages: args.pages, note: args.note, needs_review: false };
+        await saveJob(ctx.config.stateDir, job);
+        return `Recorded a visual review of ${questions.size} picture questions. ${planText(job.plan)} Text matching cannot verify the visual judgment.`;
+    }));
+    server.registerTool("record_inventory", {
+        title: "Record a paper's inventory",
+        description: "Records every question of a paper job's paper, so none is left out: each question's number, page and marks, and its answerable parts (label, page, marks, and diagram true when the part uses a figure, graph or photo), with the paper's total marks. Read every page of the paper with read_pdf first and list it page by page. The server checks it against the PDF's text: every page read, each question's number on its page, each page's printed [n] marks matched one for one, the total, and every Fig. belonging to a part marked diagram. Pages with no text (scans) are listed for a person to check.",
+        inputSchema: {
+            job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).describe("The paper job's code from start_job."),
+            questions: z
+                .array(z.object({
+                number: z.string().min(1).max(10).describe('The question\'s number as printed, e.g. "3".'),
+                page: z.number().int().min(1).describe("The page its number is printed on."),
+                marks: z.number().int().min(0).max(500).describe("Its marks: the sum of its parts' marks."),
+                question_type: z.enum(["multiple_choice", "multi_select", "open_ended", "drawing", "composite"]).optional()
+                    .describe("The printed question's type. Specify it for mixed-format papers."),
+                diagram: z.boolean().optional().describe("A question without parts that uses a figure, graph or photo."),
+                parts: z
+                    .array(z.object({
+                    label: z.string().min(1).max(20).describe('The part\'s label as printed, e.g. "a", "b(ii)".'),
+                    page: z.number().int().min(1),
+                    marks: z.number().int().min(0).max(500),
+                    diagram: z.boolean().optional().describe("The part uses a figure, graph or photo."),
+                }))
+                    .max(100)
+                    .optional()
+                    .describe("Its answerable parts in order; leave out for a question answered as a whole (e.g. multiple choice)."),
+            }))
+                .min(1)
+                .max(200),
+            total_marks: z.number().int().min(1).max(1000).describe("The paper's total marks as printed on its cover."),
+        },
+        annotations: { destructiveHint: false },
+    }, (args) => runTool(async (ctx) => {
+        const job = await findJob(ctx.config.stateDir, args.job_code);
+        if (job.kind !== "paper")
+            throw new UserFacingError(`Job ${job.code} is not a paper job: start one with start_job kind "paper".`);
+        if (Object.keys(job.saved).length)
+            throw new UserFacingError(`Job ${job.code} already has saved questions: its inventory cannot change now. Start a new paper job if the inventory was wrong.`);
+        const source = await findSource(ctx.config.stateDir, job.paper_pdf);
+        if (!source)
+            throw new UserFacingError(`${job.paper_pdf} was not read on this computer: read every page with read_pdf first.`);
+        const texts = new Map();
+        for (const p of source.pages)
+            texts.set(p, await pageText(job.paper_pdf, p).catch(() => ""));
+        const result = inventoryProblems(args, source, texts);
+        if (result.problems.length)
+            throw new UserFacingError(`Not recorded. The inventory does not match the paper; fix these, reading the pages again, and send the whole inventory:\n${result.problems.slice(0, 60).map((p) => `- ${p}`).join("\n")}`);
+        job.inventory = { questions: args.questions.map((q) => ({ ...q, number: questionNumber(q.number) })), total_marks: args.total_marks, unverified_pages: result.unverified };
+        await saveJob(ctx.config.stateDir, job);
+        return [
+            `Inventory of job ${job.code} recorded: ${args.questions.length} questions, ${result.leaves} answerable parts, ${result.sum} marks.`,
+            ...(result.unverified.length ? [`Pages with no text (scans), not checked in code: ${result.unverified.join(", ")}. Check them by eye against the inventory; the paper's test stays a draft for a person.`] : []),
+            `Save every question under its number as key (job_code "${job.code}"): ${compactNumbers(job.inventory.questions.map((q) => q.number))}.`,
+        ].join("\n");
+    }));
     server.registerTool("save_questions", {
         title: "Save single questions as drafts",
-        description: "Saves questions without parts (multiple_choice, multi_select, open_ended) to the course as drafts for the reviewer. The backend checks them; each group of up to 200 is saved all or nothing, and problems come back by key. Every call creates new drafts, so after a partial save send only the questions that were not saved. " +
+        description: "Saves questions without parts (multiple_choice, multi_select, open_ended) to the course as drafts for the reviewer. The backend checks them; each group of up to 200 is saved all or nothing, and problems come back by key. New questions (ai_generated) belong to a job (start_job): send its job_code. Within a job, a question sent again under the same key updates its draft, so a retry after an error or time-out never makes a copy; without a job, every call creates new drafts, so after a partial save send only the questions that were not saved. " +
             "The server sets the tags: ai_generated questions get their sub-module name (each question needs sub_module_id) and \"table\" and \"tablebasedquestion\" when the content has a Markdown table, and \"image\" and \"imagebasedquestion\" when it has image_url, then, when they were written from a past paper and paper is sent, its month, year, paper number and paper code; pdf_mapping questions need paper and get its details as tags.",
         inputSchema: {
             course,
@@ -503,6 +1127,7 @@ export function createServer(getContext, updates) {
                 .default([])
                 .describe("Shared reading passages; questions point to one with passage_key. Only with source pdf_mapping."),
             paper: paperSchema.optional().describe("Required with source pdf_mapping (questions copied from a past paper). With ai_generated, send it when the new questions were written from a past paper: they get its month, year, paper number and paper code after their sub-module tags (never openendedquestion). Every question in this call is tagged with these details."),
+            job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).optional().describe('The job_code start_job gave, e.g. "jb-1a2b3c". Required with source ai_generated.'),
         },
         annotations: { destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
@@ -513,49 +1138,146 @@ export function createServer(getContext, updates) {
         // Copied questions get the paper's details; new MCQs written from a past paper get its four details
         // after their sub-module tags, never openendedquestion.
         const copied = args.source === "pdf_mapping";
+        if (copied && !args.job_code)
+            throw new UserFacingError('Paper imports require a paper job and inventory. Call start_job with kind "paper" and record_inventory first.');
+        if (!copied && !args.job_code)
+            throw new UserFacingError("Nothing saved. New questions are saved as part of a job: call start_job first (the course, the reference PDFs you read with read_pdf, and the plan), then send its job_code with every save_questions call of the job.");
+        const job = args.job_code ? await findJob(ctx.config.stateDir, args.job_code) : null;
+        if (args.paper && job?.kind !== "paper")
+            throw new UserFacingError('Paper imports require a paper job and inventory. Call start_job with kind "paper" and record_inventory first.');
+        const diagnostic = job?.kind === "diagnostic";
+        const planned = job && (job.kind === "new_mcqs" || diagnostic);
+        if (diagnostic && (copied || args.paper))
+            throw new UserFacingError("Diagnostic jobs use original questions without past-paper tags.");
+        if (copied && planned)
+            throw new UserFacingError(`Nothing saved. Job ${job.code} is for new questions (source ai_generated); copied questions are saved without it.`);
+        const paperJob = job && job.kind === "paper" ? job : null;
         const paperDetails = args.paper ? paperTags(copied ? args.paper : { ...args.paper, kind: "mcq" }) : [];
         const rows = args.questions;
+        const keys = rows.map((row, i) => (paperJob ? questionNumber(keyOf(row, i)) : keyOf(row, i)));
+        const diagnosticEvidenceByKey = new Map();
+        if (diagnostic) {
+            if (!job.blueprint) throw new UserFacingError("Record the diagnostic syllabus blueprint first with record_diagnostic_blueprint.");
+            const problems = [];
+            for (const [i, row] of rows.entries()) {
+                const key = keys[i];
+                problems.push(...diagnosticProblems(row, key));
+                if (row.reference) problems.push(`${key}: diagnostic questions must be original and must not mirror a reference question.`);
+                const mapped = job.blueprint.questions[key];
+                if (!mapped || mapped.sub_module_id.toLowerCase() !== String(row.sub_module_id ?? "").toLowerCase() ||
+                    mapped.syllabus_point.trim() !== String(row.syllabus_point ?? "").trim())
+                    problems.push(`${key}: the sub-module and syllabus point must match the recorded blueprint.`);
+                diagnosticEvidenceByKey.set(key, { verified: mapped?.verified === true, evidence: mapped?.evidence ?? null, point: row.syllabus_point });
+            }
+            if (problems.length) throw new UserFacingError(`Nothing saved. Fix diagnostic questions first:\n${problems.join("\n")}`);
+        }
+        if (paperJob) {
+            // A paper job: the reviewer's mode decides the source, and every question is one of the inventory's.
+            if (!paperJob.inventory)
+                throw new UserFacingError(`Nothing saved. Record the paper's inventory first: record_inventory with job_code "${paperJob.code}".`);
+            if (copied !== (paperJob.mode === "exact"))
+                throw new UserFacingError(`Nothing saved. Job ${paperJob.code} is ${paperJob.mode === "exact" ? 'an exact copy: send source "pdf_mapping"' : 'an adapted paper: its new questions are sent with source "ai_generated"'}.`);
+            if (!args.paper || JSON.stringify(paperTags({ ...args.paper, kind: paperJob.paper_kind }).slice(0, 4)) !== JSON.stringify(paperJob.paper.slice(0, 4)))
+                throw new UserFacingError(`Nothing saved. Send job ${paperJob.code}'s paper details: ${paperJob.paper.slice(0, 4).join(" ")}.`);
+            const numbers = paperJob.inventory.questions.map((q) => q.number);
+            const stray = [...new Set(keys.filter((k) => !numbers.includes(k)))];
+            if (stray.length)
+                throw new UserFacingError(`Nothing saved. ${stray.join(", ")} ${stray.length === 1 ? "is not a question" : "are not questions"} of the paper's inventory (${compactNumbers(numbers)}): use each question's number as its key.`);
+            const parted = paperJob.inventory.questions.filter((q) => keys.includes(q.number) && q.parts?.length).map((q) => q.number);
+            if (parted.length)
+                throw new UserFacingError(`Nothing saved. Question ${parted.join(", ")} has parts on the paper: save it with save_question_trees, keeping every part and its marks.`);
+            const types = rows.flatMap((row, i) => paperTypeProblems(
+                paperJob.inventory.questions.find((q) => q.number === keys[i]), row, paperJob.paper_kind, `Question ${keys[i]}`));
+            if (types.length) throw new UserFacingError(`Nothing saved.\n${types.join("\n")}`);
+            const schemes = rows.flatMap((row, i) => schemeProblems(
+                { ...row, type: row.question_type }, { adapted: paperJob.mode === "adapted", hasScheme: Boolean(paperJob.mark_scheme_pdf) }, `Question ${keys[i]}`));
+            if (schemes.length) throw new UserFacingError(`Nothing saved. Fix the marking schemes:\n${schemes.join("\n")}`);
+        }
         if (!copied) {
-            const missing = rows.map((row, i) => (typeof row.sub_module_id === "string" && row.sub_module_id.trim() ? null : keyOf(row, i))).filter(Boolean);
+            const missing = rows.map((row, i) => (typeof row.sub_module_id === "string" && row.sub_module_id.trim() ? null : keys[i])).filter(Boolean);
             if (missing.length)
                 throw new UserFacingError(`Nothing saved. Every question needs sub_module_id (from get_course_tree): it is tagged with its sub-module. Missing on: ${missing.slice(0, 30).join(", ")}`);
-            const pointless = rows.map((row, i) => (typeof row.syllabus_point === "string" && row.syllabus_point.trim() ? null : keyOf(row, i))).filter(Boolean);
+            const pointless = rows.map((row, i) => (typeof row.syllabus_point === "string" && row.syllabus_point.trim() ? null : keys[i])).filter(Boolean);
             if (pointless.length)
                 throw new UserFacingError(`Nothing saved. Every new question needs syllabus_point: the statement of the course's syllabus it tests (quote the syllabus PDF with its section number when you have it). A question you cannot tie to a syllabus point is out of syllabus: replace it. Missing on: ${pointless.slice(0, 30).join(", ")}`);
+            const levelless = planned ? rows.map((row, i) => (row.difficulty ? null : keys[i])).filter(Boolean) : [];
+            if (levelless.length)
+                throw new UserFacingError(`Nothing saved. Every question of the job needs difficulty ("easy", "medium" or "hard"): the job's split is counted from it. Missing on: ${levelless.slice(0, 30).join(", ")}`);
         }
-        const pictures = rows.flatMap((row, i) => pictureProblems(row, ctx.config.supabaseUrl, keyOf(row, i)));
+        const pictures = rows.flatMap((row, i) => pictureProblems(row, ctx.config.supabaseUrl, keys[i]));
         if (pictures.length)
             throw new UserFacingError(`Nothing saved. Fix these pictures first:\n${pictures.slice(0, 40).map((p) => `- ${p}`).join("\n")}`);
-        // The Quality Standards checks: explanations (and that their last line gives the answer key), maths markers
-        // and, for new questions, repeats within the save and the 60% of questions that mirror a reference question.
+        // The Quality Standards checks: explanations, maths markers and typed \n; for new questions, repeats within the
+        // save and of the questions saved earlier in the job, and a key of the job sent with another question.
+        const earlier = job ? Object.values(job.saved).map((q) => q.fp).filter(Boolean) : [];
         const quality = [
-            ...rows.flatMap((row, i) => explanationProblems(row, keyOf(row, i))),
-            ...rows.flatMap((row, i) => rowMathsProblems(row, keyOf(row, i))),
-            ...(copied ? [] : duplicateProblems(rows, keyOf)),
+            ...(diagnostic ? [] : rows.flatMap((row, i) => explanationProblems(row, keys[i]))),
+            ...rows.flatMap((row, i) => rowTextProblems(row, keys[i])),
+            ...(copied ? [] : duplicateProblems(rows, keyOf, earlier)),
+            ...(job ? keyReuseProblems(job, rows, keys) : []),
         ];
         if (quality.length)
             throw new UserFacingError(`Nothing saved. Fix these first (Quality Standards), then send the questions again:\n${quality.slice(0, 80).map((p) => `- ${p}`).join("\n")}${quality.length > 80 ? `\n- …and ${quality.length - 80} more` : ""}`);
-        const reference = copied ? null : referenceCheck(rows);
-        if (reference?.problem)
-            throw new UserFacingError(reference.problem);
+        // References are checked in the PDF itself: the page, the question's number and the quoted words.
+        const refs = new Map();
+        if (!copied) {
+            const problems = [];
+            for (const [i, row] of rows.entries()) {
+                if (paperJob) {
+                    // An adapted paper question mirrors its own paper question.
+                    if (!row.reference || typeof row.reference !== "object") {
+                        problems.push(`- Question ${keys[i]}: give reference {pdf, page, question, quote}: the paper question it adapts.`);
+                        continue;
+                    }
+                    const number = questionNumber(/^\s*\d+/.exec(String(row.reference.question))?.[0] ?? row.reference.question);
+                    if (number !== keys[i]) {
+                        problems.push(`- Question ${keys[i]}: its reference is question ${row.reference.question}; an adapted question mirrors its own paper question (${keys[i]}).`);
+                        continue;
+                    }
+                }
+                if (row.reference === undefined || row.reference === null || row.reference === "")
+                    continue;
+                const checked = await checkReference(ctx.config.stateDir, row.reference, job.reference_pdfs ?? []);
+                if (checked.problem)
+                    problems.push(`- ${keys[i]} reference: ${checked.problem}`);
+                else
+                    refs.set(keys[i], checked);
+            }
+            if (problems.length)
+                throw new UserFacingError(`Nothing saved. Fix these references first: each one is a real question of the job's reference PDFs, as printed there.\n${problems.slice(0, 60).join("\n")}`);
+        }
+        const verified = (key) => refs.get(key)?.verified === true;
+        // The job's plan, across all of its saves.
+        if (planned) {
+            const incoming = Object.fromEntries(rows.map((row, i) => [keys[i], { difficulty: row.difficulty ?? null, image: hasPicture(row), table: hasTable(row), verified: verified(keys[i]) }]));
+            const capacity = capacityProblems(job, incoming);
+            if (capacity.length)
+                throw new UserFacingError(`Nothing saved. This save does not fit job ${job.code}'s plan (${planText(job.plan)}): ${capacity.join(" ")} ${jobLine(job)}`);
+        }
         const groups = groupRows(rows, args.passages);
         await signedInOrg(ctx);
         const courseId = await resolveCourse(ctx, args.course);
+        if (job && job.course_id !== courseId)
+            throw new UserFacingError(`Nothing saved. Job ${job.code} was started for another course: send the course it was started for, or start a job for this course.`);
         const courseTree = await ctx.api.getCourseTree(courseId);
         // A past paper must be for the course's own syllabus code: refused before anything is saved.
         const codeLine = args.paper ? courseCodeCheck(courseTree.course_name, paperDetails[3]) : null;
         // The server owns the tags: whatever the AI wrote in tags_jsonb is replaced. syllabus_point is kept
         // for the review, and neither it nor reference is sent to Rigorup, which refuses unknown fields.
-        const tagsFor = copied ? () => paperDetails : generatedTagger(courseTree, rows, paperDetails);
+        const tagsFor = copied ? (row) => [...new Set([...paperDetails, ...visualTags(row)])] : generatedTagger(courseTree, rows, paperDetails);
         // module_id and micro_module_id must agree with the sub-module's place in the course.
         const map = courseMap(courseTree);
-        const mapping = rows.flatMap((row, i) => mappingProblems(map, row, keyOf(row, i)));
+        const mapping = rows.flatMap((row, i) => mappingProblems(map, row, keys[i]));
         if (mapping.length)
             throw new UserFacingError(`Nothing saved. Fix these module ids first:\n${mapping.slice(0, 40).map((p) => `- ${p}`).join("\n")}`);
         for (const group of groups) {
             group.points = group.rows.map((row) => (copied ? null : String(row.syllabus_point).trim()));
-            group.rows = group.rows.map(({ syllabus_point: _, reference: __, ...row }) => ({ ...row, tags_jsonb: [...tagsFor(row)] }));
+            group.rows = group.rows.map(({ syllabus_point: _, reference: __, syllabus_evidence: ___, ...row }) => ({ ...row, tags_jsonb: [...tagsFor(row)] }));
         }
+        const schemePages = await readSchemePages(ctx, paperJob);
+        // A job's saves share one upload_id: the backend derives each question's id from it and the key.
+        const uploadId = job ? job.upload_id : randomUUID();
+        const registered = job ? await registeredIds(ctx, job.code) : new Set();
         const results = [];
         let stopped = null;
         for (const group of groups) {
@@ -568,7 +1290,7 @@ export function createServer(getContext, updates) {
                 outcome = await ctx.api.importQuestions({
                     source: args.source,
                     course_id: courseId,
-                    upload_id: randomUUID(),
+                    upload_id: uploadId,
                     status: "draft",
                     questions: group.rows,
                     passages: group.passages,
@@ -585,19 +1307,54 @@ export function createServer(getContext, updates) {
             results.push({ group, outcome });
         }
         const report = importReport(results, rows.length);
-        const reviewed = results.flatMap(({ group, outcome }) => outcome.ok
-            ? outcome.saved.flatMap((s, i) => {
+        // Each saved question is new to the job, or one the job already holds (a retry or a correction): only new
+        // ones join this call's review and question set; a held one that changed must be reviewed again.
+        const rowByKey = new Map(rows.map((row, i) => [keys[i], row]));
+        const fresh = [];
+        const voided = [];
+        for (const { group, outcome } of results) {
+            if (!outcome.ok)
+                continue;
+            for (const [i, s] of outcome.saved.entries()) {
                 const at = s.index ?? i;
-                const row = group.rows[at];
-                return row && reviewable(row) ? [{ id: s.id, point: group.points[at] ?? null }] : [];
-            })
-            : []);
-        const review = await reviewLine(ctx, { courseId, courseName: courseTree.course_name, source: args.source, ids: reviewed.map((r) => r.id), points: reviewed.map((r) => r.point) });
-        const savedRows = results.flatMap(({ group, outcome }) => outcome.ok
-            ? outcome.saved.map((s, i) => ({ id: s.id, question: group.rows[s.index ?? i] ?? {} }))
-            : []);
-        const set = await setLine(ctx, { courseId, source: args.source, paper: args.paper ? paperDetails : null, saved: savedRows, reviewCode: review.code });
-        const out = [report.text, ...(copied ? [] : [distributionLine(rows)]), ...(codeLine ? [codeLine] : []), ...(review.text ? [review.text] : []), ...(set ? [set] : []), ...(report.failed ? [] : [nextStep(ctx.config.env)])];
+                const key = group.keys[at];
+                const row = rowByKey.get(key) ?? {};
+                const before = job?.saved[key];
+                if (job) {
+                    const fp = fingerprint(row, key);
+                    if (before)
+                        voided.push(...(await voidReviews(ctx.config.stateDir, s.id)));
+                    job.saved[key] = { id: s.id, difficulty: row.difficulty ?? null, image: hasPicture(row), table: hasTable(row), verified: verified(key), reference_verified: verified(key), fp,
+                        ...(paperJob ? { scheme_verified: schemeTextVerified(row, key, schemePages) } : {}),
+                        ...(diagnostic ? { diagnostic: diagnosticEvidenceByKey.get(key), sub_module_id: row.sub_module_id } : {}) };
+                }
+                if (!before || !registered.has(s.id))
+                    fresh.push({ id: s.id, sent: group.rows[at] ?? {}, key, point: group.points[at] ?? null });
+            }
+        }
+        if (job)
+            await saveJob(ctx.config.stateDir, job);
+        await snapshotSaved(ctx, job, results.filter((r) => r.outcome.ok).flatMap((r) => r.outcome.saved.map((s) => s.id)));
+        const refOf = (key) => (refs.has(key) ? { ...refs.get(key).ref, verified: refs.get(key).verified } : null);
+        const reviewed = fresh.filter((f) => reviewable(f.sent));
+        const written = fresh.filter((f) => !reviewable(f.sent));
+        const review = await reviewLine(ctx, { courseId, courseName: courseTree.course_name, source: args.source, ids: reviewed.map((r) => r.id), points: reviewed.map((r) => r.point), refs: reviewed.map((r) => refOf(r.key)), kind: diagnostic ? "diagnostic" : "mcq" });
+        const writtenReview = await reviewLine(ctx, { courseId, courseName: courseTree.course_name, source: args.source, ids: written.map((r) => r.id), points: written.map((r) => r.point), refs: written.map((r) => refOf(r.key)), kind: "open_ended" });
+        const set = await setLine(ctx, { courseId, source: args.source, paper: args.paper ? paperDetails : null, saved: fresh.map((f) => ({ id: f.id, question: f.sent })), reviewCode: review.code ?? writtenReview.code, reviewCodes: [review.code, writtenReview.code], jobCode: job?.code ?? null, inventory: Boolean(paperJob?.inventory) });
+        const notes = [...refs.entries()].filter(([, c]) => c.note).map(([k, c]) => `- ${k}: ${c.note}`);
+        const out = [
+            report.text,
+            ...(copied ? [] : [distributionLine(rows, (row) => verified(keys[rows.indexOf(row)]))]),
+            ...(notes.length ? [`References that do not count:\n${notes.join("\n")}`] : []),
+            ...(planned ? [jobLine(job)] : []),
+            ...(paperJob ? [paperLine(paperJob)] : []),
+            ...(voided.length ? [`Changed questions:\n${voidedLines(voided).join("\n")}`] : []),
+            ...(codeLine ? [codeLine] : []),
+            ...(review.text ? [review.text] : []),
+            ...(writtenReview.text ? [writtenReview.text] : []),
+            ...(set ? [set] : []),
+            ...(report.failed ? [] : [nextStep(ctx.config.env)]),
+        ];
         return out.join("\n\n");
     }));
     server.registerTool("save_question_trees", {
@@ -610,26 +1367,95 @@ export function createServer(getContext, updates) {
                 .array(z.object({
                 tree: treeNode.describe("The question: root node with type, title, content and parts (see the question rules)."),
                 passage: z.object({ content: z.string().min(1) }).optional().describe("A shared source text or extract the question uses."),
+                key: z.string().max(20).optional().describe('In a paper job (required): the question\'s number on the paper, e.g. "3".'),
+                reference: z
+                    .object({
+                    pdf: z.string().max(2000).optional().describe("Leave out: the job's paper."),
+                    page: z.number().int().min(1),
+                    question: z.string().min(1).max(40),
+                    quote: z.string().min(1).max(400),
+                })
+                    .optional()
+                    .describe("In an adapted paper job (required): the paper question this one adapts: its page, its number and at least 6 of its words as printed. Kept on this computer; not saved in Rigorup."),
             }))
                 .min(1)
                 .max(MAX_TREES),
+            job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).optional().describe("The paper job's code from start_job (after record_inventory)."),
         },
         annotations: { destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
         const name = (tree, i) => typeof tree.title === "string" && tree.title.trim() ? tree.title.trim().slice(0, 80) : `question ${i + 1}`;
+        if (!args.job_code)
+            throw new UserFacingError('Paper imports require a paper job and inventory. Call start_job with kind "paper" and record_inventory first.');
         const tags = paperTags(args.paper);
+        const job = args.job_code ? await findJob(ctx.config.stateDir, args.job_code) : null;
+        if (job && job.kind !== "paper")
+            throw new UserFacingError(`Nothing saved. Job ${job.code} is not a paper job: questions with parts from a paper are saved in a paper job (start_job kind "paper").`);
+        if (job && !job.inventory)
+            throw new UserFacingError(`Nothing saved. Record the paper's inventory first: record_inventory with job_code "${job.code}", every question with its page, marks and parts.`);
+        if (job && JSON.stringify(tags.slice(0, 4)) !== JSON.stringify(job.paper.slice(0, 4)))
+            throw new UserFacingError(`Nothing saved. These paper details (${tags.slice(0, 4).join(" ")}) are not job ${job.code}'s paper (${job.paper.slice(0, 4).join(" ")}).`);
+        const adapted = job?.mode === "adapted";
+        const numbers = job ? job.inventory.questions.map((q) => q.number) : [];
+        const registered = await registeredIds(ctx, job.code);
         const before = [];
-        args.questions.forEach(({ tree }, i) => {
+        const skipped = [];
+        const items = [];
+        for (const [i, item] of args.questions.entries()) {
+            const { tree } = item;
             const missing = ["type", "title"].filter((k) => typeof tree[k] !== "string" || !tree[k].trim());
             if (missing.length)
                 before.push(`- ${name(tree, i)}: the question needs ${missing.join(" and ")}`);
             before.push(...pictureProblems(tree, ctx.config.supabaseUrl, name(tree, i)).map((p) => `- ${p}`));
             before.push(...treeMathsProblems(tree, name(tree, i)).map((p) => `- ${p}`));
-        });
+            if (!job) {
+                items.push({ item, i, key: null, ref: null });
+                continue;
+            }
+            // A paper job: the question is one of the inventory's, saved once, with the paper question's parts and marks.
+            const key = questionNumber(item.key);
+            const who = `Question ${key || "?"}`;
+            const inventory = job.inventory.questions.find((q) => q.number === key);
+            if (!key) {
+                before.push(`- ${name(tree, i)}: give key, its question number on the paper.`);
+                continue;
+            }
+            if (!inventory) {
+                before.push(`- ${key} is not a question of the paper's inventory (${compactNumbers(numbers)}): use each question's number as its key.`);
+                continue;
+            }
+            if (job.saved[key] && registered.has(job.saved[key].id)) {
+                skipped.push(`- Question ${key} was saved earlier in this job [${job.saved[key].id}]: not saved again. To change it, use get_question and fix_question.`);
+                continue;
+            }
+            before.push(...structureProblems(inventory, tree, who).map((p) => `- ${p}`));
+            before.push(...paperTypeProblems(inventory, tree, job.paper_kind, who).map((p) => `- ${p}`));
+            before.push(...schemeProblems(tree, { adapted, hasScheme: Boolean(job.mark_scheme_pdf) }, who).map((p) => `- ${p}`));
+            let ref = null;
+            if (adapted) {
+                if (typeof tree.sub_module_id !== "string" || !tree.sub_module_id.trim())
+                    before.push(`- ${who}: give sub_module_id (from get_course_tree): an adapted question is tagged with its sub-module.`);
+                const given = item.reference;
+                if (!given)
+                    before.push(`- ${who}: give reference {page, question, quote}: the paper question it adapts, with at least 6 of its words as printed.`);
+                else if (questionNumber(/^\s*\d+/.exec(given.question)?.[0] ?? given.question) !== key)
+                    before.push(`- ${who}: its reference is question ${given.question}; an adapted question mirrors its own paper question (${key}).`);
+                else {
+                    const checked = await checkReference(ctx.config.stateDir, { ...given, pdf: given.pdf ?? job.paper_pdf }, job.reference_pdfs);
+                    if (checked.problem)
+                        before.push(`- ${who} reference: ${checked.problem}`);
+                    else
+                        ref = { ...checked.ref, verified: checked.verified };
+                }
+            }
+            items.push({ item, i, key, ref });
+        }
         if (before.length)
             throw new UserFacingError(`Nothing saved. Fix these first:\n${before.slice(0, 60).join("\n")}`);
         const org = await signedInOrg(ctx);
         const courseId = await resolveCourse(ctx, args.course);
+        if (job && job.course_id !== courseId)
+            throw new UserFacingError(`Nothing saved. Job ${job.code} was started for another course: send the course it was started for.`);
         const courseTree = await ctx.api.getCourseTree(courseId);
         const courseName = courseTree.course_name;
         // A past paper must be for the course's own syllabus code: refused before anything is saved.
@@ -638,52 +1464,133 @@ export function createServer(getContext, updates) {
         const mapping = args.questions.flatMap(({ tree }, i) => treeMappingProblems(map, tree, name(tree, i)));
         if (mapping.length)
             throw new UserFacingError(`Nothing saved. Fix these module ids first:\n${mapping.slice(0, 40).map((p) => `- ${p}`).join("\n")}`);
+        // Tags: an exact copy keeps the paper's details (then picture and table tags, nested parts included); an adapted
+        // question is a new one, tagged like any new question: its sub-module, pictures and tables, then the paper's details.
+        const titles = new Map(courseTree.modules.flatMap((m) => m.sub_modules).map((sm) => [sm.id.toLowerCase(), sm.title?.trim() ?? ""]));
+        if (adapted) {
+            const unknown = items.filter(({ item }) => !titles.get(String(item.tree.sub_module_id).toLowerCase())).map(({ key }) => key);
+            if (unknown.length)
+                throw new UserFacingError(`Nothing saved. The sub_module_id of these questions is not a titled sub-module of this course (check get_course_tree): ${unknown.join(", ")}`);
+        }
+        const tagsOf = (tree) => [...new Set(adapted ? [...subModuleTags(titles.get(String(tree.sub_module_id).toLowerCase())), ...visualTags(tree), ...tags] : [...tags, ...visualTags(tree)])];
         const saved = [];
         const refused = [];
         const warnings = [];
-        const reviewIds = [];
+        const found = [];
+        const mcqIds = [];
+        const mcqRefs = [];
+        const writtenIds = [];
+        const writtenRefs = [];
         const savedTrees = [];
-        for (const [i, item] of args.questions.entries()) {
+        const schemePages = await readSchemePages(ctx, job);
+        const keep = async () => {
+            if (job)
+                await saveJob(ctx.config.stateDir, job);
+        };
+        for (const [n, { item, i, key, ref }] of items.entries()) {
             const label = name(item.tree, i);
+            // Repair a failed review/set registration without creating a second question.
+            const existing = job.saved[key];
+            if (existing) {
+                const current = await ctx.api.getQuestion(existing.id);
+                if (!current || !sameTreeIdentity(item.tree, current))
+                    throw new UserFacingError(`Question ${key} exists but its content could not be confirmed. Check it in Teacher before registering its review.`);
+                savedTrees.push({ id: existing.id, question: item.tree });
+                if (reviewable(item.tree)) { mcqIds.push(existing.id); mcqRefs.push(ref); }
+                else { writtenIds.push(existing.id); writtenRefs.push(ref); }
+                found.push(`- Question ${key} registered [${existing.id}] for review without saving a duplicate.`);
+                continue;
+            }
+            // Reconcile only a unique content match created during the interrupted save.
+            const unsure = job && key ? job.uncertain?.[key] : null;
+            if (unsure) {
+                const rows = await ctx.api.findQuestions(org, unsure.title, courseId);
+                const matches = [];
+                for (const row of rows) {
+                    if (row.title !== unsure.title || !row.created_at || !Number.isFinite(Date.parse(row.created_at)) ||
+                        Date.parse(row.created_at) < Date.parse(unsure.at) - 5_000) continue;
+                    const candidate = await ctx.api.getQuestion(row.id);
+                    const passage = candidate?.paragraph?.content ?? candidate?.passage?.content;
+                    if (candidate && unsure.tree && sameTreeIdentity(unsure.tree, candidate) &&
+                        (!unsure.passage || passage === unsure.passage.content)) matches.push(candidate);
+                }
+                if (matches.length !== 1)
+                    throw new UserFacingError(`Question ${key}: the earlier save is uncertain and could not be uniquely matched by full content. Check the course in Teacher before retrying. No new copy was sent.`);
+                const id = matches[0].id;
+                delete job.uncertain[key];
+                job.saved[key] = { id, title: unsure.title, reference_verified: ref?.verified === true, scheme_verified: schemeTextVerified(item.tree, key, schemePages) };
+                savedTrees.push({ id, question: item.tree });
+                if (reviewable(item.tree)) { mcqIds.push(id); mcqRefs.push(ref); }
+                else { writtenIds.push(id); writtenRefs.push(ref); }
+                found.push(`- Question ${key} recovered [${id}] for review without saving a duplicate.`);
+                await keep();
+                continue;
+            }
+            // Record the uncertain outcome before sending, so process termination cannot cause a blind retry.
+            job.uncertain = { ...(job.uncertain ?? {}), [key]: { title: item.tree.title, tree: item.tree, passage: item.passage ?? null, at: new Date().toISOString() } };
+            await keep();
             try {
                 const outcome = await ctx.api.saveTree({
                     organization_id: org,
                     course_id: courseId,
                     status: "draft",
-                    tree: withTreeTags(freshTree(item.tree), tags),
+                    tree: withTreeTags(freshTree(item.tree), tagsOf(item.tree)),
                     ...(item.passage ? { passage: { content: item.passage.content } } : {}),
                 });
                 if (outcome.ok) {
-                    saved.push(`- ${label}${outcome.id ? ` [${outcome.id}]` : ""}`);
-                    if (outcome.id && reviewable(item.tree))
-                        reviewIds.push(outcome.id);
-                    if (outcome.id)
+                    saved.push(`- ${key ? `Question ${key}: ` : ""}${label}${outcome.id ? ` [${outcome.id}]` : ""}`);
+                    if (outcome.id) {
+                        if (reviewable(item.tree)) {
+                            mcqIds.push(outcome.id);
+                            mcqRefs.push(ref);
+                        }
+                        else {
+                            writtenIds.push(outcome.id);
+                            writtenRefs.push(ref);
+                        }
                         savedTrees.push({ id: outcome.id, question: item.tree });
+                        if (job && key)
+                            job.saved[key] = { id: outcome.id, title: item.tree.title, reference_verified: ref?.verified === true, scheme_verified: schemeTextVerified(item.tree, key, schemePages) };
+                        delete job.uncertain[key];
+                    }
+                    else throw new UserFacingError("Rigorup did not confirm the saved question id. Check the course before retrying.");
                     warnings.push(...outcome.warnings.map((w) => `- ${label}: ${w}`));
+                    await keep();
                 }
                 else {
+                    delete job.uncertain[key];
+                    await keep();
                     refused.push(`- ${label}: ${outcome.message}`, ...outcome.problems.map((p) => `  - ${p.path ?? "question"}: ${p.error}`));
                 }
             }
             catch (error) {
                 if (!(error instanceof UserFacingError))
                     throw error;
-                if (!saved.length && !refused.length)
+                // No answer: the question may have been saved. The next save of it looks for it before saving again.
+                await keep();
+                if (!saved.length && !refused.length && !found.length)
                     throw error;
-                const rest = args.questions.slice(i).map((q, j) => name(q.tree, i + j));
+                const rest = items.slice(n).map((q) => name(q.item.tree, q.i));
                 refused.push(`- Stopped: ${error.message}`, `  Not sent: ${rest.join("; ")}`);
                 break;
             }
         }
         const out = [`Saved ${saved.length} of ${args.questions.length} questions as drafts.`, ...saved, "", codeLine];
+        await snapshotSaved(ctx, job, savedTrees.map((t) => t.id));
+        if (found.length || skipped.length)
+            out.push("", "Already saved:", ...found, ...skipped);
         if (warnings.length)
             out.push("", "Warnings:", ...warnings.slice(0, 40));
         if (refused.length)
             out.push("", "Not saved (fix these and send only them again):", ...refused.slice(0, 120));
-        const review = await reviewLine(ctx, { courseId, courseName, source: "pdf_mapping", ids: reviewIds, points: reviewIds.map(() => null) });
-        if (review.text)
-            out.push("", review.text);
-        const set = await setLine(ctx, { courseId, source: "pdf_mapping", paper: tags, saved: savedTrees, reviewCode: review.code });
+        if (job)
+            out.push("", paperLine(job));
+        const review = await reviewLine(ctx, { courseId, courseName, source: "pdf_mapping", ids: mcqIds, points: mcqIds.map(() => null), refs: mcqRefs });
+        const written = await reviewLine(ctx, { courseId, courseName, source: "pdf_mapping", ids: writtenIds, points: writtenIds.map(() => null), refs: writtenRefs, kind: "open_ended" });
+        for (const r of [review, written])
+            if (r.text)
+                out.push("", r.text);
+        const set = await setLine(ctx, { courseId, source: "pdf_mapping", paper: tags, saved: savedTrees, reviewCode: written.code ?? review.code, reviewCodes: [review.code, written.code], jobCode: job?.code ?? null, kind: adapted ? "practice" : "past_paper", inventory: Boolean(job) });
         if (set)
             out.push("", set);
         if (!refused.length)
@@ -692,7 +1599,7 @@ export function createServer(getContext, updates) {
     }));
     server.registerTool("review_questions", {
         title: "Review saved multiple-choice questions",
-        description: `Shows the multiple-choice questions saved under a review_code as Rigorup stores them, with their pictures, but without answer keys or explanations and with the options in a new order under new letters (P, Q, R, S). Solve each one again from only what is shown, then send your answers with check_review_answers. Up to ${REVIEW_PAGE} questions per call; use from for the next ones.`,
+        description: `The review after saving, in two stages. Stage 1: shows the multiple-choice questions saved under a review_code as Rigorup stores them, with their pictures, but without answer keys or explanations and with the options in a new order under new letters (P, Q, R, S); solve each one again from only what is shown, then send your answers with check_review_answers. Stage 2, once every answer is in: shows each question with its answer key, its explanation and its reference question's page; judge the explanation and the reference, then send check_explanations. Up to ${REVIEW_PAGE} questions per call; use from for the next ones.`,
         inputSchema: {
             review_code: z.string().min(1).max(40).describe('The code save_questions or save_question_trees gave, e.g. "rv-1a2b3c".'),
             from: z.number().int().min(1).default(1).describe("The first review number to show."),
@@ -703,7 +1610,13 @@ export function createServer(getContext, updates) {
         const total = review.ids.length;
         if (args.from > total)
             throw new UserFacingError(`${review.code} has ${total} question${total === 1 ? "" : "s"}; from must be 1 to ${total}.`);
+        const state = reviewState(review);
+        if (!state.missing.length)
+            return `Review ${review.code} is finished: nothing is left to check.${state.flagged.length ? ` Flagged: ${state.flagged.map((n) => `Review ${n}`).join(", ")}.` : " Nothing flagged."}`;
+        const stage2 = !state.answers.length;
         await signedInOrg(ctx);
+        if (review.kind === "open_ended")
+            return writtenReview(ctx, review, args.from, stage2);
         const last = Math.min(total, args.from + REVIEW_PAGE - 1);
         const blocks = [];
         const images = [];
@@ -724,21 +1637,41 @@ export function createServer(getContext, updates) {
                     pictureLines.push(`Picture: picture ${images.length} below.`);
                 }
                 catch (error) {
-                    pictureLines.push(`Picture: it could not be opened (${error instanceof UserFacingError ? error.message : "it is not a readable picture"}). Answer "unclear" and say so in note.`);
+                    pictureLines.push(`Picture: it could not be opened (${error instanceof UserFacingError ? error.message : "it is not a readable picture"}). ${stage2 ? "Judge the explanation as inconsistent and say so in note." : 'Answer "unclear" and say so in note.'}`);
                 }
             }
-            blocks.push(reviewSheet(tree, n, pictureLines, review.points?.[n - 1] ?? null));
+            const point = review.points?.[n - 1] ?? null;
+            if (stage2) {
+                const ref = review.refs?.[n - 1] ?? null;
+                const text = ref ? await pageText(ref.pdf, ref.page).catch(() => null) : null;
+                blocks.push(explanationSheet(tree, n, { pictureLines, point, ref, pageText: text }));
+            }
+            else
+                blocks.push(reviewSheet(tree, n, pictureLines, point));
         }
-        const text = [
-            `Review ${review.code}: questions ${args.from}–${last} of ${total}. Answer keys and explanations are hidden, and the options are in a new order under new letters.`,
-            `Course: ${review.course_name?.trim() || "(not recorded: use the course named in this chat)"}.`,
-            "Solve each question again from only what is shown here, as a careful student would. Do not look back at the questions, answers or explanations you wrote or saved earlier.",
-            'Also judge the syllabus of each question: "in" when a student of this course can answer it with only the content of the course\'s official syllabus (its board, qualification, tier and code, and the syllabus PDF if you read one); "out" when it needs anything beyond it (another board\'s content, a higher level or another tier, a term, formula or method the syllabus does not list), with a note that names what is outside it.',
-            `Then call check_review_answers with review_code "${review.code}" and one answer per question, e.g. {"number": ${args.from}, "choice": "Q", "syllabus": "in"} (every correct letter for a multi-select question), or "choice": "unclear" with a note when a picture is unreadable or no single option fits.`,
-            ...(last < total ? [`After that, call review_questions with from ${last + 1}.`] : []),
-            "",
-            blocks.join("\n\n"),
-        ].join("\n");
+        const course = `Course: ${review.course_name?.trim() || "(not recorded: use the course named in this chat)"}.`;
+        const text = stage2
+            ? [
+                `Explanation check of review ${review.code}: questions ${args.from}–${last} of ${total}. Each question is shown now with its answer key, its explanation and its reference.`,
+                course,
+                "Judge two things for each question:",
+                '- explanation: "consistent" when it is correct from start to end (it uses the question\'s own values, every step follows from the one before, the steps lead to the key, the last line names the key) and teaches the idea to a beginner; "inconsistent" otherwise, with a note naming the wrong or missing step.',
+                '- reference: "similar" when the question closely mirrors its reference question (same concept, assessment objective, difficulty, structure and approach, with real changes to values, wording or context); "not_similar" when it does not, with a note (a quote found on the right page is not enough: compare the two questions themselves); "none" when it has no reference.',
+                `Then call check_explanations with review_code "${review.code}" and one check per question, e.g. {"number": ${args.from}, "explanation": "consistent", "reference": "similar"}.`,
+                ...(last < total ? [`After that, call review_questions with from ${last + 1}.`] : []),
+                "",
+                blocks.join("\n\n"),
+            ].join("\n")
+            : [
+                `Review ${review.code}: questions ${args.from}–${last} of ${total}. Answer keys and explanations are hidden, and the options are in a new order under new letters.`,
+                course,
+                "Solve each question again from only what is shown here, as a careful student would. Do not look back at the questions, answers or explanations you wrote or saved earlier.",
+                'Also judge the syllabus of each question: "in" when a student of this course can answer it with only the content of the course\'s official syllabus (its board, qualification, tier and code, and the syllabus PDF if you read one); "out" when it needs anything beyond it (another board\'s content, a higher level or another tier, a term, formula or method the syllabus does not list), with a note that names what is outside it.',
+                `Then call check_review_answers with review_code "${review.code}" and one answer per question, e.g. {"number": ${args.from}, "choice": "Q", "syllabus": "in"} (every correct letter for a multi-select question), or "choice": "unclear" with a note when a picture is unreadable or no single option fits.`,
+                ...(last < total ? [`After that, call review_questions with from ${last + 1}.`] : []),
+                "",
+                blocks.join("\n\n"),
+            ].join("\n");
         return images.length ? { text: `${text}\n\nThe pictures follow in order.`, images } : text;
     }));
     server.registerTool("check_review_answers", {
@@ -759,6 +1692,8 @@ export function createServer(getContext, updates) {
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
         const review = await findReview(ctx.config.stateDir, args.review_code);
+        if (review.kind === "open_ended")
+            throw new UserFacingError(`${review.code} reviews open-ended questions part by part: send your blind answers with answer_parts, then the marking check with check_marking.`);
         const seen = new Set();
         for (const a of args.answers) {
             if (a.number > review.ids.length)
@@ -772,6 +1707,7 @@ export function createServer(getContext, updates) {
         await signedInOrg(ctx);
         const verdicts = {};
         const syllabus = {};
+        const versions = {};
         const flagged = [];
         for (const a of args.answers) {
             const tree = await ctx.api.getQuestion(review.ids[a.number - 1]);
@@ -781,6 +1717,7 @@ export function createServer(getContext, updates) {
             }
             const result = judge(tree, a);
             verdicts[a.number] = result.verdict;
+            versions[a.number] = questionVersion(tree);
             syllabus[a.number] = a.syllabus;
             const who = `Review ${a.number}: ${tree.title?.trim() || "(no title)"} [${tree.id}]`;
             const note = a.note?.trim() ? ` Note: ${a.note.trim()}` : "";
@@ -795,17 +1732,298 @@ export function createServer(getContext, updates) {
         const out = [`Checked ${Object.keys(verdicts).length}: ${count("agree")} agree with the answer key, ${count("disagree")} disagree, ${count("unclear")} unclear. ${syllabusCount(syllabus)}`];
         if (flagged.length)
             out.push("", 'Flagged (look at each one again, as "Review after saving" says):', ...flagged);
-        out.push("", await reviewSummary(ctx.config.stateDir, review, verdicts, syllabus));
+        out.push("", await reviewSummary(ctx.config.stateDir, review, verdicts, syllabus, {}, versions));
         return out.join("\n");
+    }));
+    server.registerTool("check_explanations", {
+        title: "Record the explanation and reference check",
+        description: "Records stage 2 of the review, after check_review_answers: for each question review_questions showed with its key, whether its explanation is consistent (correct, using the question's own values, leading to the key and naming it in the last line) and whether the question really mirrors its reference question. An inconsistent explanation, or a question that does not mirror its reference, flags the question: its tests are not published until it is fixed and reviewed again.",
+        inputSchema: {
+            review_code: z.string().min(1).max(40).describe("The same review_code as in review_questions."),
+            checks: z
+                .array(z.object({
+                number: z.number().int().min(1).describe("The review number, e.g. 3 for Review 3."),
+                explanation: z.enum(["consistent", "inconsistent"]).describe('"consistent": correct from start to end, and it agrees with the key and the last line. "inconsistent": say which step in note.'),
+                reference: z.enum(["similar", "not_similar", "none"]).describe('"similar": it closely mirrors its reference question. "not_similar": it does not (say how in note). "none": it has no reference.'),
+                note: z.string().max(1000).optional().describe("Why, when the explanation is inconsistent or the question does not mirror its reference."),
+            }))
+                .min(1)
+                .max(500),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        const review = await findReview(ctx.config.stateDir, args.review_code);
+        const seen = new Set();
+        for (const c of args.checks) {
+            const n = c.number;
+            if (n > review.ids.length)
+                throw new UserFacingError(`${review.code} has ${review.ids.length} questions; Review ${n} is not one of them.`);
+            if (seen.has(n))
+                throw new UserFacingError(`Review ${n} is checked twice. Send one check per question.`);
+            seen.add(n);
+            if (!review.results?.[n])
+                throw new UserFacingError(`Review ${n}: answer it first (review_questions, then check_review_answers); the explanation check comes after.`);
+            const current = await ctx.api.getQuestion(review.ids[n - 1]);
+            if (!current || review.versions?.[n] !== questionVersion(current))
+                throw new UserFacingError(`Review ${n} changed since the blind answer. Answer it again before checking the explanation.`);
+            if ((c.explanation === "inconsistent" || c.reference === "not_similar") && !c.note?.trim())
+                throw new UserFacingError(`Review ${n}: say in note why (the wrong or missing step, or how the question differs from its reference), then send the checks again.`);
+            const ref = review.refs?.[n - 1] ?? null;
+            if (ref && c.reference === "none")
+                throw new UserFacingError(`Review ${n} has a reference (question ${ref.question}, page ${ref.page}): judge whether the question mirrors it ("similar" or "not_similar").`);
+            if (!ref && c.reference !== "none")
+                throw new UserFacingError(`Review ${n} has no reference: send "none".`);
+        }
+        await signedInOrg(ctx);
+        const checks = {};
+        const flagged = [];
+        for (const c of args.checks) {
+            const n = c.number;
+            checks[n] = { explanation: c.explanation, reference: c.reference, ...(c.note?.trim() ? { note: c.note.trim() } : {}) };
+            if (c.explanation === "consistent" && c.reference !== "not_similar")
+                continue;
+            const id = review.ids[n - 1];
+            const tree = await ctx.api.getQuestion(id).catch(() => null);
+            const who = `Review ${n}: ${tree?.title?.trim() || "(no title)"} [${id}]`;
+            const note = c.note?.trim() ? ` Note: ${c.note.trim()}` : "";
+            if (c.explanation === "inconsistent")
+                flagged.push(`- ${who}: the explanation is inconsistent.${note}`);
+            if (c.reference === "not_similar") {
+                const ref = review.refs[n - 1];
+                flagged.push(`- ${who}: the question is not similar to its reference (question ${ref.question}, page ${ref.page}).${note}`);
+            }
+        }
+        const values = Object.values(checks);
+        const count = (field, v) => values.filter((x) => x[field] === v).length;
+        const out = [`Checked ${values.length}: ${count("explanation", "consistent")} explanations consistent, ${count("explanation", "inconsistent")} inconsistent; references: ${count("reference", "similar")} similar, ${count("reference", "not_similar")} not similar, ${count("reference", "none")} none.`];
+        if (flagged.length)
+            out.push("", "Flagged (fix each with fix_question, or replace it; a fixed question is reviewed again):", ...flagged);
+        out.push("", await reviewSummary(ctx.config.stateDir, review, {}, {}, checks));
+        return out.join("\n");
+    }));
+    server.registerTool("answer_parts", {
+        title: "Send blind answers to open-ended questions",
+        description: "Stage 1 of the review of open-ended questions: your own answers to every part of each question review_questions showed (without mark schemes), and your syllabus verdict for each question. Every part must be answered. Next, review_questions shows each part's mark scheme beside your answer for check_marking.",
+        inputSchema: {
+            review_code: z.string().min(1).max(40),
+            answers: z
+                .array(z.object({
+                number: z.number().int().min(1),
+                syllabus: z.enum(["in", "out"]),
+                note: z.string().max(1000).optional().describe("Required when out of syllabus: what is outside it."),
+                parts: z
+                    .array(z.object({ part: z.string().min(1).max(30).describe('The part as shown, e.g. "(b)(ii)", or "(question)".'), answer: z.string().min(1).max(4000).describe('Your answer with its working, or "unclear: <why>".') }))
+                    .min(1)
+                    .max(100),
+            }))
+                .min(1)
+                .max(200),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        const review = await findReview(ctx.config.stateDir, args.review_code);
+        if (review.kind !== "open_ended")
+            throw new UserFacingError(`${review.code} reviews multiple-choice questions: send your answers with check_review_answers.`);
+        await signedInOrg(ctx);
+        const problems = [];
+        const results = {};
+        const syllabus = {};
+        const versions = {};
+        const seen = new Set();
+        for (const a of args.answers) {
+            if (seen.has(a.number)) {
+                problems.push(`Review ${a.number} is answered twice.`);
+                continue;
+            }
+            seen.add(a.number);
+            if (a.syllabus === "out" && !a.note?.trim())
+                problems.push(`Review ${a.number}: say in note what is outside the syllabus.`);
+            const { tree, parts } = await partsOf(ctx, review, a.number);
+            versions[a.number] = questionVersion(tree);
+            const given = new Map(a.parts.map((p) => [partLabel(p.part), p.answer.trim()]));
+            const missing = parts.filter((p) => !given.get(p));
+            const extra = [...given.keys()].filter((p) => !parts.includes(p));
+            if (missing.length)
+                problems.push(`Review ${a.number}: answer every part: ${missing.join(", ")} missing.`);
+            if (extra.length)
+                problems.push(`Review ${a.number}: ${extra.join(", ")} is not a part of it (its parts: ${parts.join(", ")}).`);
+            results[a.number] = { parts: Object.fromEntries(parts.map((p) => [p, given.get(p) ?? ""])) };
+            syllabus[a.number] = a.syllabus;
+        }
+        if (problems.length)
+            throw new UserFacingError(`Not recorded. Fix these and send the answers again:\n${problems.map((p) => `- ${p}`).join("\n")}`);
+        const out = [`Recorded blind answers to ${Object.keys(results).length} question${Object.keys(results).length === 1 ? "" : "s"}. ${syllabusCount(syllabus)}`];
+        const outs = args.answers.filter((a) => a.syllabus === "out").map((a) => `- Review ${a.number}: outside the syllabus. ${a.note.trim()}`);
+        if (outs.length)
+            out.push("", "Flagged:", ...outs);
+        out.push("", await reviewSummary(ctx.config.stateDir, review, results, syllabus, {}, versions));
+        return out.join("\n");
+    }));
+    server.registerTool("check_marking", {
+        title: "Record the marking check of open-ended questions",
+        description: "Stage 2 of the review of open-ended questions, after answer_parts: for every part, whether its mark scheme is right (agree), wrong or incomplete (disagree), or cannot be judged (unclear), with a note for each disagree or unclear. A disagree or unclear flags the question: its test is not published until it is fixed and reviewed again. Never change an official scheme to match your answer: flag it for the reviewer.",
+        inputSchema: {
+            review_code: z.string().min(1).max(40),
+            checks: z
+                .array(z.object({
+                number: z.number().int().min(1),
+                reference: z.enum(["similar", "not_similar", "none"]).optional(),
+                note: z.string().max(1000).optional(),
+                parts: z
+                    .array(z.object({ part: z.string().min(1).max(30), verdict: z.enum(["agree", "disagree", "unclear"]), note: z.string().max(1000).optional() }))
+                    .min(1)
+                    .max(100),
+            }))
+                .min(1)
+                .max(200),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        const review = await findReview(ctx.config.stateDir, args.review_code);
+        if (review.kind !== "open_ended")
+            throw new UserFacingError(`${review.code} reviews multiple-choice questions: use check_explanations.`);
+        await signedInOrg(ctx);
+        const problems = [];
+        const checks = {};
+        const flagged = [];
+        const seen = new Set();
+        for (const c of args.checks) {
+            if (seen.has(c.number)) {
+                problems.push(`Review ${c.number} is checked twice.`);
+                continue;
+            }
+            seen.add(c.number);
+            if (!review.results?.[c.number]) {
+                problems.push(`Review ${c.number}: send its blind answers with answer_parts first.`);
+                continue;
+            }
+            const { tree, parts } = await partsOf(ctx, review, c.number);
+            if (review.versions?.[c.number] !== questionVersion(tree)) {
+                problems.push(`Review ${c.number} changed since the blind answer. Answer it again first.`);
+                continue;
+            }
+            const ref = review.refs?.[c.number - 1];
+            if (ref && (!c.reference || c.reference === "none"))
+                problems.push(`Review ${c.number}: judge the reference as similar or not_similar.`);
+            if (!ref && c.reference && c.reference !== "none")
+                problems.push(`Review ${c.number}: no reference was supplied; use none.`);
+            if (c.reference === "not_similar" && !c.note?.trim())
+                problems.push(`Review ${c.number}: explain the reference mismatch in note.`);
+            const given = new Map(c.parts.map((p) => [partLabel(p.part), p]));
+            const missing = parts.filter((p) => !given.has(p));
+            if (missing.length)
+                problems.push(`Review ${c.number}: check every part: ${missing.join(", ")} missing.`);
+            for (const [label, p] of given) {
+                if (!parts.includes(label))
+                    problems.push(`Review ${c.number}: ${label} is not a part of it (its parts: ${parts.join(", ")}).`);
+                else if (p.verdict !== "agree" && !p.note?.trim())
+                    problems.push(`Review ${c.number} part ${label}: say in note what is wrong or unclear.`);
+            }
+            checks[c.number] = { reference: c.reference ?? "none", note: c.note?.trim() || null,
+                parts: Object.fromEntries([...given].filter(([l]) => parts.includes(l)).map(([l, p]) => [l, { verdict: p.verdict, note: p.note?.trim() || null }])) };
+            if (c.reference === "not_similar")
+                flagged.push(`- Review ${c.number}: does not mirror its reference. Note: ${c.note?.trim() || ""}`);
+            for (const [l, p] of given)
+                if (p.verdict !== "agree" && parts.includes(l))
+                    flagged.push(`- Review ${c.number} part ${l}: ${p.verdict}. ${tree.title?.trim() || ""} [${tree.id}]. Note: ${p.note?.trim()}`);
+        }
+        if (problems.length)
+            throw new UserFacingError(`Not recorded. Fix these and send the checks again:\n${problems.map((p) => `- ${p}`).join("\n")}`);
+        const out = [`Recorded the marking check of ${Object.keys(checks).length} question${Object.keys(checks).length === 1 ? "" : "s"}.`];
+        if (flagged.length)
+            out.push("", "Flagged (fix the mark scheme with fix_question, or tell the reviewer when an official scheme looks wrong; a fix needs a new review):", ...flagged);
+        out.push("", await reviewSummary(ctx.config.stateDir, review, {}, {}, checks));
+        return out.join("\n");
+    }));
+    server.registerTool("create_diagnostic_test", {
+        title: "Create a diagnostic test draft",
+        description: "Creates one 30-minute Rigorup diagnostic draft from a completed diagnostic job. All 20 saved questions must have current, clean reviews. It never publishes automatically.",
+        inputSchema: {
+            job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i),
+            name: z.string().min(1).max(200).optional().describe("Optional test name."),
+        },
+        annotations: { destructiveHint: false, openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        await diagnosticOrg(ctx);
+        const job = await findJob(ctx.config.stateDir, args.job_code);
+        if (job.kind !== "diagnostic") throw new UserFacingError("This is not a diagnostic job.");
+        if (job.diagnostic_test_id)
+            return `Diagnostic draft already created [${job.diagnostic_test_id}]. Check the course Tests tab.`;
+        if (job.diagnostic_test_pending)
+            throw new UserFacingError("The earlier test creation did not return a confirmed result. Check the course Tests tab before retrying. No new test was sent.");
+        await refreshJob(ctx, job);
+        if (!jobState(job).complete) throw new UserFacingError(`Diagnostic job is incomplete: ${jobLine(job)}`);
+        const ids = Array.from({ length: 20 }, (_, i) => job.saved[`q${i + 1}`]?.id);
+        if (ids.some((id) => !id) || new Set(ids).size !== 20)
+            throw new UserFacingError("Diagnostic job needs distinct saved questions q1 through q20.");
+        const sets = await setsForJob(ctx.config.stateDir, job.code);
+        const covered = new Set();
+        for (const set of sets) for (const code of set.review_codes ?? [set.review_code]) {
+            if (!code) continue;
+            const review = await findReview(ctx.config.stateDir, code);
+            if (review.course_id !== job.course_id) continue;
+            const state = reviewState(review);
+            for (const [i, id] of review.ids.entries()) {
+                const n = i + 1;
+                const tree = await ctx.api.getQuestion(id);
+                if (tree && review.versions?.[n] === questionVersion(tree) && !state.missing.includes(n) && !state.flagged.includes(n))
+                    covered.add(id);
+            }
+        }
+        const missing = ids.filter((id) => !covered.has(id));
+        if (missing.length) throw new UserFacingError(`Nothing made. ${missing.length} diagnostic questions lack a current, clean two-stage review.`);
+        const coverageReview = job.blueprint?.review;
+        if (!coverageReview || Object.entries(job.saved).some(([key, q]) => coverageReview.versions?.[key] !== q.validation_version))
+            throw new UserFacingError("Review the current diagnostic syllabus coverage with get_diagnostic_blueprint and check_diagnostic_blueprint first.");
+        const trees = await ctx.api.getTrees(ids);
+        const byId = new Map(trees.map((t) => [t.id, t]));
+        const ordered = ids.map((id) => byId.get(id));
+        if (ordered.some((t) => !t)) throw new UserFacingError("A saved diagnostic question could not be loaded.");
+        const problems = diagnosticSetProblems(ordered);
+        for (const [i, tree] of ordered.entries()) {
+            const mapping = job.blueprint.questions[`q${i + 1}`];
+            if (!mapping || String(tree.sub_module_id ?? "").toLowerCase() !== mapping.sub_module_id.toLowerCase())
+                problems.push(`q${i + 1}: the saved question no longer matches its syllabus mapping.`);
+        }
+        problems.push(...duplicateProblems(ordered, (_t, i) => `q${i + 1}`));
+        const rows = await ctx.api.getQuestionRows(ids);
+        if (rows.length !== 20 || rows.some((r) => r.course_id !== job.course_id))
+            problems.push("Every question must belong to the diagnostic course.");
+        const courseTree = await ctx.api.getCourseTree(job.course_id);
+        const map = courseMap(courseTree);
+        for (const [i, tree] of ordered.entries()) problems.push(...mappingProblems(map, tree, `q${i + 1}`));
+        const modules = new Set(ordered.map((t) => map.subParent.get(String(t.sub_module_id ?? "").toLowerCase())).filter(Boolean));
+        if (map.modules.size > 1 && modules.size < Math.min(20, map.modules.size))
+            problems.push("Spread the diagnostic across more course modules before creating the test.");
+        if (problems.length) throw new UserFacingError(`Nothing made. Fix the diagnostic questions:\n${problems.join("\n")}`);
+        const course = await ctx.api.getCourseForTests(job.course_id);
+        const { profile } = await ctx.session.status();
+        const name = args.name?.trim() || `${job.course_name ?? "Course"} Diagnostic Test`;
+        const existing = await ctx.api.listTests(job.course_id);
+        if (existing.some((t) => String(t.description ?? "").trim().toLowerCase() === name.toLowerCase() && t.status !== "archived"))
+            throw new UserFacingError("A test with this name already exists. Check the course Tests tab or choose a different name.");
+        const data = buildTestData(ordered, job.course_id);
+        const row = { ...testRow({ course, courseId: job.course_id, name, type: "comprehensive", minutes: DIAGNOSTIC_MINUTES, testData: data, profile, now: new Date().toISOString() }), is_diagnostic: true };
+        job.diagnostic_test_pending = true;
+        await saveJob(ctx.config.stateDir, job);
+        const { id } = await ctx.api.insertTest(row);
+        job.diagnostic_test_id = id;
+        job.diagnostic_test_pending = false;
+        await saveJob(ctx.config.stateDir, job);
+        const unverified = Object.values(job.saved).filter((q) => !q.diagnostic?.verified).length;
+        const identityMissing = Object.entries(job.blueprint?.identity_verified ?? {}).filter(([, ok]) => !ok).map(([field]) => field);
+        return `Diagnostic draft "${name}" [${id}] created with 20 questions and 30 minutes. ${unverified ? `${unverified} questions lack verified syllabus text evidence. ` : ""}` +
+            `${identityMissing.length ? `Unverified curriculum fields: ${identityMissing.join(", ")}. ` : ""}` +
+            `${coverageReview.identity === "uncertain" || coverageReview.coverage === "uncertain" || coverageReview.official_source === "unverified" ? `Curriculum review remains uncertain. ${coverageReview.note} ` : ""}A reviewer must check academic accuracy before publishing in Teacher.`;
     }));
     server.registerTool("create_tests", {
         title: "Make the tests of saved questions",
         description: "Makes and publishes the tests of questions saved in this chat, by the academic team's rules, from the question set codes the save tools gave. " +
             "Topic PDF questions: the four Focused tests of each of their sub-modules, picked from the course's whole question bank like the Teacher dashboard's Create New Test (MCQ, 100% on the sub-module): " +
             "Easy (10 easy, 5 min), Medium (10 medium, 10 min), Hard (10 hard, 20 min), Mixed (4 easy, 6 medium, 10 hard, 35 min), named \"Easy - <sub-module> - Sub Module\"; a test the bank cannot fill exactly is not made, and one whose name exists is skipped. " +
-            "New MCQs from a past paper: one Comprehensive test of all of them, 60 minutes, \"Practice Paper N (Px)\". " +
-            "A copied past paper: one Comprehensive test of all its questions in the order saved, 60 minutes, named \"<month> <year> <paper number> <code>\". " +
-            "Call it once the review is finished. Focused tests need a review with nothing flagged; a comprehensive test with a flag left, or with an AI-drafted mark scheme, is saved as a draft for a person to publish.",
+            "An adapted past paper: one Comprehensive test of all its questions in the paper's order, 60 minutes, \"Practice Paper N (Px)\". " +
+            "An exact copy of a past paper: one Comprehensive test of all its questions in the paper's order, 60 minutes, named \"<month> <year> <paper number> <code>\". " +
+            "Call it once the job is complete and its review finished. Focused tests need a complete job and a review with nothing flagged; a paper's test needs every question of its inventory saved; a comprehensive test with a flag left, an unreviewed question, an AI-drafted mark scheme or unchecked pages is saved as a draft for a person to publish.",
         inputSchema: {
             course,
             set_codes: z
@@ -821,6 +2039,11 @@ export function createServer(getContext, updates) {
         const courseId = await resolveCourse(ctx, args.course);
         const codes = [...new Set(args.set_codes.map((c) => c.trim().toLowerCase()))];
         const sets = await findSets(ctx.config.stateDir, codes);
+        for (const code of new Set(sets.map((s) => s.job_code).filter(Boolean))) {
+            const job = await findJob(ctx.config.stateDir, code);
+            if (job.kind === "diagnostic")
+                throw new UserFacingError(`Job ${code} is diagnostic. Use create_diagnostic_test after its review.`);
+        }
         if (sets.some((s) => s.course_id !== courseId))
             throw new UserFacingError("Nothing made. These question sets were saved to another course: send the course they were saved to.");
         const kind = sets[0].kind;
@@ -830,25 +2053,97 @@ export function createServer(getContext, updates) {
             throw new UserFacingError("Nothing made. The question sets are not from the same paper: make each paper's test from its own sets.");
         if (kind !== "topic" && !(Array.isArray(sets[0].paper) && sets[0].paper.length >= 4 && sets[0].paper.every((d) => String(d ?? "").trim())))
             throw new UserFacingError("Nothing made. These question sets have no paper details (month, year, paper number, code) to name the test by: make it on the Teacher dashboard.");
-        const unreviewed = kind === "past_paper" ? [] : sets.filter((s) => !s.review_code).map((s) => s.code);
+        const reviewCodes = (set) => [...new Set((Array.isArray(set.review_codes) && set.review_codes.length ? set.review_codes : [set.review_code]).filter(Boolean))];
+        const unreviewed = sets.filter((s) => !reviewCodes(s).length).map((s) => s.code);
         if (kind === "topic" && unreviewed.length)
             throw new UserFacingError(`Nothing made. The questions of ${unreviewed.join(", ")} were not reviewed, so their focused tests are left to the Teacher dashboard.`);
         const before = sets.flatMap((s) => s.tests ?? []);
         if (kind !== "topic" && before.length)
             throw new UserFacingError(`Nothing made. Tests were already made from these question sets: ${before.map((t) => t.name).join("; ")}. A set makes its test once.`);
-        // The review must be finished: every question answered.
+        // A paper's test accounts for every question of its inventory, in the paper's order.
+        const paperJobs = [];
+        if (kind !== "topic" && sets.some((s) => !s.job_code || !s.inventory))
+            throw new UserFacingError("Nothing made. Every paper set must belong to a recorded paper job and inventory.");
+        for (const code of [...new Set(sets.map((s) => s.job_code).filter(Boolean))]) {
+            const job = await findJob(ctx.config.stateDir, code).catch(() => null);
+            if (kind !== "topic" && (!job || job.kind !== "paper" || job.course_id !== courseId))
+                throw new UserFacingError("Nothing made. The paper job is missing or belongs to another course.");
+            if (job?.kind === "paper")
+                paperJobs.push(job);
+        }
+        if (kind !== "topic" && paperJobs.length !== 1)
+            throw new UserFacingError("Nothing made. Send all sets from one paper job at a time.");
+        for (const job of paperJobs) {
+            await refreshJob(ctx, job);
+            const state = paperState(job);
+            if (!state.complete)
+                throw new UserFacingError(`Nothing made. Job ${job.code} accounts for ${state.numbers.length - state.missing.length} of the paper's ${state.numbers.length} questions: not saved: ${compactNumbers(state.missing)}. Save every question of the paper (an unreadable one: tell the reviewer, never invent it), review them, then call create_tests with all of the job's set codes.`);
+            const held = new Set(sets.filter((s) => s.job_code === job.code).flatMap((s) => s.ids));
+            const missing = state.numbers.filter((n) => !held.has(job.saved[n].id));
+            if (missing.length)
+                throw new UserFacingError(`Nothing made. Send every question set of job ${job.code}: question ${compactNumbers(missing)} is in a set not given here.`);
+            const trees = await ctx.api.getTrees(Object.values(job.saved).map((q) => q.id));
+            const byId = new Map(trees.map((t) => [t.id, t]));
+            const problems = [];
+            for (const q of job.inventory.questions) {
+                const tree = byId.get(job.saved[q.number]?.id);
+                if (!tree) { problems.push(`Question ${q.number} could not be loaded.`); continue; }
+                problems.push(...structureProblems(q, tree, `Question ${q.number}`));
+                problems.push(...paperTypeProblems(q, tree, job.paper_kind, `Question ${q.number}`));
+                problems.push(...schemeProblems(tree, { adapted: job.mode === "adapted", hasScheme: Boolean(job.mark_scheme_pdf) }, `Question ${q.number}`));
+            }
+            if (problems.length) throw new UserFacingError(`Nothing made. The saved paper no longer matches its inventory or marking scheme:\n${problems.join("\n")}`);
+        }
+        // The review must be finished: every question answered (and, for open-ended questions, every part).
         const unanswered = [];
         const flagged = [];
+        const covered = new Set();
         for (const set of sets) {
-            if (!set.review_code)
-                continue;
-            const state = reviewState(await findReview(ctx.config.stateDir, set.review_code));
-            if (state.missing.length)
-                unanswered.push(`${set.review_code} (Review ${state.missing.join(", ")})`);
-            flagged.push(...state.flagged.map((n) => `Review ${n} of ${set.review_code}`));
+            for (const code of reviewCodes(set)) {
+                const review = await findReview(ctx.config.stateDir, code);
+                if (review.course_id !== courseId) throw new UserFacingError("Review belongs to another course.");
+                const state = reviewState(review);
+                if (state.missing.length)
+                    unanswered.push(`${code} (Review ${state.missing.join(", ")})`);
+                flagged.push(...state.flagged.map((n) => `Review ${n} of ${code}`));
+                for (const [i, id] of review.ids.entries()) {
+                    const tree = await ctx.api.getQuestion(id);
+                    if (!tree || review.versions?.[i + 1] !== questionVersion(tree)) {
+                        unanswered.push(`${code} (Review ${i + 1} changed or has no saved version)`);
+                        continue;
+                    }
+                    if (!state.missing.includes(i + 1) && !state.flagged.includes(i + 1)) covered.add(id);
+                }
+            }
         }
         if (unanswered.length)
-            throw new UserFacingError(`Nothing made. Finish the review first: no answer yet for ${unanswered.join("; ")}. Then call create_tests again.`);
+            throw new UserFacingError(`Nothing made. Finish the review first: no answer, explanation check or marking check yet for ${unanswered.join("; ")}. Then call create_tests again.`);
+        const uncovered = sets.flatMap((s) => s.ids).filter((id) => !covered.has(id));
+        if (kind === "topic" && flagged.length)
+            throw new UserFacingError(`Nothing made. The review flagged ${flagged.join(", ")}. Fix those questions and review them again.`);
+        if (kind === "topic" && uncovered.length)
+            throw new UserFacingError("Nothing made. Some questions have no complete, current review. Repair the review before making tests.");
+        // A job's tests wait for the whole job: every planned question saved, with its pictures, tables and references.
+        const incomplete = [];
+        let imageCountReview = false;
+        for (const code of [...new Set(sets.map((s) => s.job_code).filter(Boolean))]) {
+            const job = await findJob(ctx.config.stateDir, code).catch(() => null);
+            if (!job) {
+                incomplete.push(`job ${code} is not on this computer`);
+                continue;
+            }
+            if (job.kind !== "new_mcqs")
+                continue;
+            imageCountReview ||= job.exam_image_count?.needs_review === true;
+            const state = jobState(await refreshJob(ctx, job));
+            if (!state.complete)
+                incomplete.push(`job ${job.code} is not complete: ${state.missing.join("; ")}`);
+            const included = new Set(sets.filter((s) => s.job_code === code).flatMap((s) => s.ids));
+            if (Object.values(job.saved).some((q) => !included.has(q.id)))
+                incomplete.push(`send all question sets for job ${job.code}`);
+        }
+        if (kind === "topic" && incomplete.length)
+            throw new UserFacingError(`Nothing made. ${incomplete.join(". ")}. Finish the job (save the rest of its questions and review them), then call create_tests with all of its set codes.`);
         if (kind === "topic" && flagged.length)
             throw new UserFacingError(`Nothing made. The review flagged ${flagged.join(", ")}. Focused tests pick from the whole bank, so fix those questions (fix_question), review them again, then call create_tests again.`);
         const [course, existing] = await Promise.all([ctx.api.getCourseForTests(courseId), ctx.api.listTests(courseId)]);
@@ -858,7 +2153,7 @@ export function createServer(getContext, updates) {
         const lines = [];
         const made = [];
         /** The questions' whole trees in the given order, or why a test cannot be made from them. */
-        const loadTrees = async (ids) => {
+        const loadTrees = async (ids, { passagesAllowed = false } = {}) => {
             const [trees, rows] = await Promise.all([ctx.api.getTrees(ids), ctx.api.getQuestionRows(ids)]);
             const byId = new Map(trees.map((t) => [t.id, t]));
             const rowById = new Map(rows.map((r) => [r.id, r]));
@@ -866,7 +2161,7 @@ export function createServer(getContext, updates) {
             if (lost.length)
                 return { problem: `${lost.length} of its questions ${lost.length === 1 ? "was" : "were"} not found in this course` };
             const passages = ids.filter((id) => rowById.get(id)?.paragraph_id);
-            if (passages.length)
+            if (passages.length && !passagesAllowed)
                 return { problem: `it has ${passages.length} question${passages.length === 1 ? "" : "s"} with a reading passage, which the Teacher dashboard groups itself: make this test on the Teacher dashboard` };
             const topicless = ids.filter((id) => !topicNode(byId.get(id)));
             if (topicless.length)
@@ -929,7 +2224,8 @@ export function createServer(getContext, updates) {
                                 lines.push(`- Not made: ${name}: ${loaded.problem}.`);
                                 continue;
                             }
-                            await make({ name, type: "focused", minutes: spec.minutes, trees: loaded.trees, draftReasons: [] });
+                            await make({ name, type: "focused", minutes: spec.minutes, trees: loaded.trees,
+                                draftReasons: imageCountReview ? ["The exam PDF's picture count needs visual confirmation."] : [] });
                         }
                         catch (error) {
                             if (!(error instanceof UserFacingError) || error instanceof SignedOutError)
@@ -945,17 +2241,37 @@ export function createServer(getContext, updates) {
                     : pastPaperName(sets[0].paper);
                 if (taken.has(norm(name)))
                     throw new UserFacingError(`Nothing made. The test "${name}" already exists in this course: a paper's test is made once. If it is wrong, a person fixes it on the Teacher dashboard.`);
-                const loaded = await loadTrees([...new Set(sets.flatMap((s) => s.ids))]);
+                // A paper job's questions follow the paper's inventory, whatever order they were saved in.
+                const order = paperJobs.flatMap((job) => job.inventory.questions.map((q) => job.saved[q.number].id));
+                const ids = [...new Set(sets.flatMap((s) => s.ids))];
+                const ordered = [...order.filter((id) => ids.includes(id)), ...ids.filter((id) => !order.includes(id))];
+                // Passages render from each question's own paragraph (the Teacher dashboard saves questionGroups []).
+                const loaded = await loadTrees(ordered, { passagesAllowed: true });
                 if (loaded.problem)
                     throw new UserFacingError(`Nothing made: ${loaded.problem}.`);
                 const reasons = [];
+                if (uncovered.length)
+                    reasons.push(`${uncovered.length} question(s) have no complete, current review.`);
                 if (flagged.length)
                     reasons.push(`the review flagged ${flagged.join(", ")}.`);
                 if (unreviewed.length)
                     reasons.push(`the questions of ${unreviewed.join(", ")} were not reviewed.`);
+                if (incomplete.length)
+                    reasons.push(`${incomplete.join("; ")}.`);
                 const drafted = sets.flatMap((s) => s.ai_drafted ?? []);
                 if (drafted.length)
                     reasons.push(`${drafted.length} question${drafted.length === 1 ? " has" : "s have"} an AI-drafted mark scheme to check.`);
+                const scans = paperJobs.flatMap((job) => job.inventory.unverified_pages ?? []);
+                if (scans.length)
+                    reasons.push(`page${scans.length === 1 ? "" : "s"} ${scans.join(", ")} of the paper had no text, so the inventory was not checked there in code.`);
+                const unmatchedSchemes = paperJobs.filter((j) => j.mode === "exact" && j.mark_scheme_pdf)
+                    .flatMap((j) => Object.entries(j.saved).filter(([, q]) => q.scheme_verified !== true).map(([n]) => n));
+                if (unmatchedSchemes.length)
+                    reasons.push(`official mark schemes for questions ${unmatchedSchemes.join(", ")} could not be matched to the supplied PDF and need a person to check them.`);
+                const unverifiedRefs = paperJobs.filter((j) => j.mode === "adapted")
+                    .flatMap((j) => Object.entries(j.saved).filter(([, q]) => q.reference_verified !== true).map(([n]) => n));
+                if (unverifiedRefs.length)
+                    reasons.push(`source associations for questions ${unverifiedRefs.join(", ")} need visual confirmation.`);
                 await make({ name, type: "comprehensive", minutes: COMPREHENSIVE_MINUTES, trees: loaded.trees, draftReasons: reasons });
             }
         }
@@ -969,15 +2285,25 @@ export function createServer(getContext, updates) {
             out.push("", "Published tests are live: teachers can assign them now. A draft waits on the course's Tests tab for a person to check and publish it.");
         return out.join("\n");
     }));
+    server.registerPrompt("create_diagnostic_test", {
+        title: "Create a diagnostic test",
+        description: "Create a course-wide, 20-question, 30-minute diagnostic draft for an eligible organisation.",
+        argsSchema: {
+            course: z.string().optional().describe("Exact course name, link or id."),
+            paper: z.string().optional().describe("Full path of the reference examination paper."),
+            syllabus: z.string().optional().describe("Full path of the applicable official syllabus."),
+            course_structure: z.string().optional().describe("Optional course structure PDF path."),
+        },
+    }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: diagnosticPrompt(args) } }] }));
     server.registerPrompt("create_questions", {
         title: "Create questions from a resource PDF or a past paper",
-        description: "Write new multiple-choice questions from a resource PDF (e.g. a Save My Exams module) or from a past paper given without its mark scheme (50 new ones spread over its topics, tagged with its sub-modules and the paper's details), with at least 60% mirroring a reference question, and save them as drafts.",
+        description: "Write new multiple-choice questions from a resource PDF (e.g. a Save My Exams module) as a job (by default 50: 14 easy, 16 medium, 20 hard, at least 3 picture and 3 table questions, at least 60% mirroring a verified reference question), save them as drafts, review them and make their Focused tests. A past paper is not used here: use import_exam_questions.",
         argsSchema: {
             course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
-            pdf: z.string().optional().describe("Full path of the resource PDF (revision notes) or past paper (or attach it in chat)"),
+            pdf: z.string().optional().describe("Full path of the resource PDF (revision notes) (or attach it in chat)"),
             exam_questions: z.string().optional().describe("Full path of the exam questions PDF for the topic: the reference questions at least 60% of the new questions mirror"),
             textbook: z.string().optional().describe("Full path of a textbook (optional extra reference; its end-of-chapter exercises count as reference questions)"),
-            sub_module: z.string().optional().describe("Sub-module name (leave empty to take it from the PDF; for a past paper, each question gets the one it tests)"),
+            sub_module: z.string().optional().describe("Sub-module name (leave empty to take it from the PDF)"),
             syllabus: z.string().optional().describe("Full path of the course's official syllabus PDF (optional; every question is then checked against it)"),
             count: z.string().optional().describe("How many questions (default 50)"),
             notes: z.string().optional().describe("Anything else for the AI"),
@@ -985,11 +2311,12 @@ export function createServer(getContext, updates) {
     }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: createQuestionsPrompt(args) } }] }));
     server.registerPrompt("import_exam_questions", {
         title: "Import a past paper",
-        description: "Copy a past paper's questions exactly, with its mark scheme, into the course as drafts, with parts, pictures and marks. Given only the paper, it writes 50 new multiple-choice questions from it instead.",
+        description: "Put a past paper into the course as drafts in its own format: every question and part accounted for, with marks, mark schemes and pictures. By default an adapted paper (new wording, values and context, redrawn pictures, AI-drafted scheme) made into \"Practice Paper N (Px)\"; an exact copy only when asked. Never turned into 50 multiple-choice questions.",
         argsSchema: {
             course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
             paper: z.string().optional().describe("Full path of the question paper PDF (or attach it in chat)"),
-            mark_scheme: z.string().optional().describe("Full path of the mark scheme PDF. Without one, 50 new multiple-choice questions are written from the paper instead of copying it"),
+            mark_scheme: z.string().optional().describe("Full path of the mark scheme PDF (optional). An adapted paper keeps its marking logic, recalculated; an exact copy uses it as the official scheme"),
+            exact: z.string().optional().describe('"yes" only when the reviewer asked for an exact copy of the paper; otherwise the paper is adapted'),
             syllabus: z.string().optional().describe("Full path of the course's official syllabus PDF (optional; every question is then checked against it)"),
             notes: z.string().optional().describe("e.g. which questions to import, or anything else for the AI"),
         },

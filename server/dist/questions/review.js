@@ -8,10 +8,28 @@ import { UserFacingError } from "../errors.js";
  * question as Rigorup stores it, with its picture, but without its answer key or explanation and with the options
  * in a new order under new letters. It solves each one again; the server compares its choice with the key.
  * It also judges each question against the course's syllabus ("in" or "out"); "out" flags the question.
- * Which questions belong to a review, the course name and each new question's syllabus point are kept in
- * <stateDir>/reviews.json on this computer.
+ * A second stage then shows each question with its key, its explanation and its reference question's page
+ * (explanationSheet): the AI judges whether the explanation is correct and agrees with the key, and whether the
+ * question really mirrors its reference (a quote found on the page proves only where it is, not that they are alike).
+ * Which questions belong to a review, the course name, each new question's syllabus point and reference, and the
+ * verdicts are kept in <stateDir>/reviews.json on this computer. A fix voids a question's verdicts (voidReviews).
  */
 export const REVIEW_TYPES = new Set(["multiple_choice", "multi_select"]);
+/** A review applies only to the exact stored content that was answered. */
+export function questionVersion(tree) {
+    const fields = ["id", "type", "question_type", "title", "content", "answer_options", "correct_answers",
+        "explanation", "points", "own_points", "marking_scheme", "rubric", "rubric_extras", "rubric_source",
+        "rubrics_and_instructions", "command_word", "scheme_images", "images", "image_url",
+        "response_spec", "module_id", "sub_module_id", "micro_module_id", "difficulty", "tags_jsonb",
+        "paragraph_id", "paragraph", "passage", "updated_at", "part_label"];
+    const select = (node) => Object.fromEntries([
+        ...fields.filter((k) => node?.[k] !== undefined).map((k) => [k, node[k]]),
+        ["parts", (Array.isArray(node?.parts) ? node.parts : []).map(select)],
+    ]);
+    const stable = (v) => Array.isArray(v) ? v.map(stable) : v && typeof v === "object"
+        ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, stable(v[k])])) : v;
+    return createHash("sha256").update(JSON.stringify(stable(select(tree)))).digest("hex");
+}
 /** Questions per review_questions call: each may carry a picture. */
 export const REVIEW_PAGE = 8;
 const FILE = "reviews.json";
@@ -36,10 +54,10 @@ async function writeAll(stateDir, reviews) {
     await rename(temp, file);
 }
 /** Keeps the saved question ids, the course name and the syllabus points under a new review code and returns the code. */
-export async function recordReview(stateDir, { courseId, courseName, source, ids, points = [] }) {
+export async function recordReview(stateDir, { courseId, courseName, source, ids, points = [], refs = [], kind = "mcq" }) {
     const code = `rv-${randomBytes(3).toString("hex")}`;
     const reviews = await readAll(stateDir);
-    reviews.push({ code, created_at: new Date().toISOString(), course_id: courseId, course_name: courseName ?? null, source, ids, points, results: {}, syllabus: {} });
+    reviews.push({ code, created_at: new Date().toISOString(), course_id: courseId, course_name: courseName ?? null, source, ids, points, refs, kind, stage2: true, results: {}, syllabus: {}, checks: {} });
     await writeAll(stateDir, reviews);
     return code;
 }
@@ -50,27 +68,72 @@ export async function findReview(stateDir, code) {
         throw new UserFacingError(`No review ${wanted} on this computer. Use the review_code that save_questions gave.`);
     return review;
 }
+/** The verdict of a second-stage check that flags its question. */
+const checkFlag = (check) => Boolean(check) && (check.parts
+    ? check.reference === "not_similar" || Object.values(check.parts).some((p) => p.verdict !== "agree")
+    : check.explanation !== "consistent" || check.reference === "not_similar");
+/** An open-ended review stores each blind answer as {parts}; a multiple-choice one stores its verdict. */
+export const unclearAnswer = (answer) => typeof answer === "string" && /^(?:unclear|unknown|cannot (?:determine|answer|verify)|not (?:enough|sufficient) information)\b/i.test(answer.trim());
+const resultFlag = (result) => Boolean(result) && (typeof result === "string"
+    ? result !== "agree"
+    : Object.values(result.parts ?? {}).some(unclearAnswer));
 /**
- * Where a review stands: the numbers not yet answered, and the numbers flagged (an answer that differs from the key,
- * unclear, or out of syllabus). A test is made from its questions only once every number is answered.
+ * Where a review stands: the numbers not yet answered (stage 1), the numbers answered whose explanation check is still
+ * to come (stage 2; reviews made before 0.9.0 have none), and the numbers flagged (an answer that differs from the key,
+ * unclear, out of syllabus, an explanation that is wrong, or a reference it does not mirror). A test is made from its
+ * questions only once nothing is missing.
  */
 export function reviewState(review) {
     const results = review.results ?? {};
     const syllabus = review.syllabus ?? {};
+    const checks = review.checks ?? {};
     const numbers = review.ids.map((_, i) => i + 1);
+    const answers = numbers.filter((n) => !results[n]);
+    const explanations = review.stage2 ? numbers.filter((n) => results[n] && !checks[n]) : [];
     return {
-        missing: numbers.filter((n) => !results[n]),
-        flagged: numbers.filter((n) => (results[n] && results[n] !== "agree") || syllabus[n] === "out"),
+        answers,
+        explanations,
+        missing: [...answers, ...explanations].sort((a, b) => a - b),
+        flagged: numbers.filter((n) => resultFlag(results[n]) || syllabus[n] === "out" || checkFlag(checks[n])),
     };
 }
-async function saveResults(stateDir, code, results, syllabus) {
+async function saveResults(stateDir, code, results, syllabus, checks = {}, versions = {}) {
     const reviews = await readAll(stateDir);
     const review = reviews.find((r) => r.code === code);
     if (!review)
-        return;
+        return null;
+    for (const [n, result] of Object.entries(results))
+        if ((JSON.stringify(review.results?.[n]) !== JSON.stringify(result) ||
+            (versions[n] && review.versions?.[n] !== versions[n])) && review.checks) delete review.checks[n];
     review.results = { ...review.results, ...results };
     review.syllabus = { ...review.syllabus, ...syllabus };
+    review.checks = { ...review.checks, ...checks };
+    review.versions = { ...review.versions, ...versions };
     await writeAll(stateDir, reviews);
+    return review;
+}
+/**
+ * After a fix: every review that holds this question forgets its verdicts for it (answer, syllabus and explanation
+ * check), so it is reviewed again before its tests are made. Returns [{code, number}].
+ */
+export async function voidReviews(stateDir, id) {
+    const reviews = await readAll(stateDir);
+    const voided = [];
+    for (const review of reviews) {
+        const at = review.ids.findIndex((x) => String(x).toLowerCase() === String(id).toLowerCase());
+        if (at < 0)
+            continue;
+        const n = at + 1;
+        const had = review.results?.[n] || review.syllabus?.[n] || review.checks?.[n];
+        for (const field of ["results", "syllabus", "checks", "versions"])
+            if (review[field])
+                delete review[field][n];
+        if (had)
+            voided.push({ code: review.code, number: n });
+    }
+    if (voided.length)
+        await writeAll(stateDir, reviews);
+    return voided;
 }
 /**
  * The order the options are shown in: shown[k] is the saved position of the option at letter k. Fixed for a
@@ -153,21 +216,117 @@ export function syllabusCount(syllabus) {
     const values = Object.values(syllabus ?? {});
     return `Syllabus: ${values.filter((v) => v === "in").length} in, ${values.filter((v) => v === "out").length} out.`;
 }
-/** Saves this round's verdicts (answers and syllabus) and says what is still to check. */
-export async function reviewSummary(stateDir, review, verdicts, syllabus = {}) {
-    await saveResults(stateDir, review.code, verdicts, syllabus);
-    const all = { ...review.results, ...verdicts };
-    const inSyllabus = { ...review.syllabus, ...syllabus };
+/** Saves this round's verdicts (answers and syllabus, or explanation checks) and says what is still to check. */
+export async function reviewSummary(stateDir, review, verdicts, syllabus = {}, checks = {}, versions = {}) {
+    const stored = (await saveResults(stateDir, review.code, verdicts, syllabus, checks, versions)) ?? {
+        ...review,
+        results: { ...review.results, ...verdicts },
+        syllabus: { ...review.syllabus, ...syllabus },
+        checks: { ...review.checks, ...checks },
+    };
+    const all = stored.results ?? {};
+    const inSyllabus = stored.syllabus ?? {};
     const count = (v) => Object.values(all).filter((x) => x === v).length;
-    const missing = review.ids.map((_, i) => i + 1).filter((n) => !all[n]);
-    const flagged = [...new Set([
-        ...Object.entries(all).filter(([, v]) => v !== "agree").map(([n]) => Number(n)),
-        ...Object.entries(inSyllabus).filter(([, v]) => v === "out").map(([n]) => Number(n)),
-    ])].sort((a, b) => a - b);
-    const lines = [`So far in ${review.code}: ${count("agree")} agree with the answer key, ${count("disagree")} disagree, ${count("unclear")} unclear, of ${review.ids.length}. ${syllabusCount(inSyllabus)}`];
-    if (missing.length)
-        lines.push(`Still to check: ${missing.length} (call review_questions with from ${missing[0]}).`);
+    const state = reviewState(stored);
+    const written = review.kind === "open_ended";
+    const lines = [written
+            ? `So far in ${review.code}: ${Object.keys(all).length} of ${review.ids.length} answered blind, ${Object.keys(stored.checks ?? {}).length} marking checked. ${syllabusCount(inSyllabus)}`
+            : `So far in ${review.code}: ${count("agree")} agree with the answer key, ${count("disagree")} disagree, ${count("unclear")} unclear, of ${review.ids.length}. ${syllabusCount(inSyllabus)}`];
+    if (state.answers.length)
+        lines.push(`Still to check: ${state.answers.length} (call review_questions with from ${state.answers[0]}).`);
+    else if (state.explanations.length && written)
+        lines.push(`Every part answered blind. Next, the marking check: call review_questions with review_code "${review.code}" (from ${state.explanations[0]}) to see each part's mark scheme beside your answer, then send check_marking.`);
+    else if (state.explanations.length)
+        lines.push(`Answers checked. Next, the explanation check: call review_questions with review_code "${review.code}" (from ${state.explanations[0]}) to see each key, explanation and reference, then send check_explanations.`);
     else
-        lines.push(`Review finished.${flagged.length ? ` Flagged: ${flagged.map((n) => `Review ${n}`).join(", ")}.` : " Nothing flagged."}`);
+        lines.push(`Review finished.${state.flagged.length ? ` Flagged: ${state.flagged.map((n) => `Review ${n}`).join(", ")}.` : " Nothing flagged."}`);
+    return lines.join("\n");
+}
+/** The letters A, B, C… of a question's options in their saved order. */
+const savedLetter = (position) => String.fromCharCode(65 + position);
+/**
+ * What the AI sees in the explanation check: the question as saved, with its options under A, B, C…, its key, its
+ * explanation, and its reference with the text of the reference page (pageText: null when it cannot be read).
+ */
+export function explanationSheet(tree, number, { pictureLines = [], point = null, ref = null, pageText = null } = {}) {
+    const options = optionsOf(tree);
+    const key = [...new Set((Array.isArray(tree.correct_answers) ? tree.correct_answers : []).map(Number))].sort((a, b) => a - b);
+    const lines = [`Review ${number}. ${tree.title?.trim() || "(no title)"}`];
+    if (tree.content?.trim())
+        lines.push(tree.content.trim());
+    lines.push(...pictureLines);
+    if (typeof point === "string" && point.trim())
+        lines.push(`Syllabus point: "${point.trim()}"`);
+    lines.push("Options:", ...options.map((o, i) => `${savedLetter(i)}) ${optionText(o)}`));
+    lines.push(`Answer key: ${key.map((k) => `${savedLetter(k)}) ${optionText(options[k])}`).join("; ") || "(none)"}`);
+    lines.push("Explanation:", typeof tree.explanation === "string" && tree.explanation.trim() ? tree.explanation.trim() : "(no explanation saved)");
+    if (ref) {
+        lines.push(`Reference: question ${ref.question}, page ${ref.page} of ${ref.pdf} (${ref.verified ? "the quote was associated with the question in code" : "the association could not be verified in code; compare by eye in the PDF"}).`);
+        lines.push(`Quote: "${ref.quote}"`);
+        if (pageText?.trim())
+            lines.push(`Text of that page: """${pageText.trim().slice(0, 2500)}${pageText.trim().length > 2500 ? " …" : ""}"""`);
+    }
+    else
+        lines.push("Reference: none (a new question that mirrors no reference question).");
+    return lines.join("\n");
+}
+
+/** The answerable parts of a saved question, in order: [{label "(b)(ii)", points, node}]. */
+export function writtenParts(tree) {
+    const out = [];
+    const walk = (node, tokens) => {
+        const kids = Array.isArray(node?.parts) ? node.parts.filter((p) => p && typeof p === "object") : [];
+        const label = tokens.length ? tokens.map((t) => `(${t})`).join("") : "(question)";
+        if (!kids.length) {
+            out.push({ label, points: Number(node.points ?? 0), node });
+            return;
+        }
+        if (Number(node.own_points ?? 0) > 0)
+            out.push({ label, points: Number(node.own_points), node });
+        for (const kid of kids)
+            walk(kid, [...tokens, ...(String(kid.part_label ?? "").toLowerCase().match(/[a-z]+|\d+/g) ?? [])]);
+    };
+    walk(tree, []);
+    return out;
+}
+/**
+ * What the AI sees for an open-ended question in the blind stage: the stem, each part's text and marks, the table and
+ * passage, picture notes; never a mark scheme, answer or model answer. With marking set, each answerable part also
+ * shows its mark scheme and the AI's own blind answer beside it (the marking check).
+ */
+export function writtenSheet(tree, number, { pictureLines = [], marking = null } = {}) {
+    const lines = [`Review ${number}. ${tree.title?.trim() || "(no title)"}`];
+    const passage = tree.passage?.content ?? tree.paragraph?.content;
+    if (typeof passage === "string" && passage.trim())
+        lines.push(`Passage: ${passage.trim()}`);
+    else if (tree.paragraph_id)
+        lines.push("(This question uses a shared reading passage that is not shown here: read it in the PDF.)");
+    lines.push(...pictureLines);
+    const leaves = new Set(writtenParts(tree).map((p) => p.node));
+    const walk = (node, tokens, depth) => {
+        const kids = Array.isArray(node?.parts) ? node.parts.filter((p) => p && typeof p === "object") : [];
+        const label = tokens.length ? tokens.map((t) => `(${t})`).join("") : "(question)";
+        const content = typeof node.content === "string" ? node.content.trim() : "";
+        if (leaves.has(node)) {
+            const points = kids.length ? Number(node.own_points ?? 0) : Number(node.points ?? 0);
+            lines.push(`Part ${label} [${points}] ${content}`.trimEnd());
+            if (Array.isArray(node.answer_options) && node.answer_options.length)
+                lines.push(...node.answer_options.map((o, i) => `  ${String.fromCharCode(65 + i)}) ${String(o?.text ?? "").trim()}`));
+            if (marking) {
+                const rubric = node.rubric && typeof node.rubric === "object" ? node.rubric : node;
+                const items = Array.isArray(rubric.marking_scheme) ? rubric.marking_scheme : [];
+                lines.push(`  Mark scheme: ${items.length ? items.map((i) => `${String(i?.description ?? "").trim()} [${i?.marks ?? "?"}]`).join("; ") : "(none saved)"}${rubric.rubric_source ? ` (${rubric.rubric_source === "uploaded" ? "official" : "AI-drafted"})` : ""}`);
+                const notes = (Array.isArray(rubric.rubrics_and_instructions) ? rubric.rubrics_and_instructions : []).map((n) => String(n?.text ?? n ?? "").trim()).filter(Boolean);
+                if (notes.length)
+                    lines.push(`  Marking notes: ${notes.join(" ")}`);
+                lines.push(`  Your blind answer: ${marking[label] ?? "(none)"}`);
+            }
+        }
+        else if (content)
+            lines.push(depth ? `${label} ${content}` : content);
+        for (const kid of kids)
+            walk(kid, [...tokens, ...(String(kid.part_label ?? "").toLowerCase().match(/[a-z]+|\d+/g) ?? [])], depth + 1);
+    };
+    walk(tree, [], 0);
     return lines.join("\n");
 }

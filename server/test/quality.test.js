@@ -13,6 +13,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { skillMarkdown } from "../dist/guidance.js";
 import { createServer } from "../dist/server.js";
 import { explained } from "./helpers/explained.js";
+import { startTestJob, withJobs } from "./helpers/job.js";
+import { withPaperFixtures } from "./helpers/paper.js";
+import { withSnapshotApi } from "./helpers/snapshots.js";
 
 const COURSE = "11111111-1111-4111-8111-111111111111";
 const MODULE = "22222222-2222-4222-8222-222222222222";
@@ -63,12 +66,13 @@ function fakeContext() {
 }
 
 async function connect(ctx) {
+    withSnapshotApi(ctx);
     const server = createServer(() => ctx, null);
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
     await server.connect(serverSide);
     const client = new Client({ name: "quality-test", version: "1.0.0" });
     await client.connect(clientSide);
-    return client;
+    return withPaperFixtures(withJobs(client));
 }
 
 async function prompt(name, args = {}) {
@@ -107,17 +111,17 @@ const PAPER = { kind: "mcq", month: "May/June", year: "2025", paper_number: "Pap
 
 // ---------- Prompts ----------
 
-test("new MCQs default to 50: 14 easy, 16 medium, 20 hard, with exactly 3 picture and 3 table questions", async () => {
-    for (const text of [await prompt("create_questions"), await prompt("import_exam_questions")]) {
+test("new MCQs default to 50: 14 easy, 16 medium, 20 hard, with at least 3 picture and 3 table questions", async () => {
+    for (const text of [await prompt("create_questions")]) {
         assert.match(text, /Generate exactly 50 unique questions/);
         assert.match(text, /Totals: 14 easy, 16 medium, 20 hard/);
-        assert.match(text, /Exactly 3 of the 50 questions are picture questions/);
-        assert.match(text, /Exactly 3 of the 50 questions use a table/);
+        assert.match(text, /At least 3 of the 50 questions are picture questions/);
+        assert.match(text, /At least 3 of the 50 questions use a table/);
         assert.doesNotMatch(text, /About 8 of the 55/);
     }
     const twenty = await prompt("create_questions", { count: "20" });
     assert.match(twenty, /Generate exactly 20 unique questions/);
-    assert.match(twenty, /Exactly 1 of the 20 questions is a picture question/);
+    assert.match(twenty, /At least 1 of the 20 questions is a picture question/);
     assert.match(twenty, /At least 12 of the 20 questions/);
 });
 
@@ -130,13 +134,14 @@ test("new MCQs use the exam questions PDF, the revision notes and an optional te
     assert.match(text, /same concept, structure, difficulty and assessment approach/);
     assert.match(text, /end-of-chapter exercises/);
     assert.match(text, /The 60% holds when the reference questions come from the textbook/);
-    assert.match(text, /reference/);
+    assert.match(text, /"quote": "<at least 6 of its words, exactly as printed>"/);
+    assert.match(text, /The server checks each reference in the PDF itself/);
     const none = await prompt("create_questions");
     assert.match(none, /If I gave no exam questions PDF, ask me once/);
 });
 
 test("picture questions redraw a reference picture with small changes, never an identical copy", async () => {
-    for (const text of [await prompt("create_questions"), await prompt("import_exam_questions")]) {
+    for (const text of [await prompt("create_questions")]) {
         assert.match(text, /conceptually similar/);
         assert.match(text, /Never an identical copy/);
         assert.match(text, /keeping its accuracy, relevance and assessment objective/);
@@ -145,15 +150,14 @@ test("picture questions redraw a reference picture with small changes, never an 
     }
 });
 
-test("a past paper on its own gives 50 new MCQs, at least 60% mirroring a paper question, never word for word", async () => {
-    for (const text of [await prompt("create_questions"), await prompt("import_exam_questions")]) {
-        assert.match(text, /write 50 new multiple-choice questions from it instead/);
-        assert.match(text, /closely mirror a paper question/);
-        assert.match(text, /never word for word/);
+test("a past paper is never turned into 50 new MCQs: an adapted paper keeps every question, part and mark", async () => {
+    for (const text of [await prompt("import_exam_questions"), await prompt("import_exam_questions", { mark_scheme: "/ms.pdf" }), skillMarkdown()]) {
+        assert.match(text, /It is never turned into 50 multiple-choice questions, and a multiple-choice paper stays multiple choice: ask me before changing a paper into another format/);
+        assert.match(text, /Every question and part in the same order, with the same marks/);
+        assert.match(text, /never present an adapted paper or its scheme as the official one/);
+        assert.match(text, /never invented/);
+        assert.doesNotMatch(text, /write 50 new multiple-choice questions from it instead/);
     }
-    const copy = await prompt("import_exam_questions", { mark_scheme: "/ms.pdf" });
-    assert.match(copy, /exactly as printed/);
-    assert.doesNotMatch(copy, /50 new multiple-choice questions/);
 });
 
 test("every prompt and the skill carry the beginner-friendly explanation template, without the wrong-options section", async () => {
@@ -169,7 +173,9 @@ test("every prompt and the skill carry the beginner-friendly explanation templat
         assert.match(text, /knows nothing about the topic/);
         for (const heading of ["Concept:", "Key terms:", "How to approach:", "Given:", "To find:", "Step 1:"])
             assert.ok(text.includes(heading), `has ${heading}`);
-        assert.match(text, /Therefore, the correct answer is B\. <exact text of option B>/);
+        assert.match(text, /"Therefore, The correct answer is A\." with the correct letter and a full stop, nothing after it/);
+        assert.match(text, /every step on its own line/);
+        assert.match(text, /never type a backslash and n into the text/);
         assert.match(text, /Never add a "Why other options are incorrect" section/);
         assert.doesNotMatch(text, /^2\. "Why other options are incorrect:"/m);
         assert.doesNotMatch(text, /Option A is incorrect because/);
@@ -187,7 +193,7 @@ test("the syllabus PDF's version is checked: its exam years must cover the sessi
 
 test("the quality checks are exported for unit use", async () => {
     const quality = await import("../dist/questions/quality.js");
-    for (const name of ["explanationProblems", "mathsProblems", "duplicateProblems", "referenceCheck", "distributionLine", "mappingProblems"])
+    for (const name of ["explanationProblems", "mathsProblems", "literalNewlineProblems", "rowTextProblems", "duplicateProblems", "fingerprint", "distributionLine", "mappingProblems", "treeMappingProblems"])
         assert.equal(typeof quality[name], "function", name);
 });
 
@@ -212,11 +218,11 @@ test("an MCQ explanation that misses a heading, is too short or discusses the wr
         });
         assert.ok(message, `refused (${source})`);
         assert.match(message, /Nothing saved/);
-        assert.match(message, /q1: the explanation discusses the wrong options/);
-        assert.match(message, /q1: the explanation misses Concept:/);
-        assert.match(message, /q1: the explanation has \d+ words; it needs at least 60/);
-        assert.match(message, /q2: the explanation misses Given:/);
-        assert.match(message, /q3: the explanation is missing/);
+        assert.match(message, /q?1: the explanation discusses the wrong options/);
+        assert.match(message, /q?1: the explanation misses Concept:/);
+        assert.match(message, /q?1: the explanation has \d+ words; it needs at least 60/);
+        assert.match(message, /q?2: the explanation misses Given:/);
+        assert.match(message, /q?3: the explanation is missing/);
     }
     assert.equal(sent.imports.length, 0);
 });
@@ -225,16 +231,16 @@ test("an explanation whose last line contradicts the answer key is refused", asy
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     const wrongLetter = explained(OPTIONS, [2]);
-    const wrongText = explained(OPTIONS, [0]).replace(/Sulfur dioxide$/, "Nitrogen dioxide");
+    const wrongText = explained(OPTIONS, [0]).replace(/is A\.$/, "is A. Nitrogen dioxide");
     const noLast = explained(OPTIONS, [0]).replace(/\nTherefore.*$/, "");
     const message = await refusal(client, "save_questions", {
         course: COURSE,
         questions: [mcq("q1", { explanation: wrongLetter }), mcq("q2", { explanation: wrongText }), mcq("q3", { explanation: noLast })],
     });
     assert.ok(message, "refused");
-    assert.match(message, /q1: the explanation's last line gives C; the answer key is A\. Sulfur dioxide/);
-    assert.match(message, /q2: the explanation's last line gives the text "Nitrogen dioxide"; option A is "Sulfur dioxide"/);
-    assert.match(message, /q3: the explanation's last line must be "Therefore, the correct answer is A\. Sulfur dioxide"/);
+    assert.match(message, /q1: the explanation's last line gives C; the answer key is A\./);
+    assert.match(message, /q2: the explanation's last line must be exactly "Therefore, The correct answer is A\." \(the letter and a full stop, nothing after it\)/);
+    assert.match(message, /q3: the explanation's last line must be exactly "Therefore, The correct answer is A\."/);
     assert.equal(sent.imports.length, 0);
 });
 
@@ -291,24 +297,23 @@ test("broken maths markers are refused before saving; a lone dollar sign for mon
     assert.equal(sent.imports.length, 0);
 });
 
-test("a save of 10 or more new questions needs at least 60% with reference, which is never sent to Rigorup", async () => {
+test("the 60% rule is the job's: 5 verified references of 10 is refused, 6 is saved, and reference is never sent to Rigorup", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
-    const ten = (withRef) => Array.from({ length: 10 }, (_, i) => mcq(`q${i + 1}`, i < withRef ? { reference: `Exam questions p.${i + 1} Q1` } : {}));
-    const message = await refusal(client, "save_questions", { course: COURSE, questions: ten(5) });
+    const job = await startTestJob(client, COURSE, { count: 10, easy: 10, medium: 0, hard: 0, images: 0, tables: 0, plan_reason: "test plan" });
+    const ten = (withRef) => Array.from({ length: 10 }, (_, i) => mcq(`q${i + 1}`, i < withRef ? { reference: job.ref(i + 1) } : {}));
+    const message = await refusal(client, "save_questions", { course: COURSE, job_code: job.code, questions: ten(5) });
     assert.ok(message, "refused");
     assert.match(message, /Nothing saved/);
-    assert.match(message, /Only 5 of the 10 new questions \(50%\) give reference/);
-    assert.match(message, /at least 60% \(6 of 10\)/);
+    assert.match(message, /1 more question with a verified reference is needed, but only 0 would be left/);
     assert.equal(sent.imports.length, 0);
 
-    const saved = await client.callTool({ name: "save_questions", arguments: { course: COURSE, questions: ten(6) } });
+    const saved = await client.callTool({ name: "save_questions", arguments: { course: COURSE, job_code: job.code, questions: ten(6) } });
     assert.ok(!saved.isError, text(saved));
-    assert.match(text(saved), /Distribution of the 10 new questions: 10 easy, 0 medium, 0 hard; 0 picture; 0 table; 6 reference-aligned \(60%\)/);
-    // A small re-send of refused questions is not held to the 60%: it is only counted.
-    const small = await client.callTool({ name: "save_questions", arguments: { course: COURSE, questions: [mcq("q11"), mcq("q12")] } });
-    assert.ok(!small.isError, text(small));
-    assert.match(text(small), /0 reference-aligned \(0%\)/);
+    assert.match(text(saved), /This save: 10 new questions: 10 easy, 0 medium, 0 hard; 0 picture; 0 table; 6 with a verified reference \(60%\)/);
+    // A small save after the job is full is no longer let through uncounted: the job has no room for it.
+    const small = await refusal(client, "save_questions", { course: COURSE, job_code: job.code, questions: [mcq("q11"), mcq("q12")] });
+    assert.match(small, /would make 12 questions; the job has 10/);
     for (const request of sent.imports)
         for (const row of request.questions)
             assert.ok(!("reference" in row), "reference is not sent to Rigorup");

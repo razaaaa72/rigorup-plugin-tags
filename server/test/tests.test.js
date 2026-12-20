@@ -13,6 +13,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../dist/server.js";
 import { withExplanation } from "./helpers/explained.js";
+import { withJobs } from "./helpers/job.js";
+import { startPaperFixture, withPaperFixtures } from "./helpers/paper.js";
 
 const COURSE = "11111111-1111-4111-8111-111111111111";
 const MODULE = "22222222-2222-4222-8222-222222222222";
@@ -136,7 +138,7 @@ async function connect(ctx) {
     await server.connect(serverSide);
     const client = new Client({ name: "tests-test", version: "1.0.0" });
     await client.connect(clientSide);
-    return client;
+    return withPaperFixtures(withJobs(client));
 }
 
 const text = (result) => result.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
@@ -194,10 +196,21 @@ function lettersFor(sheet, optionText) {
     return letters;
 }
 
+/** The open-ended review of a save's questions: every part answered blind, then every mark scheme agreed. */
+async function reviewWritten(client, saved) {
+    const rv = /review_code "(rv-[0-9a-f]{6})"/.exec(saved)?.[1];
+    assert.ok(rv, saved);
+    const sheet = text(await client.callTool({ name: "review_questions", arguments: { review_code: rv } }));
+    const questions = sheet.split(/\n(?=Review \d+\.)/).map((b) => ({ number: Number(/^Review (\d+)\./.exec(b)?.[1]), parts: [...b.matchAll(/^Part (\S+) \[\d+\]/gm)].map((m) => m[1]) })).filter((q) => q.number);
+    const answered = await client.callTool({ name: "answer_parts", arguments: { review_code: rv, answers: questions.map((q) => ({ number: q.number, syllabus: "in", parts: q.parts.map((part) => ({ part, answer: "worked answer" })) })) } });
+    assert.ok(!answered.isError, text(answered));
+    const checked = await client.callTool({ name: "check_marking", arguments: { review_code: rv, checks: questions.map((q) => ({ number: q.number, parts: q.parts.map((part) => ({ part, verdict: "agree" })) })) } });
+    assert.match(text(checked), /Review finished\. Nothing flagged\./);
+}
 const setCode = (out) => /set_code(?:s)? \["?(qs-[0-9a-f]{6})/.exec(out)?.[1] ?? /"(qs-[0-9a-f]{6})"/.exec(out)?.[1];
 const reviewCode = (out) => /review_code "(rv-[0-9a-f]{6})"/.exec(out)?.[1];
 
-/** Saves the questions, runs the whole review (every answer agrees and is in syllabus unless wrong lists numbers), and returns the set code. */
+/** Saves the questions, runs the whole review (every answer agrees and is in syllabus unless wrong lists numbers; every explanation and reference checked), and returns the set code. */
 async function saveAndReview(client, args, { wrong = [] } = {}) {
     const saved = text(await client.callTool({ name: "save_questions", arguments: { course: COURSE, ...args } }));
     const code = setCode(saved);
@@ -214,6 +227,10 @@ async function saveAndReview(client, args, { wrong = [] } = {}) {
         const checked = await client.callTool({ name: "check_review_answers", arguments: { review_code: rv, answers } });
         assert.ok(!checked.isError, text(checked));
     }
+    // Stage 2: every explanation consistent and every question like its reference (each has one).
+    const checks = Array.from({ length: count }, (_, i) => ({ number: i + 1, explanation: "consistent", reference: "similar" }));
+    const explained = await client.callTool({ name: "check_explanations", arguments: { review_code: rv, checks } });
+    assert.ok(!explained.isError, text(explained));
     return code;
 }
 
@@ -418,10 +435,17 @@ test("a practice paper whose review still has a flag is saved as a draft and not
 test("a copied past paper saved in two calls gives one comprehensive test named Month Year Paper N Code, in paper order", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
-    const first = text(await client.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: OPEN_PAPER, questions: [{ tree: openTree("Question 1", [["a", 2], ["b", 3]]) }] } }));
-    const second = text(await client.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: OPEN_PAPER, questions: [{ tree: openTree("Question 2", [["a", 4]]) }] } }));
+    const questions = [{ tree: openTree("Question 1", [["a", 2], ["b", 3]]) }, { tree: openTree("Question 2", [["a", 4]]) }];
+    const fixture = await startPaperFixture(client, COURSE, OPEN_PAPER, questions, { scheme: true });
+    assert.ok(fixture.job);
+    const first = text(await client.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: OPEN_PAPER, job_code: fixture.job, questions: [{ ...questions[0], key: "1" }] } }));
+    const second = text(await client.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: OPEN_PAPER, job_code: fixture.job, questions: [{ ...questions[1], key: "2" }] } }));
     const codes = [setCode(first), setCode(second)];
     assert.ok(codes.every(Boolean), `${first}\n${second}`);
+    // Copied open-ended questions are reviewed part by part before their test is made.
+    assert.match(await refusal(client, "create_tests", { course: COURSE, set_codes: codes }) ?? "", /Finish the review first/);
+    await reviewWritten(client, first);
+    await reviewWritten(client, second);
     const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: codes } }));
     assert.equal(sent.inserts.length, 1);
     const row = sent.inserts[0];
@@ -438,11 +462,13 @@ test("a copied paper with an AI-drafted mark scheme is saved as a draft, and the
     const { ctx, sent } = fakeContext({ tests: [{ id: "x", description: "May/June 2025 Paper 2 0266/22", status: "published" }] });
     const client = await connect(ctx);
     const saved = text(await client.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: OPEN_PAPER, questions: [{ tree: openTree("Question 1", [["a", 2]]) }] } }));
+    await reviewWritten(client, saved);
     const twice = await refusal(client, "create_tests", { course: COURSE, set_codes: [setCode(saved)] });
     assert.match(twice ?? "", /already exists/);
     const { ctx: ctx2, sent: sent2 } = fakeContext();
     const client2 = await connect(ctx2);
     const drafted = text(await client2.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: OPEN_PAPER, questions: [{ tree: openTree("Question 1", [["a", 2], ["b", 2, "ai_drafted"]]) }] } }));
+    await reviewWritten(client2, drafted);
     const out = text(await client2.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [setCode(drafted)] } }));
     assert.equal(sent.inserts.length, 0);
     assert.equal(sent2.inserts.length, 1);
@@ -478,9 +504,9 @@ test("sets without paper details, or new questions with no review, are not turne
     assert.match(await refusal(client, "create_tests", { course: COURSE, set_codes: ["qs-00000b"] }) ?? "", /were not reviewed/);
     assert.equal(sent.inserts.length, 0);
     const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: ["qs-00000c"] } }));
-    assert.equal(sent.inserts.length, 1);
+    assert.equal(sent.inserts.length, 0);
     assert.equal(sent.publishes.length, 0);
-    assert.match(out, /Draft \(not published\): Practice Paper 1 \(P2\).*not reviewed/);
+    assert.match(out, /recorded paper job and inventory/);
 });
 
 // ── The Rigorup calls ───────────────────────────────────────────────────────────────────────

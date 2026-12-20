@@ -34,10 +34,10 @@ export function setKind(source, hasPaper) {
     return "past_paper";
 }
 /** Keeps a save's questions as a new set and returns its code. */
-export async function recordSet(stateDir, { courseId, kind, paper, ids, reviewCode, aiDrafted = [], subModules = [] }) {
+export async function recordSet(stateDir, { courseId, kind, paper, ids, reviewCode, aiDrafted = [], subModules = [], jobCode = null, extra = {} }) {
     const code = `qs-${randomBytes(3).toString("hex")}`;
     const sets = await readAll(stateDir);
-    sets.push({ code, created_at: new Date().toISOString(), course_id: courseId, kind, paper: paper ?? null, ids, review_code: reviewCode ?? null, ai_drafted: aiDrafted, sub_modules: [...new Set(subModules)], tests: [] });
+    sets.push({ code, created_at: new Date().toISOString(), course_id: courseId, kind, paper: paper ?? null, ids, review_code: reviewCode ?? null, ai_drafted: aiDrafted, sub_modules: [...new Set(subModules)], job_code: jobCode, tests: [], ...extra });
     await writeAll(stateDir, sets);
     return code;
 }
@@ -51,6 +51,10 @@ export async function findSets(stateDir, codes) {
             throw new UserFacingError(`No question set ${wanted} on this computer. Use the set codes the save tools gave.`);
         return set;
     });
+}
+/** All sets produced by a job, including sets created in separate saves. */
+export async function setsForJob(stateDir, jobCode) {
+    return (await readAll(stateDir)).filter((s) => s.job_code === jobCode);
 }
 /** Notes the tests made from these sets, so the same sets never make them twice. */
 export async function addTests(stateDir, codes, tests) {

@@ -284,6 +284,12 @@ export class ApiClient {
             throw new UserFacingError("That course was not found, or this account cannot see it.");
         return rows[0];
     }
+    /** Read the caller's organisation type under its existing row permissions. */
+    async getDiagnosticOrgType(organizationId) {
+        const params = new URLSearchParams({ select: "type", id: `eq.${organizationId}`, limit: "1" });
+        const rows = await this.rest("organizations", params, z.array(z.object({ type: z.string().nullish() })));
+        return rows[0]?.type ?? null;
+    }
     /** The course's tests (any status), to find a name already used and the next Practice Paper number. */
     async listTests(courseId) {
         const params = new URLSearchParams({ select: "id,description,status", course_id: `eq.${courseId}`, limit: "5000" });
