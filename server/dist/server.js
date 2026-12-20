@@ -57,7 +57,7 @@ const rowSchema = z
     content: z.string().describe("Question text (Markdown; maths as \\( x^2 \\) or $x^2$)."),
     question_type: z.enum(["multiple_choice", "multi_select", "open_ended"]),
     difficulty: z.enum(["easy", "medium", "hard"]).optional(),
-    explanation: z.string().optional().describe('Required on multiple_choice and multi_select, new or copied: the teaching explanation with the headings Concept:, Key terms:, How to approach:, Given:, To find:, Step 1: ..., ending "Therefore, the correct answer is B. <exact option text>" (see "Explanations").'),
+    explanation: z.string().optional().describe('Required on multiple_choice and multi_select, new or copied: the teaching explanation with the headings Concept:, Key terms:, How to approach:, Given:, To find:, Step 1: ..., ending exactly "Therefore, The correct answer is B." (see "Explanations").'),
     answer_options: z.array(z.object({ text: z.string() }).loose()).describe('Options as [{"text": "..."}]; [] for open_ended.'),
     correct_answers: z.array(z.number().int()).optional().describe("Positions of the correct options, from 0. Exactly one for multiple_choice."),
     module_id: z.string().optional(),
@@ -92,6 +92,67 @@ const paperSchema = z
     paper_code: z.string().min(1).max(20).describe('The syllabus code with its variant, e.g. "0610/22" (a specimen paper\'s has none, e.g. "0266/02").'),
 })
     .describe("The past paper's details from its cover page. Every question saved in this call is tagged with them.");
+const diagnosticIdentitySchema = z.object({
+    board: z.string().min(1), qualification: z.string().min(1), subject: z.string().min(1),
+    code: z.string().min(1), tier: z.string().min(1), exam_years: z.string().min(1),
+    assessment_objectives: z.string().min(1),
+});
+const diagnosticIdentityEvidenceSchema = z.array(z.object({
+    field: z.enum(["board", "qualification", "subject", "code", "tier", "exam_years", "assessment_objectives"]),
+    page: z.number().int().min(1), quote: z.string().min(1).max(600),
+}));
+const diagnosticBlueprintQuestionsSchema = z.array(z.object({
+    key: z.string().regex(/^q([1-9]|1\d|20)$/),
+    sub_module_id: z.string().min(1), syllabus_point: z.string().min(1),
+    evidence: z.object({ page: z.number().int().min(1), quote: z.string().min(1).max(600) }).optional(),
+})).length(20);
+const diagnosticBlueprintSchema = z.object({
+    identity: diagnosticIdentitySchema,
+    identity_evidence: diagnosticIdentityEvidenceSchema.default([]),
+    questions: diagnosticBlueprintQuestionsSchema,
+});
+const savePassagesSchema = z.array(z.object({ key: z.string().min(1).max(100), content: z.string().min(1) })).max(500);
+const saveQuestionsPayloadSchema = z.object({
+    questions: z.array(rowSchema).min(1).max(2000),
+    passages: savePassagesSchema.default([]),
+    paper: paperSchema.optional(),
+});
+const reviewAnswersSchema = z.array(z.object({
+    number: z.number().int().min(1).describe("The review number, e.g. 3 for Review 3."),
+    choice: z.string().min(1).max(40).describe('The letter you chose, e.g. "Q"; every correct letter for a multi-select question, e.g. "P, S"; or "unclear".'),
+    syllabus: z.enum(["in", "out"]).describe('"in": a student of this course can answer it with only its official syllabus content. "out": it needs something beyond the syllabus (another board, a higher level or another tier, a term or method the syllabus does not list); say what in note.'),
+    note: z.string().max(1000).optional().describe("Why, when you disagree with the question, answer unclear, or judge it out of syllabus."),
+})).min(1).max(500);
+const explanationChecksSchema = z.array(z.object({
+    number: z.number().int().min(1).describe("The review number, e.g. 3 for Review 3."),
+    explanation: z.enum(["consistent", "inconsistent"]).describe('"consistent": correct from start to end, and it agrees with the key and the last line. "inconsistent": say which step in note.'),
+    reference: z.enum(["similar", "not_similar", "none"]).describe('"similar": it closely mirrors its reference question. "not_similar": it does not (say how in note). "none": it has no reference.'),
+    note: z.string().max(1000).optional().describe("Why, when the explanation is inconsistent or the question does not mirror its reference."),
+})).min(1).max(500);
+/** Parse either the original nested MCP arguments or their flat JSON-string equivalent. */
+function structuredPayload(args, jsonField, fields, schema, label) {
+    const directFields = fields.filter((field) => args[field] !== undefined && args[field] !== null);
+    let raw;
+    if (args[jsonField] !== undefined && args[jsonField] !== null) {
+        if (directFields.length)
+            throw new UserFacingError(`Send either ${jsonField} or the nested ${directFields.join(", ")} fields, not both.`);
+        try {
+            raw = JSON.parse(args[jsonField]);
+        }
+        catch {
+            throw new UserFacingError(`${jsonField} must contain valid JSON.`);
+        }
+    }
+    else {
+        raw = fields.length === 1 ? args[fields[0]] : Object.fromEntries(directFields.map((field) => [field, args[field]]));
+    }
+    const parsed = schema.safeParse(raw);
+    if (!parsed.success) {
+        const details = parsed.error.issues.slice(0, 6).map((issue) => `${issue.path.length ? issue.path.join(".") : "payload"}: ${issue.message}`);
+        throw new UserFacingError(`Invalid ${label}: ${details.join("; ")}${parsed.error.issues.length > 6 ? "; …" : ""}`);
+    }
+    return parsed.data;
+}
 const axisSchema = z
     .object({
     label: z.string().min(1).max(60).describe('Quantity and unit, e.g. "Temperature / °C".'),
@@ -844,32 +905,25 @@ export function createServer(getContext, updates) {
             "Save q1–q8 as medium and q9–q20 as hard. Use four options, one correct answer, no images or tables. Balance the correct positions five each, never repeating consecutively.",
             "Use the paper for style only. Cover the whole applicable official syllabus, construct original questions and map each to its sub-module and syllabus point.",
             "Call record_diagnostic_blueprint before saving, with the course identity and all 20 syllabus mappings. Cite official syllabus quotes when available. Missing evidence remains flagged for review.",
-            "Use Unicode maths and a conceptual paragraph followed by numbered Step 1: lines. End with 'Therefore, the correct answer is: <exact option text>'. Never refer to option letters or positions.",
+            'Use the full MCQ explanation template: Concept:, Key terms:, How to approach:, Given:, To find:, then numbered steps on separate lines. Write at least 60 words, with at least two meaningful steps for Medium and three for Hard. End exactly "Therefore, The correct answer is A." with the correct option letter. Do not mention option letters or positions in the explanation body.',
             "After saving, run both review stages for every question. Then call create_diagnostic_test with the job_code.",
         ].join("\n");
     }));
     server.registerTool("record_diagnostic_blueprint", {
         title: "Record diagnostic syllabus coverage",
-        description: "Records the course identity and the ordered syllabus mapping for all 20 diagnostic questions. Exact quotes are checked against the supplied syllabus PDF; missing evidence stays unverified.",
+        description: "Records the course identity and the ordered syllabus mapping for all 20 diagnostic questions. Exact quotes are checked against the supplied syllabus PDF; missing evidence stays unverified. If the host cannot pass nested objects or arrays, send blueprint_json as a JSON string containing identity, identity_evidence and questions, and leave those nested fields null.",
         inputSchema: {
             job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i),
-            identity: z.object({
-                board: z.string().min(1), qualification: z.string().min(1), subject: z.string().min(1),
-                code: z.string().min(1), tier: z.string().min(1), exam_years: z.string().min(1),
-                assessment_objectives: z.string().min(1),
-            }),
-            identity_evidence: z.array(z.object({
-                field: z.enum(["board", "qualification", "subject", "code", "tier", "exam_years", "assessment_objectives"]),
-                page: z.number().int().min(1), quote: z.string().min(1).max(600),
-            })).default([]),
-            questions: z.array(z.object({
-                key: z.string().regex(/^q([1-9]|1\d|20)$/),
-                sub_module_id: z.string().min(1), syllabus_point: z.string().min(1),
-                evidence: z.object({ page: z.number().int().min(1), quote: z.string().min(1).max(600) }).optional(),
-            })).length(20),
+            identity: diagnosticIdentitySchema.nullable().optional(),
+            identity_evidence: diagnosticIdentityEvidenceSchema.nullable().optional(),
+            questions: diagnosticBlueprintQuestionsSchema.nullable().optional(),
+            blueprint_json: z.string().min(2).max(2000000).nullable().optional()
+                .describe('Flat fallback for hosts that cannot send nested objects or arrays. JSON object: {"identity": {...}, "identity_evidence": [...], "questions": [...]}.'),
         },
         annotations: { destructiveHint: false, openWorldHint: false },
     }, (args) => runTool(async (ctx) => {
+        const payload = structuredPayload(args, "blueprint_json", ["identity", "identity_evidence", "questions"], diagnosticBlueprintSchema, "diagnostic blueprint");
+        const { identity, identity_evidence: identityEvidence, questions } = payload;
         await diagnosticOrg(ctx);
         const job = await findJob(ctx.config.stateDir, args.job_code);
         if (job.kind !== "diagnostic") throw new UserFacingError("This is not a diagnostic job.");
@@ -878,14 +932,14 @@ export function createServer(getContext, updates) {
         const course = await ctx.api.getCourseTree(job.course_id);
         const map = courseMap(course);
         const knownCodes = courseCodes(course.course_name);
-        if (knownCodes.length && !knownCodes.includes(args.identity.code.trim().toUpperCase()))
+        if (knownCodes.length && !knownCodes.includes(identity.code.trim().toUpperCase()))
             throw new UserFacingError("The blueprint syllabus code does not match the selected course.");
-        const keys = args.questions.map((q) => q.key);
+        const keys = questions.map((q) => q.key);
         if (new Set(keys).size !== 20 || Array.from({ length: 20 }, (_, i) => `q${i + 1}`).some((k) => !keys.includes(k)))
             throw new UserFacingError("Record exactly q1 through q20 once each.");
         const identityVerified = {};
-        for (const [field, value] of Object.entries(args.identity)) {
-            const evidence = args.identity_evidence.filter((e) => e.field === field);
+        for (const [field, value] of Object.entries(identity)) {
+            const evidence = identityEvidence.filter((e) => e.field === field);
             identityVerified[field] = false;
             for (const e of evidence) {
                 if (await diagnosticEvidence(ctx.config.stateDir, job.syllabus_pdf, e, findSource) &&
@@ -893,7 +947,7 @@ export function createServer(getContext, updates) {
             }
         }
         const blueprint = {};
-        for (const q of args.questions) {
+        for (const q of questions) {
             if (!map.subParent.has(q.sub_module_id.toLowerCase()))
                 throw new UserFacingError(`${q.key}: sub_module_id is not in the course.`);
             const verified = await diagnosticEvidence(ctx.config.stateDir, job.syllabus_pdf, q.evidence, findSource);
@@ -902,7 +956,7 @@ export function createServer(getContext, updates) {
                 throw new UserFacingError(`${q.key}: syllabus_point must be an exact phrase in the cited syllabus quote.`);
             blueprint[q.key] = { ...q, verified };
         }
-        job.blueprint = { identity: args.identity, identity_evidence: args.identity_evidence, identity_verified: identityVerified, questions: blueprint };
+        job.blueprint = { identity, identity_evidence: identityEvidence, identity_verified: identityVerified, questions: blueprint };
         await saveJob(ctx.config.stateDir, job);
         const unverified = Object.entries(identityVerified).filter(([, ok]) => !ok).map(([k]) => k);
         return `Recorded 20 syllabus mappings. ${unverified.length ? `Identity evidence remains unverified for: ${unverified.join(", ")}. ` : ""} ` +
@@ -1112,7 +1166,7 @@ export function createServer(getContext, updates) {
     }));
     server.registerTool("save_questions", {
         title: "Save single questions as drafts",
-        description: "Saves questions without parts (multiple_choice, multi_select, open_ended) to the course as drafts for the reviewer. The backend checks them; each group of up to 200 is saved all or nothing, and problems come back by key. New questions (ai_generated) belong to a job (start_job): send its job_code. Within a job, a question sent again under the same key updates its draft, so a retry after an error or time-out never makes a copy; without a job, every call creates new drafts, so after a partial save send only the questions that were not saved. " +
+        description: "Saves questions without parts (multiple_choice, multi_select, open_ended) to the course as drafts for the reviewer. The backend checks them; each group of up to 200 is saved all or nothing, and problems come back by key. New questions (ai_generated) belong to a job (start_job): send its job_code. Within a job, a question sent again under the same key updates its draft, so a retry after an error or time-out never makes a copy; without a job, every call creates new drafts, so after a partial save send only the questions that were not saved. If the host cannot pass nested objects or arrays, send payload_json as a JSON string containing questions and any passages or paper fields, and leave the nested fields null. " +
             "The server sets the tags: ai_generated questions get their sub-module name (each question needs sub_module_id) and \"table\" and \"tablebasedquestion\" when the content has a Markdown table, and \"image\" and \"imagebasedquestion\" when it has image_url, then, when they were written from a past paper and paper is sent, its month, year, paper number and paper code; pdf_mapping questions need paper and get its details as tags.",
         inputSchema: {
             course,
@@ -1120,20 +1174,23 @@ export function createServer(getContext, updates) {
                 .enum(["ai_generated", "pdf_mapping"])
                 .default("ai_generated")
                 .describe("ai_generated: new questions written from a resource PDF or a past paper. pdf_mapping: questions copied from a paper (needed for passages)."),
-            questions: z.array(rowSchema).min(1).max(2000),
-            passages: z
-                .array(z.object({ key: z.string().min(1).max(100), content: z.string().min(1) }))
-                .max(500)
-                .default([])
+            questions: z.array(rowSchema).min(1).max(2000).nullable().optional(),
+            passages: savePassagesSchema.nullable().optional()
                 .describe("Shared reading passages; questions point to one with passage_key. Only with source pdf_mapping."),
-            paper: paperSchema.optional().describe("Required with source pdf_mapping (questions copied from a past paper). With ai_generated, send it when the new questions were written from a past paper: they get its month, year, paper number and paper code after their sub-module tags (never openendedquestion). Every question in this call is tagged with these details."),
+            paper: paperSchema.nullable().optional().describe("Required with source pdf_mapping (questions copied from a past paper). With ai_generated, send it when the new questions were written from a past paper: they get its month, year, paper number and paper code after their sub-module tags (never openendedquestion). Every question in this call is tagged with these details."),
+            payload_json: z.string().min(2).max(16000000).nullable().optional()
+                .describe('Flat fallback for hosts that cannot send nested objects or arrays. JSON object: {"questions": [...], "passages": [...], "paper": {...}}. The latter two fields are optional.'),
             job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).optional().describe('The job_code start_job gave, e.g. "jb-1a2b3c". Required with source ai_generated.'),
         },
         annotations: { destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
-        if (args.passages.length && args.source !== "pdf_mapping")
+        const payload = structuredPayload(args, "payload_json", ["questions", "passages", "paper"], saveQuestionsPayloadSchema, "save_questions payload");
+        const rows = payload.questions;
+        const passages = payload.passages;
+        const paper = payload.paper;
+        if (passages.length && args.source !== "pdf_mapping")
             throw new UserFacingError("Passages can only be saved with source pdf_mapping.");
-        if (args.source === "pdf_mapping" && !args.paper)
+        if (args.source === "pdf_mapping" && !paper)
             throw new UserFacingError('Nothing saved. Questions from a past paper need paper: {kind, month, year, paper_number, paper_code} from its cover page, e.g. {"kind": "mcq", "month": "May/June", "year": "2025", "paper_number": "Paper 2", "paper_code": "0610/22"}. They become the questions\' tags.');
         // Copied questions get the paper's details; new MCQs written from a past paper get its four details
         // after their sub-module tags, never openendedquestion.
@@ -1143,17 +1200,16 @@ export function createServer(getContext, updates) {
         if (!copied && !args.job_code)
             throw new UserFacingError("Nothing saved. New questions are saved as part of a job: call start_job first (the course, the reference PDFs you read with read_pdf, and the plan), then send its job_code with every save_questions call of the job.");
         const job = args.job_code ? await findJob(ctx.config.stateDir, args.job_code) : null;
-        if (args.paper && job?.kind !== "paper")
+        if (paper && job?.kind !== "paper")
             throw new UserFacingError('Paper imports require a paper job and inventory. Call start_job with kind "paper" and record_inventory first.');
         const diagnostic = job?.kind === "diagnostic";
         const planned = job && (job.kind === "new_mcqs" || diagnostic);
-        if (diagnostic && (copied || args.paper))
+        if (diagnostic && (copied || paper))
             throw new UserFacingError("Diagnostic jobs use original questions without past-paper tags.");
         if (copied && planned)
             throw new UserFacingError(`Nothing saved. Job ${job.code} is for new questions (source ai_generated); copied questions are saved without it.`);
         const paperJob = job && job.kind === "paper" ? job : null;
-        const paperDetails = args.paper ? paperTags(copied ? args.paper : { ...args.paper, kind: "mcq" }) : [];
-        const rows = args.questions;
+        const paperDetails = paper ? paperTags(copied ? paper : { ...paper, kind: "mcq" }) : [];
         const keys = rows.map((row, i) => (paperJob ? questionNumber(keyOf(row, i)) : keyOf(row, i)));
         const diagnosticEvidenceByKey = new Map();
         if (diagnostic) {
@@ -1177,7 +1233,7 @@ export function createServer(getContext, updates) {
                 throw new UserFacingError(`Nothing saved. Record the paper's inventory first: record_inventory with job_code "${paperJob.code}".`);
             if (copied !== (paperJob.mode === "exact"))
                 throw new UserFacingError(`Nothing saved. Job ${paperJob.code} is ${paperJob.mode === "exact" ? 'an exact copy: send source "pdf_mapping"' : 'an adapted paper: its new questions are sent with source "ai_generated"'}.`);
-            if (!args.paper || JSON.stringify(paperTags({ ...args.paper, kind: paperJob.paper_kind }).slice(0, 4)) !== JSON.stringify(paperJob.paper.slice(0, 4)))
+            if (!paper || JSON.stringify(paperTags({ ...paper, kind: paperJob.paper_kind }).slice(0, 4)) !== JSON.stringify(paperJob.paper.slice(0, 4)))
                 throw new UserFacingError(`Nothing saved. Send job ${paperJob.code}'s paper details: ${paperJob.paper.slice(0, 4).join(" ")}.`);
             const numbers = paperJob.inventory.questions.map((q) => q.number);
             const stray = [...new Set(keys.filter((k) => !numbers.includes(k)))];
@@ -1254,14 +1310,14 @@ export function createServer(getContext, updates) {
             if (capacity.length)
                 throw new UserFacingError(`Nothing saved. This save does not fit job ${job.code}'s plan (${planText(job.plan)}): ${capacity.join(" ")} ${jobLine(job)}`);
         }
-        const groups = groupRows(rows, args.passages);
+        const groups = groupRows(rows, passages);
         await signedInOrg(ctx);
         const courseId = await resolveCourse(ctx, args.course);
         if (job && job.course_id !== courseId)
             throw new UserFacingError(`Nothing saved. Job ${job.code} was started for another course: send the course it was started for, or start a job for this course.`);
         const courseTree = await ctx.api.getCourseTree(courseId);
         // A past paper must be for the course's own syllabus code: refused before anything is saved.
-        const codeLine = args.paper ? courseCodeCheck(courseTree.course_name, paperDetails[3]) : null;
+        const codeLine = paper ? courseCodeCheck(courseTree.course_name, paperDetails[3]) : null;
         // The server owns the tags: whatever the AI wrote in tags_jsonb is replaced. syllabus_point is kept
         // for the review, and neither it nor reference is sent to Rigorup, which refuses unknown fields.
         const tagsFor = copied ? (row) => [...new Set([...paperDetails, ...visualTags(row)])] : generatedTagger(courseTree, rows, paperDetails);
@@ -1676,26 +1732,21 @@ export function createServer(getContext, updates) {
     }));
     server.registerTool("check_review_answers", {
         title: "Check review answers against the answer key",
-        description: "Compares your answers to the questions review_questions showed with their saved answer keys, and records your syllabus verdict for each. Lists every question where your answer differs, you answered unclear, or you judged it out of syllabus, with its title, id and key, and says what is still to check.",
+        description: "Compares your answers to the questions review_questions showed with their saved answer keys, and records your syllabus verdict for each. Lists every question where your answer differs, you answered unclear, or you judged it out of syllabus, with its title, id and key, and says what is still to check. If the host cannot pass arrays, send answers_json as a JSON string array and leave answers null.",
         inputSchema: {
             review_code: z.string().min(1).max(40).describe("The same review_code as in review_questions."),
-            answers: z
-                .array(z.object({
-                number: z.number().int().min(1).describe("The review number, e.g. 3 for Review 3."),
-                choice: z.string().min(1).max(40).describe('The letter you chose, e.g. "Q"; every correct letter for a multi-select question, e.g. "P, S"; or "unclear".'),
-                syllabus: z.enum(["in", "out"]).describe('"in": a student of this course can answer it with only its official syllabus content. "out": it needs something beyond the syllabus (another board, a higher level or another tier, a term or method the syllabus does not list); say what in note.'),
-                note: z.string().max(1000).optional().describe("Why, when you disagree with the question, answer unclear, or judge it out of syllabus."),
-            }))
-                .min(1)
-                .max(500),
+            answers: reviewAnswersSchema.nullable().optional(),
+            answers_json: z.string().min(2).max(16000000).nullable().optional()
+                .describe('Flat fallback: a JSON string containing the same array of answer objects accepted by answers.'),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
+        const answers = structuredPayload(args, "answers_json", ["answers"], reviewAnswersSchema, "review answers");
         const review = await findReview(ctx.config.stateDir, args.review_code);
         if (review.kind === "open_ended")
             throw new UserFacingError(`${review.code} reviews open-ended questions part by part: send your blind answers with answer_parts, then the marking check with check_marking.`);
         const seen = new Set();
-        for (const a of args.answers) {
+        for (const a of answers) {
             if (a.number > review.ids.length)
                 throw new UserFacingError(`${review.code} has ${review.ids.length} questions; Review ${a.number} is not one of them.`);
             if (seen.has(a.number))
@@ -1709,7 +1760,7 @@ export function createServer(getContext, updates) {
         const syllabus = {};
         const versions = {};
         const flagged = [];
-        for (const a of args.answers) {
+        for (const a of answers) {
             const tree = await ctx.api.getQuestion(review.ids[a.number - 1]);
             if (!tree || !reviewable(tree)) {
                 flagged.push(`- Review ${a.number}: it could not be opened as a multiple-choice question, so it was not checked.`);
@@ -1737,24 +1788,19 @@ export function createServer(getContext, updates) {
     }));
     server.registerTool("check_explanations", {
         title: "Record the explanation and reference check",
-        description: "Records stage 2 of the review, after check_review_answers: for each question review_questions showed with its key, whether its explanation is consistent (correct, using the question's own values, leading to the key and naming it in the last line) and whether the question really mirrors its reference question. An inconsistent explanation, or a question that does not mirror its reference, flags the question: its tests are not published until it is fixed and reviewed again.",
+        description: "Records stage 2 of the review, after check_review_answers: for each question review_questions showed with its key, whether its explanation is consistent (correct, using the question's own values, leading to the key and naming it in the last line) and whether the question really mirrors its reference question. An inconsistent explanation, or a question that does not mirror its reference, flags the question: its tests are not published until it is fixed and reviewed again. If the host cannot pass arrays, send checks_json as a JSON string array and leave checks null.",
         inputSchema: {
             review_code: z.string().min(1).max(40).describe("The same review_code as in review_questions."),
-            checks: z
-                .array(z.object({
-                number: z.number().int().min(1).describe("The review number, e.g. 3 for Review 3."),
-                explanation: z.enum(["consistent", "inconsistent"]).describe('"consistent": correct from start to end, and it agrees with the key and the last line. "inconsistent": say which step in note.'),
-                reference: z.enum(["similar", "not_similar", "none"]).describe('"similar": it closely mirrors its reference question. "not_similar": it does not (say how in note). "none": it has no reference.'),
-                note: z.string().max(1000).optional().describe("Why, when the explanation is inconsistent or the question does not mirror its reference."),
-            }))
-                .min(1)
-                .max(500),
+            checks: explanationChecksSchema.nullable().optional(),
+            checks_json: z.string().min(2).max(16000000).nullable().optional()
+                .describe('Flat fallback: a JSON string containing the same array of explanation-check objects accepted by checks.'),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
+        const checksToRecord = structuredPayload(args, "checks_json", ["checks"], explanationChecksSchema, "explanation checks");
         const review = await findReview(ctx.config.stateDir, args.review_code);
         const seen = new Set();
-        for (const c of args.checks) {
+        for (const c of checksToRecord) {
             const n = c.number;
             if (n > review.ids.length)
                 throw new UserFacingError(`${review.code} has ${review.ids.length} questions; Review ${n} is not one of them.`);
@@ -1777,7 +1823,7 @@ export function createServer(getContext, updates) {
         await signedInOrg(ctx);
         const checks = {};
         const flagged = [];
-        for (const c of args.checks) {
+        for (const c of checksToRecord) {
             const n = c.number;
             checks[n] = { explanation: c.explanation, reference: c.reference, ...(c.note?.trim() ? { note: c.note.trim() } : {}) };
             if (c.explanation === "consistent" && c.reference !== "not_similar")

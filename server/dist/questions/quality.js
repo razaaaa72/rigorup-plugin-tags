@@ -72,6 +72,7 @@ export function explanationProblems(row, who) {
     const raw = explanation.split(/\r?\n/);
     const lines = raw.map(plainLine).filter(Boolean);
     const last = lines.at(-1) ?? "";
+    const rawLast = raw.at(-1)?.trim() ?? "";
     const body = /^therefore\b/i.test(last) ? lines.slice(0, -1) : lines;
     const out = [];
     if (/why (the )?other options/i.test(explanation) || body.some((line) => /^option [a-z]\b.*\b(is|are) (incorrect|wrong)\b/i.test(line) || WRONG_OPTION.test(line)))
@@ -122,18 +123,18 @@ export function explanationProblems(row, who) {
     const words = explanation.split(/\s+/).filter(Boolean).length;
     if (words < MIN_EXPLANATION_WORDS)
         out.push(`${who}: the explanation has ${words} words; it needs at least ${MIN_EXPLANATION_WORDS}, teaching the idea to a student who knows nothing about the topic.`);
-    out.push(...lastLineProblems(row, key, last, who));
+    out.push(...lastLineProblems(row, key, last, rawLast, who));
     return out;
 }
 /** "A and C", "A, B and D". */
 const letterList = (letters) => (letters.length === 1 ? letters[0] : `${letters.slice(0, -1).join(", ")} and ${letters.at(-1)}`);
 /** The last line must be exactly "Therefore, The correct answer is B." (multi-select "... answers are A and C."). */
-function lastLineProblems(row, key, last, who) {
+function lastLineProblems(row, key, last, rawLast, who) {
     if (!key.length)
         return []; // no usable answer key: the backend refuses the row and says why
     if (row.question_type === "multiple_choice") {
         const want = `Therefore, The correct answer is ${letter(key[0])}.`;
-        const exact = /^Therefore, [Tt]he correct answer is ([A-Z])\.$/.exec(last);
+        const exact = /^Therefore, The correct answer is ([A-Z])\.$/.exec(rawLast);
         if (exact)
             return exact[1] === letter(key[0]) ? [] : [`${who}: the explanation's last line gives ${exact[1]}; the answer key is ${letter(key[0])}. Make the working, the last line and the key agree.`];
         const loose = /^therefore,?\s+the correct answer is\s+(?:option\s+)?(.*)$/i.exec(last);
@@ -146,7 +147,7 @@ function lastLineProblems(row, key, last, who) {
     }
     const keyLetters = key.map(letter);
     const want = `Therefore, The correct answers are ${letterList(keyLetters)}.`;
-    const exact = /^Therefore, [Tt]he correct answers are ([A-Z](?:(?:, | and |, and )[A-Z])*)\.$/.exec(last);
+    const exact = /^Therefore, The correct answers are ([A-Z](?:(?:, | and |, and )[A-Z])*)\.$/.exec(rawLast);
     if (!exact)
         return [`${who}: the explanation's last line must be exactly "${want}"`];
     const given = [...new Set(exact[1].match(/[A-Z]/g))].sort();

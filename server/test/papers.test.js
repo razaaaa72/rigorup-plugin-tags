@@ -20,7 +20,7 @@ import { writePdf } from "./helpers/pdf.js";
 import { startPaperFixture } from "./helpers/paper.js";
 import { findReview, letterAt, optionOrder, reviewState } from "../dist/questions/review.js";
 import { referenceAssociation } from "../dist/questions/sources.js";
-import { schemeTextVerified } from "../dist/questions/papers.js";
+import { inventoryProblems, schemeTextVerified } from "../dist/questions/papers.js";
 
 const COURSE = "11111111-1111-4111-8111-111111111111";
 const MODULE = "22222222-2222-4222-8222-222222222222";
@@ -170,6 +170,18 @@ test("an official MCQ key is verified only for a unique matching row", () => {
         { type: "open_ended", part_label: "b", rubric: scheme(1, "uploaded") },
     ] };
     assert.equal(schemeTextVerified(mixed, "2", pages), false);
+});
+
+test("standalone printed page numbers are not mistaken for question numbers", () => {
+    const questions = Array.from({ length: 21 }, (_, i) => ({ number: String(i + 1), page: i + 1, marks: 1 }));
+    const texts = new Map(questions.map((q) => [q.page, `${q.number} Question text [1]`]));
+    for (let page = 22; page <= 26; page++) {
+        const question = page - 6;
+        texts.set(page, `${page}\nDo not write\noutside the box\n${question} A real question continues here [1]`);
+    }
+    const source = { page_count: 26, pages: Array.from({ length: 26 }, (_, i) => i + 1) };
+    const result = inventoryProblems({ questions, total_marks: 21 }, source, texts);
+    assert.deepEqual(result.problems.filter((p) => /not in the inventory/.test(p)), []);
 });
 
 // ── Starting a paper job and its inventory ─────────────────────────────────────────────────────────

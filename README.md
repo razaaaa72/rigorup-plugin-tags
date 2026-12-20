@@ -90,8 +90,9 @@ Some Focused and Comprehensive tests can be published after validation.
 Use the example above or the `create_diagnostic_test` prompt. The plugin resolves the course,
 reads the supplied PDFs and records a syllabus coverage blueprint before saving 20 original,
 text-only MCQs. Questions 1–8 are Medium and 9–20 Hard. Each has four options, one correct
-answer, a concept paragraph and separate numbered steps. Correct positions occur five times
-each, with no consecutive repeats. The final explanation line contains the exact option text.
+answer, and a full beginner-friendly explanation with the required headings, at least 60 words,
+and separate numbered steps. Correct positions occur five times each, with no consecutive
+repeats. The final explanation line names the correct option letter exactly.
 
 The workflow reviews each saved question with its key hidden, checks the explanation, then
 reviews curriculum identity and coverage. Missing or uncertain syllabus evidence is reported.
@@ -99,6 +100,14 @@ An eligible Coaching or Publisher organisation gets one **draft** test with
 `is_diagnostic = true` and a 30-minute limit. The plugin never publishes diagnostics.
 An edit invalidates the affected review and requires another coverage check. A timeout during
 test creation must be checked in Teacher before retrying.
+
+Some host tool adapters cannot pass nested arrays or objects and may turn them into `null`.
+For those calls, use the flat JSON-string inputs. Send the whole blueprint object through
+`blueprint_json`, the save object through `payload_json`, the blind-review array through
+`answers_json`, and the explanation-review array through `checks_json`. Leave the matching
+nested fields `null`. The server parses and validates these strings using the same rules as
+the regular nested inputs. For example, `payload_json` should contain
+`{"questions":[...],"passages":[],"paper":null}`.
 
 The official syllabus and source identity still need academic verification. Text matching and
 AI review cannot establish factual correctness, originality or appropriate difficulty. Review

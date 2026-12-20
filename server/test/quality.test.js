@@ -166,6 +166,7 @@ test("every prompt and the skill carry the beginner-friendly explanation templat
         await prompt("import_exam_questions"),
         await prompt("import_exam_questions", { mark_scheme: "/ms.pdf" }),
         await prompt("fix_question"),
+        await prompt("create_diagnostic_test"),
         skillMarkdown(),
     ];
     for (const text of all) {
@@ -175,11 +176,21 @@ test("every prompt and the skill carry the beginner-friendly explanation templat
             assert.ok(text.includes(heading), `has ${heading}`);
         assert.match(text, /"Therefore, The correct answer is A\." with the correct letter and a full stop, nothing after it/);
         assert.match(text, /every step on its own line/);
-        assert.match(text, /never type a backslash and n into the text/);
+        assert.match(text, /never type a backslash and n into the text/i);
         assert.match(text, /Never add a "Why other options are incorrect" section/);
         assert.doesNotMatch(text, /^2\. "Why other options are incorrect:"/m);
         assert.doesNotMatch(text, /Option A is incorrect because/);
     }
+});
+
+test("diagnostic MCQs use the same full explanation format as the other MCQs", async () => {
+    const text = await prompt("create_diagnostic_test");
+    for (const heading of ["Concept:", "Key terms:", "How to approach:", "Given:", "To find:"])
+        assert.ok(text.includes(heading), `has ${heading}`);
+    assert.match(text, /at least 60 words/);
+    assert.match(text, /every step on its own line/);
+    assert.match(text, /final line is exactly "Therefore, The correct answer is A\."/);
+    assert.doesNotMatch(text, /exact correct option text/);
 });
 
 test("the syllabus PDF's version is checked: its exam years must cover the session", async () => {

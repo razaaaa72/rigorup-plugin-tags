@@ -11,6 +11,7 @@ import { UserFacingError } from "../dist/errors.js";
 import { createServer } from "../dist/server.js";
 import { diagnosticProblems, diagnosticSetProblems } from "../dist/questions/diagnostics.js";
 import { letterAt, optionOrder } from "../dist/questions/review.js";
+import { explained } from "./helpers/explained.js";
 import { writePdf } from "./helpers/pdf.js";
 
 const COURSE = "11111111-1111-4111-8111-111111111111";
@@ -53,12 +54,14 @@ function rows() {
         const answer = i % 4;
         const options = [...distractors];
         options.splice(answer, 0, correct);
+        let explanation = explained(options, [answer]);
+        if (i >= 8) explanation = explanation.replace("Therefore, The correct answer is", "Step 3: Verify the conclusion follows from the definition.\nTherefore, The correct answer is");
         return {
             key: `q${i + 1}`, title: TOPICS[i], content, question_type: "multiple_choice",
             difficulty: i < 8 ? "medium" : "hard", answer_options: options.map((text) => ({ text })),
             correct_answers: [answer], sub_module_id: MODULES[i < 8 ? 0 : 1].sub_modules[0].id,
             syllabus_point: TOPICS[i],
-            explanation: `This concept describes how a biological process works. The relevant principle helps interpret the information in the question.\n\nStep 1: Identify the biological process described.\nStep 2: Apply the relevant principle to the situation.\nStep 3: Check that the conclusion answers the question.\n\nTherefore, the correct answer is: ${correct}`,
+            explanation,
         };
     });
 }
@@ -113,7 +116,7 @@ const call = async (client, name, args) => {
     const r = await client.callTool({ name, arguments: args });
     return { ok: !r.isError, text: text(r) };
 };
-async function setup(client) {
+async function setup(client, { flat = false } = {}) {
     const paper = writePdf("paper.pdf", [["Cambridge Biology 0610/22", "Examination paper"]]);
     const quote = "Cambridge IGCSE Biology 0610 Extended 2026-2028 AO1 Knowledge";
     const syllabus = writePdf("syllabus.pdf", [[quote, ...TOPICS.map((t) => `Section: ${t} is included in this syllabus`)]]);
@@ -122,29 +125,55 @@ async function setup(client) {
     assert.ok(start.ok, start.text);
     const job = /job_code "(jb-[0-9a-f]{6})"/.exec(start.text)[1];
     const identity = { board: "Cambridge", qualification: "IGCSE", subject: "Biology", code: "0610", tier: "Extended", exam_years: "2026-2028", assessment_objectives: "AO1 Knowledge" };
-    const blueprint = await call(client, "record_diagnostic_blueprint", {
-        job_code: job, identity,
-        identity_evidence: Object.keys(identity).map((field) => ({ field, page: 1, quote })),
-        questions: rows().map((q) => ({ key: q.key, sub_module_id: q.sub_module_id, syllabus_point: q.syllabus_point,
-            evidence: { page: 1, quote: `Section: ${q.syllabus_point} is included in this syllabus` } })),
-    });
+    const identityEvidence = Object.keys(identity).map((field) => ({ field, page: 1, quote }));
+    const questions = rows().map((q) => ({ key: q.key, sub_module_id: q.sub_module_id, syllabus_point: q.syllabus_point,
+        evidence: { page: 1, quote: `Section: ${q.syllabus_point} is included in this syllabus` } }));
+    let blueprint;
+    if (flat) {
+        const malformed = await call(client, "record_diagnostic_blueprint", {
+            job_code: job, identity: null, identity_evidence: null, questions: null, blueprint_json: "{x",
+        });
+        assert.equal(malformed.ok, false);
+        assert.match(malformed.text, /blueprint_json must contain valid JSON/);
+        blueprint = await call(client, "record_diagnostic_blueprint", {
+            job_code: job, identity: null, identity_evidence: null, questions: null,
+            blueprint_json: JSON.stringify({ identity, identity_evidence: identityEvidence, questions }),
+        });
+    }
+    else {
+        blueprint = await call(client, "record_diagnostic_blueprint", { job_code: job, identity, identity_evidence: identityEvidence, questions });
+    }
     assert.ok(blueprint.ok, blueprint.text);
     return job;
 }
-test("diagnostic formatting checks exact answer text, steps, Unicode and text-only content", () => {
+test("diagnostic formatting checks the shared explanation template, steps, Unicode and text-only content", () => {
     const row = rows()[0];
     assert.deepEqual(diagnosticProblems(row, "q1"), []);
     for (const content of ["x^2", "$12", "\\frac{1}{2}", "<math>x</math>", "�", "| a | b |\n| --- | --- |"])
         assert.ok(diagnosticProblems({ ...row, content }, "q1").length, content);
     assert.ok(diagnosticProblems({ ...row, image_url: "https://example.test/image.png" }, "q1").length);
-    assert.ok(diagnosticProblems({ ...row, explanation: row.explanation.replace("Therefore, the correct answer is:", "Therefore, the correct answer is: A.") }, "q1").length);
+    assert.ok(diagnosticProblems({ ...row, explanation: row.explanation.replace("Therefore, The correct answer is A.", "Therefore, The correct answer is B.") }, "q1").length);
     assert.ok(diagnosticProblems({ ...row, explanation: row.explanation.replace("Step 2:", "Option A is correct. Step 2:") }, "q1").length);
     assert.ok(diagnosticProblems({ ...row, correct_answers: [] }, "q1").length);
     assert.ok(diagnosticProblems({ ...row, answer_options: [{ text: "same" }, { text: "same" }] }, "q1").length);
 });
 
+test("diagnostic explanations use the full MCQ template and reject the compact screenshot format", () => {
+    const row = rows()[0];
+    const compact = {
+        ...row,
+        explanation: "Step 1: Identify the sampling method. Step 2: People are selected because they are available. Therefore, the correct answer is: Opportunity sampling.",
+    };
+    const problems = diagnosticProblems(compact, "q1").join("\n");
+    assert.match(problems, /Concept:/);
+    assert.match(problems, /each step on its own line/);
+    assert.match(problems, /at least 60/);
+    assert.match(problems, /last line must be exactly/);
+    assert.deepEqual(diagnosticProblems(row, "q1"), []);
+});
+
 test("diagnostics enforce the complete blueprint and reject ineligible organisations", async () => {
-    const { ctx, hooks } = fake();
+    const { ctx, hooks, stored } = fake();
     const client = await connect(ctx);
     hooks.orgType = "school";
     const denied = await call(client, "start_diagnostic_job", { course: COURSE, paper_pdf: "/unused.pdf" });
@@ -152,6 +181,14 @@ test("diagnostics enforce the complete blueprint and reject ineligible organisat
     assert.match(denied.text, /Coaching and Publisher/);
     hooks.orgType = "publisher";
     const job = await setup(client);
+    const screenshotStyle = await call(client, "save_questions", {
+        course: COURSE, job_code: job,
+        questions: [{ ...rows()[0], explanation: "Step 1: Identify the sampling method. Step 2: People are selected because they are available. Therefore, the correct answer is: Opportunity sampling." }],
+    });
+    assert.equal(screenshotStyle.ok, false);
+    assert.match(screenshotStyle.text, /explanation misses Concept:/);
+    assert.match(screenshotStyle.text, /explanation has \d+ words; it needs at least 60/);
+    assert.equal(stored.size, 0);
     const noBlueprintMatch = await call(client, "save_questions", { course: COURSE, job_code: job, questions: [{ ...rows()[0], syllabus_point: "Invented point" }] });
     assert.equal(noBlueprintMatch.ok, false);
     assert.match(noBlueprintMatch.text, /recorded blueprint/);
@@ -177,7 +214,8 @@ test("20 reviewed questions create one draft diagnostic with correct contract; e
         const code = /review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1];
         const answers = ids.map((id, i) => ({ number: i + 1, choice: unclear && i === 0 ? "unclear" : letterAt(optionOrder(id, 4).indexOf(stored.get(id).correct_answers[0])), syllabus: "in", ...(unclear && i === 0 ? { note: "Unclear." } : {}) }));
         assert.ok((await call(client, "review_questions", { review_code: code })).ok);
-        assert.ok((await call(client, "check_review_answers", { review_code: code, answers })).ok);
+        const answerCheck = await call(client, "check_review_answers", { review_code: code, answers });
+        assert.ok(answerCheck.ok, answerCheck.text);
         assert.ok((await call(client, "check_explanations", { review_code: code, checks: ids.map((_, i) => ({ number: i + 1, explanation: "consistent", reference: "none" })) })).ok);
         return code;
     };
@@ -216,6 +254,61 @@ test("20 reviewed questions create one draft diagnostic with correct contract; e
     assert.match((await call(client, "create_diagnostic_test", { job_code: job })).text, /already created/);
     assert.equal(sent.tests.length, 1);
     assert.equal((await call(client, "create_tests", { course: COURSE, set_codes: [/"(qs-[0-9a-f]{6})"/.exec(first.text)[1]] })).ok, false);
+});
+
+test("flat JSON payloads support diagnostic blueprint, save and both review stages", async () => {
+    const { ctx, stored, sent } = fake();
+    const client = await connect(ctx);
+    const job = await setup(client, { flat: true });
+    const malformed = await call(client, "save_questions", {
+        course: COURSE, job_code: job, questions: null, payload_json: JSON.stringify({ questions: [] }),
+    });
+    assert.equal(malformed.ok, false);
+    assert.match(malformed.text, /Invalid save_questions payload/);
+    assert.equal(stored.size, 0);
+    const saved = await call(client, "save_questions", {
+        course: COURSE, job_code: job, questions: null, passages: null, paper: null,
+        payload_json: JSON.stringify({ questions: rows() }),
+    });
+    assert.ok(saved.ok, saved.text);
+    assert.equal(stored.size, 20);
+    const reviewCode = /review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1];
+    assert.ok((await call(client, "review_questions", { review_code: reviewCode })).ok);
+    const ids = [...stored.keys()];
+    const answers = ids.map((id, i) => ({
+        number: i + 1,
+        choice: letterAt(optionOrder(id, 4).indexOf(stored.get(id).correct_answers[0])),
+        syllabus: "in",
+    }));
+    const malformedAnswers = await call(client, "check_review_answers", {
+        review_code: reviewCode, answers: null, answers_json: "[x",
+    });
+    assert.equal(malformedAnswers.ok, false);
+    assert.match(malformedAnswers.text, /answers_json must contain valid JSON/);
+    const answered = await call(client, "check_review_answers", {
+        review_code: reviewCode, answers: null, answers_json: JSON.stringify(answers),
+    });
+    assert.ok(answered.ok, answered.text);
+    const malformedChecks = await call(client, "check_explanations", {
+        review_code: reviewCode, checks: null, checks_json: "[]",
+    });
+    assert.equal(malformedChecks.ok, false);
+    assert.match(malformedChecks.text, /Invalid explanation checks/);
+    const explained = await call(client, "check_explanations", {
+        review_code: reviewCode, checks: null,
+        checks_json: JSON.stringify(ids.map((_, i) => ({ number: i + 1, explanation: "consistent", reference: "none" }))),
+    });
+    assert.ok(explained.ok, explained.text);
+    const coverage = await call(client, "check_diagnostic_blueprint", {
+        job_code: job, identity: "matches", coverage: "adequate", official_source: "confirmed_by_reviewer",
+        note: "Reviewed identity and coverage against the supplied official syllabus.",
+    });
+    assert.ok(coverage.ok, coverage.text);
+    const created = await call(client, "create_diagnostic_test", { job_code: job });
+    assert.ok(created.ok, created.text);
+    assert.equal(sent.tests.length, 1);
+    assert.equal(sent.tests[0].time_limit_minutes, 30);
+    assert.equal(sent.tests[0].test_data.questionOrder.length, 20);
 });
 
 test("stored diagnostic distribution checks unique IDs, ordered difficulty and answer balance", () => {

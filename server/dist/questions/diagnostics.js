@@ -1,4 +1,5 @@
 import { comparable, pageText } from "./sources.js";
+import { explanationProblems } from "./quality.js";
 
 export const DIAGNOSTIC_COUNT = 20;
 export const DIAGNOSTIC_MINUTES = 30;
@@ -13,8 +14,8 @@ export function diagnosticProblems(row, key) {
     if (!n) return [`${key}: diagnostic keys must be q1 through q20.`];
     if ((row.question_type ?? row.type) !== "multiple_choice") out.push(`${key}: use a single-answer MCQ.`);
     if (row.difficulty !== diagnosticDifficulty(n)) out.push(`${key}: difficulty must be ${diagnosticDifficulty(n)}.`);
-    if (!String(row.title ?? "").trim() || !String(row.content ?? "").trim() || !String(row.explanation ?? "").trim())
-        out.push(`${key}: title, question text and explanation must be nonempty.`);
+    if (!String(row.title ?? "").trim() || !String(row.content ?? "").trim())
+        out.push(`${key}: title and question text must be nonempty.`);
     const options = Array.isArray(row.answer_options) ? row.answer_options.map((o) => String(o?.text ?? "")) : [];
     if (options.length !== 4 || options.some((s) => !s.trim()) || new Set(options.map((s) => s.trim().toLowerCase())).size !== 4)
         out.push(`${key}: give four distinct, nonempty options.`);
@@ -34,8 +35,7 @@ export function diagnosticProblems(row, key) {
         out.push(`${key}: do not use all or none of the above.`);
     const explanation = String(row.explanation ?? "");
     const lines = explanation.trim().split(/\r?\n/);
-    const expected = `Therefore, the correct answer is: ${options[correct] ?? ""}`;
-    if (lines.at(-1) !== expected) out.push(`${key}: final explanation line must match the exact correct option text.`);
+    out.push(...explanationProblems({ ...row, question_type: "multiple_choice" }, key));
     const steps = lines.filter((l) => /^\s*Step\s+\d+\s*:/i.test(l));
     if (steps.length < (n <= 8 ? 2 : 3) || steps.some((s, i) => !new RegExp(`^\\s*Step\\s+${i + 1}\\s*:\\s*\\S`, "i").test(s)))
         out.push(`${key}: number the explanation steps in sequence on separate lines, with content.`);

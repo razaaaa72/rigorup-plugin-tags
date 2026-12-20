@@ -134,7 +134,7 @@ export function inventoryProblems({ questions, total_marks }, source, texts) {
         for (const q of questions.filter((x) => Number(x.page) === p))
             if (!new RegExp(`(^|\\n)\\s*${questionNumber(q.number).replace(/[^0-9a-z]/g, "")}(?![\\d.])`, "i").test(text))
                 problems.push(`Question ${q.number} is not at the start of a line on page ${p}: check its page.`);
-        for (const m of text.matchAll(/(?:^|\n)\s*(\d{1,3})\s+(?=[A-Z(])/g)) {
+        for (const m of text.matchAll(/(?:^|\r?\n)[ \t]*(\d{1,3})[ \t]+(?=[A-Z(])/g)) {
             const n = m[1];
             if (!numbers.includes(n) && Number(n) >= 1 && Number(n) <= maxNumber + 5)
                 problems.push(`question ${n} is on page ${p} but not in the inventory.`);

@@ -168,7 +168,8 @@ test('the last line is exactly "Therefore, The correct answer is B." and multi-s
     const row = (explanation, type = "multiple_choice", correct = [1]) => ({ question_type: type, answer_options: OPTIONS.map((t) => ({ text: t })), correct_answers: correct, explanation });
     const body = explained(OPTIONS, [1]).split("\n").slice(0, -1).join("\n");
     assert.deepEqual(explanationProblems(row(`${body}\nTherefore, The correct answer is B.`), "q1"), []);
-    assert.deepEqual(explanationProblems(row(`${body}\n**Therefore, the correct answer is B.**`), "q1"), []);
+    assert.match(explanationProblems(row(`${body}\nTherefore, the correct answer is B.`), "q1").join("\n"), /must be exactly "Therefore, The correct answer is B\."/);
+    assert.match(explanationProblems(row(`${body}\n**Therefore, The correct answer is B.**`), "q1").join("\n"), /must be exactly "Therefore, The correct answer is B\."/);
     const withText = explanationProblems(row(`${body}\nTherefore, the correct answer is B. Oxygen`), "q1").join("\n");
     assert.match(withText, /must be exactly "Therefore, The correct answer is B\."/);
     assert.match(explanationProblems(row(`${body}\nTherefore, The correct answer is b.`), "q1").join("\n"), /capital letter/);
