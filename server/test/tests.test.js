@@ -286,11 +286,23 @@ test("a test's data lists its questions by topic with their marks, as the Teache
 
 // ── Topic PDF: four focused tests ─────────────────────────────────────────────────────────────
 
+test("create_tests leaves the four Focused tests as drafts unless publication is explicitly requested", async () => {
+    const { ctx, sent } = fakeContext({ bank: bankOf(15, 18, 22) });
+    const client = await connect(ctx);
+    const code = await saveAndReview(client, { questions: [mcq("q1"), mcq("q2"), mcq("q3")] });
+    const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code] } }));
+    assert.equal(sent.inserts.length, 4);
+    assert.equal(sent.publishes.length, 0);
+    assert.equal(sent.inserts.every((row) => row.status === "draft"), true);
+    assert.match(out, /Draft \(not published\): Easy - Experiments - Sub Module/);
+    assert.match(out, /publication was not requested/);
+});
+
 test("a topic PDF's questions give four published focused tests for their sub-module, picked like the dashboard", async () => {
     const { ctx, sent } = fakeContext({ bank: bankOf(15, 18, 22) });
     const client = await connect(ctx);
     const code = await saveAndReview(client, { questions: [mcq("q1"), mcq("q2"), mcq("q3")] });
-    const result = await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code] } });
+    const result = await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code], publish: true } });
     const out = text(result);
     assert.ok(!result.isError, out);
     assert.deepEqual(sent.picks, [
@@ -319,7 +331,7 @@ test("every test row has the fields the dashboard writes, and is saved as a draf
     const { ctx, sent } = fakeContext({ bank: bankOf(10, 10, 10) });
     const client = await connect(ctx);
     const code = await saveAndReview(client, { questions: [mcq("q1")] });
-    await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code] } });
+    await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code], publish: true } });
     const row = sent.inserts[0];
     assert.equal(row.course_id, COURSE);
     assert.equal(row.mode, "normal");
@@ -405,7 +417,7 @@ test("55 new MCQs from a past paper give one published comprehensive test, Pract
     const client = await connect(ctx);
     const questions = Array.from({ length: 10 }, (_, i) => mcq(`q${i + 1}`, { difficulty: ["easy", "medium", "hard"][i % 3] }));
     const code = await saveAndReview(client, { questions, paper: PAPER });
-    const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code] } }));
+    const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code], publish: true } }));
     assert.equal(sent.picks.length, 0);
     assert.equal(sent.inserts.length, 1);
     const row = sent.inserts[0];
@@ -446,7 +458,7 @@ test("a copied past paper saved in two calls gives one comprehensive test named 
     assert.match(await refusal(client, "create_tests", { course: COURSE, set_codes: codes }) ?? "", /Finish the review first/);
     await reviewWritten(client, first);
     await reviewWritten(client, second);
-    const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: codes } }));
+    const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: codes, publish: true } }));
     assert.equal(sent.inserts.length, 1);
     const row = sent.inserts[0];
     assert.equal(row.description, "May/June 2025 Paper 2 0266/22");

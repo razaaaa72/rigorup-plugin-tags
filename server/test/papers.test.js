@@ -553,7 +553,7 @@ test("an exact import uses the official scheme only when one was given, and is r
     assert.equal(unreviewed.ok, false);
     assert.match(unreviewed.text, /Finish the review first/);
     await reviewPaper(client, rv);
-    const made = await call(client, "create_tests", { course: COURSE, set_codes: [set] });
+    const made = await call(client, "create_tests", { course: COURSE, set_codes: [set], publish: true });
     assert.ok(made.ok, made.text);
     assert.match(made.text, /Published: May\/June 2025 Paper 4 0610\/42/, "a passage question no longer stops the test");
     assert.equal(sent.publishes.length, 1);

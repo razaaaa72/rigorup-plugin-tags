@@ -6,7 +6,7 @@ import { SignedOutError, UserFacingError } from "./errors.js";
 import { createQuestionsPrompt, diagnosticPrompt, fixQuestionPrompt, importExamPrompt, SERVER_INSTRUCTIONS } from "./guidance.js";
 import { cropPdf, MAX_PAGES_TEXT_ONLY, MAX_PAGES_WITH_IMAGES, readPdf } from "./pdf/reader.js";
 import { drawPicture, MAX_SVG_LENGTH } from "./pictures/draw.js";
-import { explanationSheet, findReview, judge, picturePreview, pictureLinks, questionVersion, recordReview, REVIEW_PAGE, REVIEW_TYPES, reviewSheet, reviewState, reviewSummary, syllabusCount, voidReviews, writtenParts, writtenSheet } from "./questions/review.js";
+import { explanationSheet, findReview, judge, picturePreview, pictureLinks, questionVersion, recordReview, reopenExplanationReview, REVIEW_PAGE, REVIEW_TYPES, reviewSheet, reviewState, reviewSummary, syllabusCount, voidReviews, writtenParts, writtenSheet } from "./questions/review.js";
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
 import { addTests, findSets, recordSet, setKind, setsForJob } from "./questions/sets.js";
 import { diagnosticEvidence, diagnosticPlan, diagnosticProblems, diagnosticSetProblems, DIAGNOSTIC_MINUTES } from "./questions/diagnostics.js";
@@ -17,7 +17,7 @@ import { compactNumbers, inventoryProblems, labelTokens, paperTypeProblems, ques
 import { courseCodeCheck, courseCodes } from "./questions/syllabus.js";
 import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questions/tags.js";
 import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, nextPracticeNumber, pastPaperName, pickProblem, practiceName, testRow, topicNode } from "./questions/tests.js";
-export const VERSION = "0.9.0";
+export const VERSION = "0.9.1";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -1786,6 +1786,31 @@ export function createServer(getContext, updates) {
         out.push("", await reviewSummary(ctx.config.stateDir, review, verdicts, syllabus, {}, versions));
         return out.join("\n");
     }));
+    server.registerTool("reopen_explanation_review", {
+        title: "Reopen saved explanation checks",
+        description: "Reopens Stage 2 for a completed multiple-choice review when the saved questions have not changed. Preserves blind answers and syllabus verdicts, clears only earlier explanation/reference checks, and changes no Rigorup question. Then call review_questions to inspect the current saved explanations and check_explanations to record fresh verdicts. Cannot reopen open-ended reviews or reviews with stale question content.",
+        inputSchema: {
+            review_code: z.string().min(1).max(40).describe("The review_code returned when the questions were saved."),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        const review = await findReview(ctx.config.stateDir, args.review_code);
+        if (review.kind === "open_ended")
+            throw new UserFacingError(`Review ${review.code} is for open-ended questions. Use its part-by-part marking review instead.`);
+        const state = reviewState(review);
+        if (!review.stage2 || state.answers.length)
+            throw new UserFacingError(`Review ${review.code} has not finished its blind-answer stage. Continue with review_questions and check_review_answers first.`);
+        if (state.explanations.length)
+            throw new UserFacingError(`Review ${review.code} already has explanation checks to finish. Continue with review_questions and check_explanations.`);
+        await signedInOrg(ctx);
+        for (let n = 1; n <= review.ids.length; n++) {
+            const tree = await ctx.api.getQuestion(review.ids[n - 1]);
+            if (!tree || !reviewable(tree) || !review.versions?.[n] || review.versions[n] !== questionVersion(tree))
+                throw new UserFacingError(`Review ${n} changed since the blind answer, or no longer has a saved version. Run the blind review again before checking its explanation.`);
+        }
+        await reopenExplanationReview(ctx.config.stateDir, review.code, review.versions);
+        return `Stage 2 of review ${review.code} was reopened for ${review.ids.length} multiple-choice questions. Earlier explanation and reference verdicts were cleared, while blind answers were preserved. No question was changed. Call review_questions with review_code "${review.code}" (from 1), inspect the saved explanations, then call check_explanations for every question.`;
+    }));
     server.registerTool("check_explanations", {
         title: "Record the explanation and reference check",
         description: "Records stage 2 of the review, after check_review_answers: for each question review_questions showed with its key, whether its explanation is consistent (correct, using the question's own values, leading to the key and naming it in the last line) and whether the question really mirrors its reference question. An inconsistent explanation, or a question that does not mirror its reference, flags the question: its tests are not published until it is fixed and reviewed again. If the host cannot pass arrays, send checks_json as a JSON string array and leave checks null.",
@@ -2064,7 +2089,7 @@ export function createServer(getContext, updates) {
     }));
     server.registerTool("create_tests", {
         title: "Make the tests of saved questions",
-        description: "Makes and publishes the tests of questions saved in this chat, by the academic team's rules, from the question set codes the save tools gave. " +
+        description: "Makes the tests of questions saved in this chat as drafts by default, by the academic team's rules, from the question set codes the save tools gave. Set publish to true only when publication is explicitly intended. Tests with unresolved review or paper issues remain drafts even when publish is true. " +
             "Topic PDF questions: the four Focused tests of each of their sub-modules, picked from the course's whole question bank like the Teacher dashboard's Create New Test (MCQ, 100% on the sub-module): " +
             "Easy (10 easy, 5 min), Medium (10 medium, 10 min), Hard (10 hard, 20 min), Mixed (4 easy, 6 medium, 10 hard, 35 min), named \"Easy - <sub-module> - Sub Module\"; a test the bank cannot fill exactly is not made, and one whose name exists is skipped. " +
             "An adapted past paper: one Comprehensive test of all its questions in the paper's order, 60 minutes, \"Practice Paper N (Px)\". " +
@@ -2077,6 +2102,7 @@ export function createServer(getContext, updates) {
                 .min(1)
                 .max(30)
                 .describe("The question set codes of this job's saves (one per save call), in the order saved."),
+            publish: z.boolean().default(false).describe("Leave all eligible tests as drafts unless true. Set true only when publication is explicitly requested."),
         },
         annotations: { destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
@@ -2214,7 +2240,7 @@ export function createServer(getContext, updates) {
                 return { problem: `${topicless.length} of its questions ${topicless.length === 1 ? "has" : "have"} no module or sub-module` };
             return { trees: ids.map((id) => byId.get(id)) };
         };
-        /** Saves a test as a draft, then publishes it unless there is a reason to leave it for a person. */
+        /** Saves a test as a draft and publishes it only when requested and no review issue requires a draft. */
         const make = async ({ name, type, minutes, trees, draftReasons }) => {
             const testData = buildTestData(trees, courseId);
             const { id } = await ctx.api.insertTest(testRow({ course, courseId, name, type, minutes, testData, profile, now }));
@@ -2223,6 +2249,10 @@ export function createServer(getContext, updates) {
             const what = `${name} (${trees.length} question${trees.length === 1 ? "" : "s"}, ${minutes} minutes)`;
             if (draftReasons.length) {
                 lines.push(`- Draft (not published): ${what}. Why: ${draftReasons.join(" ")} A person checks it and publishes it on the Teacher dashboard.`);
+                return;
+            }
+            if (!args.publish) {
+                lines.push(`- Draft (not published): ${what}. Why: publication was not requested. Set publish:true only when publication is explicitly intended.`);
                 return;
             }
             try {
@@ -2327,8 +2357,10 @@ export function createServer(getContext, updates) {
         }
         const heading = { topic: "Focused tests", practice: "Comprehensive test (new MCQs from a past paper)", past_paper: "Comprehensive test (copied past paper)" }[kind];
         const out = [`${heading}: ${made.length} made.`, ...lines];
-        if (made.length)
-            out.push("", "Published tests are live: teachers can assign them now. A draft waits on the course's Tests tab for a person to check and publish it.");
+        if (lines.some((line) => line.startsWith("- Published:")))
+            out.push("", "Tests marked Published are live: teachers can assign them now.");
+        if (lines.some((line) => line.startsWith("- Draft (not published):")))
+            out.push("", "Draft tests wait on the course's Tests tab for a person to check and publish them.");
         return out.join("\n");
     }));
     server.registerPrompt("create_diagnostic_test", {

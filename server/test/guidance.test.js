@@ -97,6 +97,13 @@ test("every save of multiple-choice questions is followed by the review in the s
     assert.match(SERVER_INSTRUCTIONS, /review_code/);
 });
 
+test("test publication requires an explicit request and explanation checks can be reopened safely", () => {
+    assert.match(SERVER_INSTRUCTIONS, /publication is explicitly requested with publish:true/);
+    assert.match(skillMarkdown(), /reopen_explanation_review/);
+    assert.match(skillMarkdown(), /Only set publish:true when publication was explicitly requested/);
+    assert.match(skillMarkdown(), /unresolved review, inventory, or scheme issues stays a draft/);
+});
+
 test("every question must be inside the exact course's syllabus, checked against the syllabus PDF when one is given", async () => {
     const all = [await prompt("create_questions"), await prompt("import_exam_questions"), await prompt("import_exam_questions", { mark_scheme: "/ms.pdf" }), skillMarkdown()];
     for (const text of all) {

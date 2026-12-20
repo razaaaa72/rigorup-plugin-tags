@@ -69,6 +69,26 @@ export async function findReview(stateDir, code) {
         throw new UserFacingError(`No review ${wanted} on this computer. Use the review_code that save_questions gave.`);
     return review;
 }
+/** Clears only completed MCQ Stage 2 verdicts, after its caller verifies the saved questions are unchanged. */
+export async function reopenExplanationReview(stateDir, code, expectedVersions) {
+    const wanted = String(code).trim().toLowerCase();
+    const reviews = await readAll(stateDir);
+    const review = reviews.find((r) => r.code === wanted);
+    if (!review)
+        throw new UserFacingError(`No review ${wanted} on this computer. Use the review_code that save_questions gave.`);
+    if (review.kind === "open_ended")
+        throw new UserFacingError(`Review ${wanted} is for open-ended questions. Use its part-by-part marking review instead.`);
+    const state = reviewState(review);
+    if (!review.stage2 || state.answers.length)
+        throw new UserFacingError(`Review ${wanted} has not finished its blind-answer stage. Continue with review_questions and check_review_answers first.`);
+    if (state.explanations.length)
+        throw new UserFacingError(`Review ${wanted} already has explanation checks to finish. Continue with review_questions and check_explanations.`);
+    if (!expectedVersions || review.ids.some((_, i) => review.versions?.[i + 1] !== expectedVersions[i + 1]))
+        throw new UserFacingError(`Review ${wanted} changed while Stage 2 was being reopened. Check the question versions again before retrying.`);
+    review.checks = {};
+    await writeAll(stateDir, reviews);
+    return review;
+}
 /** The verdict of a second-stage check that flags its question. */
 const checkFlag = (check) => Boolean(check) && (check.parts
     ? check.reference === "not_similar" || Object.values(check.parts).some((p) => p.verdict !== "agree")

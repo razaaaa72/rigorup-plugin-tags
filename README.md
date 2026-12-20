@@ -4,7 +4,7 @@ Create questions, import past papers and build diagnostic drafts with your own A
 Focused and Comprehensive tests.
 Works on Windows and Mac.
 
-This is the Rigorup plugin 0.4.0 with these changes:
+This is the Rigorup plugin 0.9.1 with these changes:
 
 - **The plugin tags every question by the academic team's rules** (see [Tags](#tags)).
 - **A past paper keeps its own format** (0.9.0): every question and part is accounted for, and by
@@ -21,7 +21,10 @@ This is the Rigorup plugin 0.4.0 with these changes:
   saved MCQ in or out of the syllabus (see [Syllabus checks](#syllabus-checks)).
 - **The AI makes the job's tests after the review**: four Focused tests per sub-module for a topic
   PDF, a "Practice Paper N (Px)" for an adapted paper, and a test named by the paper's details for
-  an exact copy (see [Tests](#tests)).
+  an exact copy. Tests stay drafts unless publication is explicitly requested, and unresolved checks
+  always keep them as drafts (see [Tests](#tests)).
+- **Saved MCQ explanations can be safely re-reviewed**: Stage 2 checks can be reopened only after
+  confirming the saved questions are unchanged (see [Review after saving](#review-after-saving)).
 - **Questions meet the Question Bank Quality Standards**: new MCQs are made as a job whose plan
   (50 questions, 14/16/20, at least 3 picture and 3 table questions, at least 60% mirroring a
   reference question) is checked across all its saves; every reference is checked in the PDF
@@ -316,6 +319,11 @@ Every disagreement is flagged. The AI fixes a new or adapted question it wrote a
 it never changes a copied question or an official mark scheme to match its own answer. A flag left
 keeps the paper's test as a draft, and blocks Focused tests.
 
+For a completed multiple-choice review, `reopen_explanation_review` can clear prior Stage 2 verdicts
+and show the current saved explanations again. It confirms each question still matches the version
+used for its blind answer. It preserves blind answers and syllabus judgments, and it cannot reopen
+open-ended reviews or questions that changed.
+
 Limits: the review runs in the chat that wrote the questions, so it is a careful self-check rather
 than a fully independent one. A person still checks every draft before it is published.
 The reviews are kept on this computer in `.rigorup-mcp/reviews.json` in your home folder.
@@ -323,8 +331,9 @@ The reviews are kept on this computer in `.rigorup-mcp/reviews.json` in your hom
 ## Tests
 
 When the review is finished, the AI calls `create_tests` with the question set codes its saves gave
-(`qs-…`, one per save). The plugin makes the tests by the academic team's rules, in the format the
-Teacher dashboard saves, and publishes them:
+(`qs-…`, one per save). The plugin creates tests as drafts by default, in the format the Teacher
+dashboard saves. Publication requires `publish: true` and an explicit request to publish. Unresolved
+review or paper checks keep tests as drafts even when publication is requested:
 
 | The job | Tests made |
 |---|---|
@@ -345,8 +354,8 @@ Safety checks:
 - A paper's test is made once: the same question sets, or a name already in the course, are refused.
 - Questions with a reading passage can be in a comprehensive test: each shows its own passage, as
   in tests the dashboard makes.
-- Tests are published while their questions are still drafts in the Question database, as on the
-  dashboard: students see them as soon as a teacher assigns the test.
+- Once explicitly published, tests use the Teacher dashboard's regular publication behavior. The
+  question drafts and test publication are separate states.
 
 The question sets are kept on this computer in `.rigorup-mcp/sets.json` in your home folder, so make
 the tests in the same chat and on the same computer as the save.

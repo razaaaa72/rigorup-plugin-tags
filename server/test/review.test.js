@@ -183,6 +183,58 @@ test("the two-stage review reads rubric.model_answer without invalidating its sa
     assert.ok(!checked.isError, text(checked));
 });
 
+test("a completed multiple-choice explanation review can be reopened and reads the current saved explanation", async () => {
+    const { ctx, stored } = fakeContext();
+    const client = await connect(ctx);
+    const { code } = await saveThree(client);
+    for (const tree of stored.values()) {
+        if (tree.type !== "multiple_choice") continue;
+        tree.rubric = { model_answer: tree.explanation };
+        delete tree.explanation;
+    }
+    const blind = text(await client.callTool({ name: "review_questions", arguments: { review_code: code } }));
+    const right = lettersFor(blind, "Sulfur dioxide");
+    const answers = [1, 2, 3].map((number) => ({ number, choice: right[number], syllabus: "in" }));
+    await client.callTool({ name: "check_review_answers", arguments: { review_code: code, answers } });
+    await client.callTool({
+        name: "check_explanations",
+        arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar" })) },
+    });
+
+    const reopened = await client.callTool({ name: "reopen_explanation_review", arguments: { review_code: code } });
+    assert.ok(!reopened.isError, text(reopened));
+    assert.match(text(reopened), /Stage 2.*reopened/i);
+    const sheet = text(await client.callTool({ name: "review_questions", arguments: { review_code: code } }));
+    assert.match(sheet, /Explanation:\nConcept:/);
+    assert.doesNotMatch(sheet, /Review .* is finished/);
+    const checked = await client.callTool({
+        name: "check_explanations",
+        arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar" })) },
+    });
+    assert.ok(!checked.isError, text(checked));
+    assert.match(text(checked), /Review finished/);
+});
+
+test("reopening an explanation review refuses questions changed since their saved review", async () => {
+    const { ctx, stored } = fakeContext();
+    const client = await connect(ctx);
+    const { code } = await saveThree(client);
+    const blind = text(await client.callTool({ name: "review_questions", arguments: { review_code: code } }));
+    const right = lettersFor(blind, "Sulfur dioxide");
+    const answers = [1, 2, 3].map((number) => ({ number, choice: right[number], syllabus: "in" }));
+    await client.callTool({ name: "check_review_answers", arguments: { review_code: code, answers } });
+    await client.callTool({
+        name: "check_explanations",
+        arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar" })) },
+    });
+    const first = [...stored.values()].find((tree) => tree.type === "multiple_choice");
+    first.rubric = { model_answer: "Changed after review" };
+
+    const reopened = await client.callTool({ name: "reopen_explanation_review", arguments: { review_code: code } });
+    assert.ok(reopened.isError, text(reopened));
+    assert.match(text(reopened), /changed since.*review|review.*again/i);
+});
+
 test("check_review_answers compares each answer with the key and flags disagreements and unclear questions", async () => {
     const { ctx } = fakeContext();
     const client = await connect(ctx);
