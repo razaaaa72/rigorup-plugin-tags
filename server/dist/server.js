@@ -9,10 +9,11 @@ import { drawPicture, MAX_SVG_LENGTH } from "./pictures/draw.js";
 import { findReview, judge, picturePreview, pictureLinks, recordReview, REVIEW_PAGE, REVIEW_TYPES, reviewSheet, reviewState, reviewSummary, syllabusCount } from "./questions/review.js";
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
 import { addTests, findSets, recordSet, setKind } from "./questions/sets.js";
+import { courseMap, distributionLine, duplicateProblems, explanationProblems, mappingProblems, referenceCheck, rowMathsProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
 import { courseCodeCheck } from "./questions/syllabus.js";
 import { generatedTags, paperTags, withTreeTags } from "./questions/tags.js";
 import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, nextPracticeNumber, pastPaperName, pickProblem, practiceName, testRow, topicNode } from "./questions/tests.js";
-export const VERSION = "0.7.0";
+export const VERSION = "0.8.0";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -52,7 +53,7 @@ const rowSchema = z
     content: z.string().describe("Question text (Markdown; maths as \\( x^2 \\) or $x^2$)."),
     question_type: z.enum(["multiple_choice", "multi_select", "open_ended"]),
     difficulty: z.enum(["easy", "medium", "hard"]).optional(),
-    explanation: z.string().optional(),
+    explanation: z.string().optional().describe('Required on multiple_choice and multi_select, new or copied: the teaching explanation with the headings Concept:, Key terms:, How to approach:, Given:, To find:, Step 1: ..., ending "Therefore, the correct answer is B. <exact option text>" (see "Explanations").'),
     answer_options: z.array(z.object({ text: z.string() }).loose()).describe('Options as [{"text": "..."}]; [] for open_ended.'),
     correct_answers: z.array(z.number().int()).optional().describe("Positions of the correct options, from 0. Exactly one for multiple_choice."),
     module_id: z.string().optional(),
@@ -62,6 +63,7 @@ const rowSchema = z
     image_url: z.string().optional().describe("A link returned by crop_pdf_picture or draw_picture."),
     passage_key: z.string().optional().describe("Key of the passage in passages that this question uses."),
     syllabus_point: z.string().max(600).optional().describe('New questions (source ai_generated) only, and required there: the syllabus statement the question tests, quoted from the syllabus PDF with its section number when you have it, e.g. "1.1 Experiments: laboratory experiments". Kept for the review; not saved in Rigorup.'),
+    reference: z.string().max(300).optional().describe('New questions (source ai_generated): the reference question this one closely mirrors (same concept, structure, difficulty and approach), e.g. "Exam questions p.3 Q4(b)" or "Textbook ch.6 end-of-chapter Q12". At least 60% of a save of 10 or more new questions need it. Kept on this computer; not saved in Rigorup.'),
 })
     .loose();
 const treeNode = z.record(z.string(), z.unknown());
@@ -524,6 +526,18 @@ export function createServer(getContext, updates) {
         const pictures = rows.flatMap((row, i) => pictureProblems(row, ctx.config.supabaseUrl, keyOf(row, i)));
         if (pictures.length)
             throw new UserFacingError(`Nothing saved. Fix these pictures first:\n${pictures.slice(0, 40).map((p) => `- ${p}`).join("\n")}`);
+        // The Quality Standards checks: explanations (and that their last line gives the answer key), maths markers
+        // and, for new questions, repeats within the save and the 60% of questions that mirror a reference question.
+        const quality = [
+            ...rows.flatMap((row, i) => explanationProblems(row, keyOf(row, i))),
+            ...rows.flatMap((row, i) => rowMathsProblems(row, keyOf(row, i))),
+            ...(copied ? [] : duplicateProblems(rows, keyOf)),
+        ];
+        if (quality.length)
+            throw new UserFacingError(`Nothing saved. Fix these first (Quality Standards), then send the questions again:\n${quality.slice(0, 80).map((p) => `- ${p}`).join("\n")}${quality.length > 80 ? `\n- …and ${quality.length - 80} more` : ""}`);
+        const reference = copied ? null : referenceCheck(rows);
+        if (reference?.problem)
+            throw new UserFacingError(reference.problem);
         const groups = groupRows(rows, args.passages);
         await signedInOrg(ctx);
         const courseId = await resolveCourse(ctx, args.course);
@@ -531,11 +545,16 @@ export function createServer(getContext, updates) {
         // A past paper must be for the course's own syllabus code: refused before anything is saved.
         const codeLine = args.paper ? courseCodeCheck(courseTree.course_name, paperDetails[3]) : null;
         // The server owns the tags: whatever the AI wrote in tags_jsonb is replaced. syllabus_point is kept
-        // for the review and never sent to Rigorup, which refuses unknown fields.
+        // for the review, and neither it nor reference is sent to Rigorup, which refuses unknown fields.
         const tagsFor = copied ? () => paperDetails : generatedTagger(courseTree, rows, paperDetails);
+        // module_id and micro_module_id must agree with the sub-module's place in the course.
+        const map = courseMap(courseTree);
+        const mapping = rows.flatMap((row, i) => mappingProblems(map, row, keyOf(row, i)));
+        if (mapping.length)
+            throw new UserFacingError(`Nothing saved. Fix these module ids first:\n${mapping.slice(0, 40).map((p) => `- ${p}`).join("\n")}`);
         for (const group of groups) {
             group.points = group.rows.map((row) => (copied ? null : String(row.syllabus_point).trim()));
-            group.rows = group.rows.map(({ syllabus_point: _, ...row }) => ({ ...row, tags_jsonb: [...tagsFor(row)] }));
+            group.rows = group.rows.map(({ syllabus_point: _, reference: __, ...row }) => ({ ...row, tags_jsonb: [...tagsFor(row)] }));
         }
         const results = [];
         let stopped = null;
@@ -578,7 +597,7 @@ export function createServer(getContext, updates) {
             ? outcome.saved.map((s, i) => ({ id: s.id, question: group.rows[s.index ?? i] ?? {} }))
             : []);
         const set = await setLine(ctx, { courseId, source: args.source, paper: args.paper ? paperDetails : null, saved: savedRows, reviewCode: review.code });
-        const out = [report.text, ...(codeLine ? [codeLine] : []), ...(review.text ? [review.text] : []), ...(set ? [set] : []), ...(report.failed ? [] : [nextStep(ctx.config.env)])];
+        const out = [report.text, ...(copied ? [] : [distributionLine(rows)]), ...(codeLine ? [codeLine] : []), ...(review.text ? [review.text] : []), ...(set ? [set] : []), ...(report.failed ? [] : [nextStep(ctx.config.env)])];
         return out.join("\n\n");
     }));
     server.registerTool("save_question_trees", {
@@ -605,14 +624,20 @@ export function createServer(getContext, updates) {
             if (missing.length)
                 before.push(`- ${name(tree, i)}: the question needs ${missing.join(" and ")}`);
             before.push(...pictureProblems(tree, ctx.config.supabaseUrl, name(tree, i)).map((p) => `- ${p}`));
+            before.push(...treeMathsProblems(tree, name(tree, i)).map((p) => `- ${p}`));
         });
         if (before.length)
             throw new UserFacingError(`Nothing saved. Fix these first:\n${before.slice(0, 60).join("\n")}`);
         const org = await signedInOrg(ctx);
         const courseId = await resolveCourse(ctx, args.course);
-        const courseName = (await ctx.api.getCourseTree(courseId)).course_name;
+        const courseTree = await ctx.api.getCourseTree(courseId);
+        const courseName = courseTree.course_name;
         // A past paper must be for the course's own syllabus code: refused before anything is saved.
         const codeLine = courseCodeCheck(courseName, tags[3]);
+        const map = courseMap(courseTree);
+        const mapping = args.questions.flatMap(({ tree }, i) => treeMappingProblems(map, tree, name(tree, i)));
+        if (mapping.length)
+            throw new UserFacingError(`Nothing saved. Fix these module ids first:\n${mapping.slice(0, 40).map((p) => `- ${p}`).join("\n")}`);
         const saved = [];
         const refused = [];
         const warnings = [];
@@ -946,23 +971,25 @@ export function createServer(getContext, updates) {
     }));
     server.registerPrompt("create_questions", {
         title: "Create questions from a resource PDF or a past paper",
-        description: "Write new multiple-choice questions from a resource PDF (e.g. a Save My Exams module) or from a past paper given without its mark scheme (55 new ones spread over its topics, tagged with its sub-modules and the paper's details), and save them as drafts.",
+        description: "Write new multiple-choice questions from a resource PDF (e.g. a Save My Exams module) or from a past paper given without its mark scheme (50 new ones spread over its topics, tagged with its sub-modules and the paper's details), with at least 60% mirroring a reference question, and save them as drafts.",
         argsSchema: {
             course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
-            pdf: z.string().optional().describe("Full path of the resource PDF or past paper (or attach it in chat)"),
+            pdf: z.string().optional().describe("Full path of the resource PDF (revision notes) or past paper (or attach it in chat)"),
+            exam_questions: z.string().optional().describe("Full path of the exam questions PDF for the topic: the reference questions at least 60% of the new questions mirror"),
+            textbook: z.string().optional().describe("Full path of a textbook (optional extra reference; its end-of-chapter exercises count as reference questions)"),
             sub_module: z.string().optional().describe("Sub-module name (leave empty to take it from the PDF; for a past paper, each question gets the one it tests)"),
             syllabus: z.string().optional().describe("Full path of the course's official syllabus PDF (optional; every question is then checked against it)"),
-            count: z.string().optional().describe("How many questions (default 55)"),
+            count: z.string().optional().describe("How many questions (default 50)"),
             notes: z.string().optional().describe("Anything else for the AI"),
         },
     }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: createQuestionsPrompt(args) } }] }));
     server.registerPrompt("import_exam_questions", {
         title: "Import a past paper",
-        description: "Copy a past paper's questions exactly, with its mark scheme, into the course as drafts, with parts, pictures and marks. Given only the paper, it writes 55 new multiple-choice questions from it instead.",
+        description: "Copy a past paper's questions exactly, with its mark scheme, into the course as drafts, with parts, pictures and marks. Given only the paper, it writes 50 new multiple-choice questions from it instead.",
         argsSchema: {
             course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
             paper: z.string().optional().describe("Full path of the question paper PDF (or attach it in chat)"),
-            mark_scheme: z.string().optional().describe("Full path of the mark scheme PDF. Without one, 55 new multiple-choice questions are written from the paper instead of copying it"),
+            mark_scheme: z.string().optional().describe("Full path of the mark scheme PDF. Without one, 50 new multiple-choice questions are written from the paper instead of copying it"),
             syllabus: z.string().optional().describe("Full path of the course's official syllabus PDF (optional; every question is then checked against it)"),
             notes: z.string().optional().describe("e.g. which questions to import, or anything else for the AI"),
         },

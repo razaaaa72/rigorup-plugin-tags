@@ -23,9 +23,9 @@ test("the AI is told that a past paper without its mark scheme becomes new MCQs,
     assert.match(SERVER_INSTRUCTIONS, /with its mark scheme[^\n]*import_exam_questions/);
 });
 
-test("import_exam_questions with no mark scheme given carries the steps and team rules for 55 new MCQs", async () => {
+test("import_exam_questions with no mark scheme given carries the steps and team rules for 50 new MCQs", async () => {
     const text = await prompt("import_exam_questions");
-    assert.match(text, /55 new multiple-choice questions/);
+    assert.match(text, /50 new multiple-choice questions/);
     assert.match(text, /## Solve first/);
     assert.match(text, /source "ai_generated"/);
     // The exact-copy steps stay for a paper that does come with its mark scheme.
@@ -35,7 +35,7 @@ test("import_exam_questions with no mark scheme given carries the steps and team
 test("import_exam_questions with a mark scheme given only copies the paper", async () => {
     const text = await prompt("import_exam_questions", { mark_scheme: "/papers/0610_s25_ms_22.pdf" });
     assert.match(text, /exactly as printed/);
-    assert.doesNotMatch(text, /55 new multiple-choice questions/);
+    assert.doesNotMatch(text, /50 new multiple-choice questions/);
     assert.doesNotMatch(text, /## Solve first/);
 });
 
@@ -43,7 +43,7 @@ test("create_questions also handles a past paper: topics spread over sub-modules
     const text = await prompt("create_questions");
     assert.match(text, /If the PDF is a past paper/);
     assert.match(text, /send paper on every save_questions call, with kind "mcq" even when the paper has written answers/);
-    assert.match(text, /Generate exactly 55 unique questions/);
+    assert.match(text, /Generate exactly 50 unique questions/);
 });
 
 test("a specimen paper is treated as a past paper, with Specimen as its month", async () => {
@@ -61,15 +61,15 @@ test("a copied paper whose options are pictures is cropped as one picture with t
     assert.match(text, /"A", "B", "C", "D"/);
 });
 
-test("new MCQs include about 8 picture questions of 55, drawn with draw_picture, never copied from the PDF", async () => {
+test("new MCQs include exactly 3 picture questions of 50, drawn with draw_picture, never copied from the PDF", async () => {
     for (const text of [await prompt("create_questions"), await prompt("import_exam_questions")]) {
-        assert.match(text, /About 8 of the 55 questions are picture questions/);
+        assert.match(text, /Exactly 3 of the 50 questions are picture questions/);
         assert.match(text, /draw_picture/);
         assert.match(text, /"Image 1", "Image 2", "Image 3", "Image 4"/);
         assert.match(text, /Never crop or reuse/);
         assert.doesNotMatch(text, /No questions that need a diagram/);
     }
-    assert.match(await prompt("create_questions", { count: "20" }), /About 3 of the 20 questions are picture questions/);
+    assert.match(await prompt("create_questions", { count: "20" }), /Exactly 1 of the 20 questions is a picture question/);
 });
 
 test("every save of multiple-choice questions is followed by the review in the same chat", async () => {

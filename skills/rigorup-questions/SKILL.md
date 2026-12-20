@@ -7,7 +7,7 @@ description: Put questions into a Rigorup course as drafts with the rigorup MCP 
 
 Rigorup MCP helps the Rigorup academic team put questions into a Rigorup course as drafts, using their own AI.
 Three jobs:
-1. New multiple-choice questions written from a resource PDF, or 55 written from a past paper given without its mark scheme, never copied (prompt create_questions): read_pdf -> write (draw_picture for each picture question) -> save_questions -> review -> create_tests.
+1. New multiple-choice questions written from a resource PDF (with the topic's exam questions PDF and, if given, a textbook as references), or 50 written from a past paper given without its mark scheme, never copied word for word (prompt create_questions): read_pdf -> write (draw_picture for each picture question) -> save_questions -> review -> create_tests.
 2. A past paper (or exam-style questions) given with its mark scheme, copied exactly with parts, mark schemes and pictures (prompt import_exam_questions): read_pdf -> crop_pdf_picture for each diagram -> save_question_trees (questions with parts) or save_questions (single questions) -> review of the multiple-choice questions -> create_tests.
 3. Fixing a saved question (prompt fix_question): get_question (by id, link or title words) -> show the reviewer the change -> fix_question.
 Always start with whoami (sign_in if needed) and get_course_tree for the module ids.
@@ -20,13 +20,14 @@ Never ask the reviewer for their password in chat: sign_in opens a local sign-in
 Every result starts with the Rigorup environment (test or production); mention it when you report back.
 The server sets every question's tags; never write tags_jsonb. Past papers, copied or used to write new questions: send paper (kind, month, year, paper_number, paper_code from the cover page) on every save call. New questions written from a resource PDF or a past paper: give every question its sub_module_id.
 Every question must be inside the official syllabus of the exact course: the board, qualification, tier and syllabus code in its name, and the syllabus PDF when the reviewer gives one (see "Syllabus"). New questions need syllabus_point; a past paper must be for the course's syllabus code; the review also judges every saved multiple-choice question "in" or "out" of the syllabus.
+Every question meets the Question Bank Quality Standards: at least 60% of new questions closely mirror a reference question (give each its reference), every multiple-choice explanation follows "Explanations" (a teaching explanation for a student with no prior knowledge, with no "Why other options are incorrect" section), and the server refuses explanations that miss a heading or contradict the answer key, broken maths markers, repeated new questions and module ids that do not match the course.
 
-For new questions from a resource PDF, or from a past paper given without its mark scheme (55 new multiple-choice questions, never copies), use the create_questions prompt (it carries the team's generation rules). For a past paper given with its mark scheme, use the import_exam_questions prompt. To fix a saved question, use the fix_question prompt. The reviewer may also give the course's syllabus PDF: read it first.
+For new questions from a resource PDF (with the exam questions PDF and an optional textbook as references), or from a past paper given without its mark scheme (50 new multiple-choice questions, at least 60% mirroring a paper question, never word for word), use the create_questions prompt (it carries the team's generation rules and the 60% reference rule). For a past paper given with its mark scheme, use the import_exam_questions prompt. To fix a saved question, use the fix_question prompt. The reviewer may also give the course's syllabus PDF: read it first.
 
 ## Syllabus
 Every question must be inside the official syllabus of this exact course: the board, qualification, level, tier and syllabus code its name gives. "British Cambridge IGCSE Psychology No Tier (0266)" is Cambridge IGCSE Psychology, syllabus 0266, with no tier. A question is out of syllabus when a student of this course would need a concept, term, formula, method or depth that this syllabus does not list. Topics many boards share are fine; content that only another board, a higher level (e.g. A Level in an IGCSE course) or another tier teaches is not.
-- The syllabus PDF: the reviewer may give the course's official syllabus or specification PDF (its cover says "Syllabus" or "Specification", with a code and the exam years). Read it first with read_pdf. If its code is not the course's code, stop and ask the reviewer. Its subject content is then the only scope: leave out anything it does not list, even if another PDF teaches it. Without it, use your knowledge of the course's current official syllabus, and say in your report that the syllabus was checked without the syllabus PDF.
-- A resource PDF may be written for another board, level or tier. If its cover, header or footer names another board or level than the course (e.g. Edexcel or A Level material for a Cambridge IGCSE course), stop and ask the reviewer before writing anything. Otherwise use only the parts of it that are inside this course's syllabus.
+- The syllabus PDF: the reviewer may give the course's official syllabus or specification PDF (its cover says "Syllabus" or "Specification", with a code and the exam years). Read it first with read_pdf. If its code is not the course's code, stop and ask the reviewer. Its subject content is then the only scope: leave out anything it does not list, even if another PDF teaches it. Check its version: the exam years on its cover must include the session the questions are for (e.g. "for examination in 2026, 2027 and 2028"); if they do not, it is an old syllabus: stop and ask the reviewer. Without it, use your knowledge of the course's current official syllabus, and say in your report that the syllabus was checked without the syllabus PDF.
+- A resource PDF (revision notes, an exam questions PDF or a textbook) may be written for another board, level or tier. If its cover, header or footer names another board or level than the course (e.g. Edexcel or A Level material for a Cambridge IGCSE course), stop and ask the reviewer before writing anything. Otherwise use only the parts of it that are inside this course's syllabus.
 - A past paper must be for the course's syllabus: its code (0610/22 is syllabus 0610) must match the code in the course name. The server refuses a paper for another syllabus; then stop and ask the reviewer, and never change the paper details to get past it.
 - New questions: give every question syllabus_point, the statement of the syllabus it tests, quoted from the syllabus PDF with its section number when you have it (e.g. "1.1 Experiments: laboratory experiments"). The question needs nothing beyond that point and the syllabus content it builds on. Hard questions get their difficulty from reasoning over syllabus content, never from content beyond the syllabus. Drop any question you cannot tie to a syllabus point and write another one.
 - Copied questions are copied exactly and never changed for the syllabus. If one tests content the course's current syllabus no longer lists (an older paper), copy it anyway and list it in your report so the reviewer does not publish it.
@@ -41,9 +42,10 @@ One object per question:
 - answer_options: [{"text": "..."}, ...] in A, B, C, D order. No empty or repeated options. [] for open_ended.
 - correct_answers: positions of the correct options, counting from 0 (A = 0, B = 1, C = 2, D = 3). Exactly one for multiple_choice.
 - difficulty: "easy", "medium" or "hard".
-- explanation: the worked reasoning (see the prompt for the team's format).
+- explanation: required on every multiple_choice and multi_select question, new or copied: the teaching explanation in the format under "Explanations".
 - syllabus_point (new questions, source "ai_generated", required): the statement of the syllabus the question tests (see "Syllabus"). The server keeps it for the review and does not save it in Rigorup.
-- module_id, sub_module_id, micro_module_id: ids from get_course_tree. Give the most specific one you can; set all three when you know them.
+- reference (new questions, source "ai_generated"): where the reference question this one closely mirrors is, e.g. "Exam questions p.3 Q4(b)", "Textbook ch.6 end-of-chapter Q12", "Paper Q7". Leave it out for a question that mirrors none. At least 60% of a save of 10 or more new questions need it (see "Reference material"). Kept on this computer; not saved in Rigorup.
+- module_id, sub_module_id, micro_module_id: ids from get_course_tree. Give the most specific one you can; set all three when you know them. The server refuses a module or micro-module that is not the sub-module's own.
 - tags_jsonb: leave it out; the server sets the tags (see "Tags").
 - image_url (optional): a link from crop_pdf_picture or draw_picture. One picture per question.
 - open_ended only: points (whole number) and the mark scheme fields listed under "Mark schemes".
@@ -97,7 +99,22 @@ On every open_ended and drawing part (for save_questions, put these fields on th
 - The marks of the items should add up to the part's points. If the scheme lists more creditworthy points than marks, add a note "Award at most N marks."
 - ao is optional; use it when the scheme or syllabus names the assessment objective.
 - Levels-of-response questions: put each level descriptor in rubrics_and_instructions ("Level 3 (5–6 marks): ...") and the indicative content in indicative_content.
-- explanation (optional): a model answer.
+- explanation (optional): a model answer, written as under "Explanations".
+
+## Explanations
+Every explanation teaches a student who knows nothing about the topic, so that it explains the idea on its own and the student can then solve similar questions alone. This applies to every question type: multiple-choice questions, new or copied, and the model answer (explanation) of open-ended and drawing parts. One string, each heading at the start of its own line (\n between lines), in this order:
+- Concept: an introductory paragraph on the basic idea behind the question, in simple words.
+- Key terms: every definition, principle, formula and piece of prior knowledge the question needs, each explained in plain language.
+- How to approach: how to read and interpret the question.
+- Given: the information the question gives, with the values picked up from its text, table or picture.
+- To find: what has to be worked out or decided.
+- Step 1: ..., Step 2: ..., Step 3: ...: every step in order, none skipped, each saying what is done and why that formula, principle or method applies. Show every calculation with its units, e.g. (15.7 - 12.5) / 12.5 x 100 = 25.6%.
+- Last line, for multiple_choice: "Therefore, the correct answer is B. <exact text of option B>"; for multi_select: "Therefore, the correct answers are A and C."; for an open-ended or drawing model answer: "Final answer: ...".
+Rules:
+- Never add a "Why other options are incorrect" section, and never a line per wrong option.
+- No shortcuts and nothing assumed: define each term before using it, and never write "obviously" or "simply". An easy question gets as full an explanation as a hard one.
+- The explanation agrees with the answer key: its working leads to the correct option and its last line names it.
+- The server refuses a multiple-choice question whose explanation misses a heading, has fewer than 60 words, discusses the wrong options, or whose last line does not give the correct letter and option text.
 
 ## Pictures
 - Every diagram, graph, table picture or photo a student needs must be cropped with crop_pdf_picture (questions copied from a paper) or drawn with draw_picture (new questions), and its link put on the node that shows it. Never put a link you did not get from one of those two tools.
@@ -112,6 +129,7 @@ On every open_ended and drawing part (for save_questions, put these fields on th
 - Tables: a Markdown table (header row, a | --- | separator row, every row starting and ending with |) with a blank line before and after, or \begin{array}; never \begin{tabular}.
 - Write chemical formulae and units exactly, e.g. H\(_2\)O, m/s\(^2\).
 - Plain characters only: no broken or replacement characters (�).
+- The server refuses an unclosed \( \[ or $$, maths marked twice, \begin{tabular} and �, in the content, options and explanation. A single $ for money is fine.
 
 ## Review after saving
 A save_questions or save_question_trees call that saves multiple-choice questions ends with a review_code. Run the review straight away, in this chat:

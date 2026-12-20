@@ -10,6 +10,7 @@ import { createCanvas } from "@napi-rs/canvas";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../dist/server.js";
+import { withExplanation } from "./helpers/explained.js";
 
 const COURSE = "11111111-1111-4111-8111-111111111111";
 const MODULE = "22222222-2222-4222-8222-222222222222";
@@ -73,7 +74,7 @@ async function connect(ctx) {
 const text = (result) => result.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
 
 const OPTIONS = ["Sulfur dioxide", "Oxygen", "Nitrogen", "Argon"];
-const mcq = (key, extra = {}) => ({
+const mcq = (key, extra = {}) => withExplanation({
     key,
     title: `Acid rain ${key}`,
     content: `Which gas causes acid rain? (${key})`,
@@ -81,11 +82,10 @@ const mcq = (key, extra = {}) => ({
     answer_options: OPTIONS.map((t) => ({ text: t })),
     correct_answers: [0],
     difficulty: "easy",
-    explanation: "SECRET-EXPLANATION",
     sub_module_id: SUB,
     syllabus_point: "Air pollution: sulfur dioxide and acid rain",
     ...extra,
-});
+}, "SECRET-EXPLANATION");
 const openEnded = {
     key: "q9",
     title: "Explain acid rain",

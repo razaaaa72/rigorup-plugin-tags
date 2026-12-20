@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../dist/server.js";
+import { withExplanation } from "./helpers/explained.js";
 
 const COURSE = "11111111-1111-4111-8111-111111111111";
 const MODULE = "22222222-2222-4222-8222-222222222222";
@@ -51,10 +52,10 @@ async function connect(ctx) {
     return client;
 }
 
-const mcq = (key, extra = {}) => ({
+const mcq = (key, extra = {}) => withExplanation({
     key,
     title: `Question ${key}`,
-    content: "Which gas causes acid rain?",
+    content: `Which gas causes acid rain? (${key})`,
     question_type: "multiple_choice",
     answer_options: [{ text: "SO2" }, { text: "O2" }, { text: "N2" }, { text: "Ar" }],
     correct_answers: [0],

@@ -7,7 +7,7 @@ Works on Windows and Mac.
 This is the Rigorup plugin 0.4.0 with these changes:
 
 - **The plugin tags every question by the academic team's rules** (see [Tags](#tags)).
-- **A past paper given without its mark scheme becomes 55 new MCQs** (see
+- **A past paper given without its mark scheme becomes 50 new MCQs** (see
   [A past paper on its own](#a-past-paper-on-its-own)).
 - **New MCQs include picture questions** drawn by the plugin, and copied MCQ papers keep their
   picture options (see [Picture questions](#picture-questions)).
@@ -20,6 +20,10 @@ This is the Rigorup plugin 0.4.0 with these changes:
 - **The AI makes the job's tests after the review**: four Focused tests per sub-module for a topic
   PDF, a "Practice Paper N (Px)" for a past paper on its own, and a test named by the paper's
   details for a copied past paper (see [Tests](#tests)).
+- **Questions meet the Question Bank Quality Standards**: at least 60% of new questions mirror a
+  question of the exam questions PDF or textbook, 50 questions with 3 picture and 3 table questions,
+  a teaching explanation for students with no prior knowledge, and checks in code before saving
+  (see [Quality standards](#quality-standards)).
 
 Install it instead of the original plugin, not beside it: both are called "rigorup".
 
@@ -66,8 +70,9 @@ of a session, and whenever you ask "who am I signed in as").
 ## Use
 
 - *Create 20 questions for Photosynthesis from C:\SME\photosynthesis.pdf in IGCSE Biology*
+- *Create questions for Photosynthesis from the notes C:\SME\photosynthesis.pdf and the exam questions C:\SME\photosynthesis-questions.pdf in IGCSE Biology, with the textbook C:\Books\biology.pdf* (50 new MCQs)
 - *Import C:\Papers\p2.pdf with its mark scheme C:\Papers\p2-ms.pdf into IGCSE Biology*
-- *Create questions from the past paper C:\Papers\0610_s25_qp_22.pdf in IGCSE Biology* (55 new MCQs)
+- *Create questions from the past paper C:\Papers\0610_s25_qp_22.pdf in IGCSE Biology* (50 new MCQs)
 - *Create questions from C:\SME\experiments.pdf in IGCSE Psychology (0266), with the syllabus C:\Specs\0266_syllabus.pdf*
 - *Fix question "Falling ball": part (b) is worth 3 marks*
 
@@ -98,23 +103,28 @@ Tags go on the whole question; parts get none.
 ## A past paper on its own
 
 A past paper is copied exactly only when you give its mark scheme too (the answer key, for an MCQ
-paper). Given **only the paper**, MCQ or open-ended, the AI does not copy it: it writes **55 new
+paper). Given **only the paper**, MCQ or open-ended, the AI does not copy it: it writes **50 new
 multiple-choice questions** from the whole paper, without asking first. A specimen paper works the
-same way: on its own it gives 55 new MCQs; with its mark scheme it is copied.
+same way: on its own it gives 50 new MCQs; with its mark scheme it is copied.
 
-- New wording, numbers and scenarios that test the same syllabus points; no paper question is copied.
+- At least 60% (30 of 50) closely mirror a paper question: same concept, structure, difficulty and
+  approach, with new values, context and wording. The rest test the paper's other syllabus points.
+  No paper question is copied word for word.
 - Spread over the topics the paper covers. Each question goes under the sub-module it tests and is
   tagged with it. If you name one sub-module, the AI keeps to it.
-- Same rules as for a topic PDF: 15 easy, 18 medium, 22 hard; four options; a worked explanation;
-  about 15% table questions; about 8 picture questions drawn by the plugin (the paper's own
-  pictures are never reused).
+- Same rules as for a topic PDF: 14 easy, 16 medium, 20 hard; four options; a teaching
+  explanation; 3 table questions; 3 picture questions redrawn by the plugin from the paper's
+  pictures with small changes (the paper's own pictures are never reused).
 - Also tagged with the paper's four details from its cover, e.g. `May/June`, `2025`, `Paper 2`, `0610/22`.
 
 ## Picture questions
 
-**New MCQs** (from a topic PDF or a past paper on its own): about 8 of every 55 are picture
-questions, on syllabus points a graph or simple diagram suits. Ask for a different number in your
-message if you want one. The plugin draws the pictures itself:
+**New MCQs** (from a topic PDF or a past paper on its own): 3 of every 50 are picture questions.
+Each one is based on a picture question of the reference material (the exam questions PDF first):
+the AI redraws its graph or diagram so it is conceptually similar, with small changes, and rewords
+the question; never an identical copy. Where the plugin can draw them, the AI may instead match
+the number of picture questions in the exam questions PDF, and says so. Ask for a different number
+in your message if you want one. The plugin draws the pictures itself:
 
 - line graphs and bar charts from numbers, and simple line diagrams (Punnett squares, food webs,
   circuits, ray and force diagrams, apparatus outlines);
@@ -160,6 +170,60 @@ knowledge of the syllabus and says so in its report.
 Limits: only the course code check is exact. The other two are the AI's judgement, so they make
 out-of-syllabus questions much rarer, not impossible. A person still checks every draft.
 
+## Quality standards
+
+The plugin follows the academic team's *Question Bank Quality Standards*.
+
+**Reference material.** For new MCQs from a topic, give the revision notes PDF and the topic's
+**exam questions PDF**, and optionally a **textbook** (the AI takes the topic's end-of-chapter
+exercises from it). Without an exam questions PDF the AI asks once; if there is none, the worked
+examples and practice questions in the PDFs are the reference.
+
+- **At least 60%** of the new questions (30 of 50) closely mirror one reference question each:
+  same concept, structure, difficulty and assessment approach, with new values, context and
+  wording. Each names its reference question (`reference`, e.g. `Exam questions p.3 Q4(b)`),
+  which is kept on this computer and never saved in Rigorup.
+- The rest test the other syllabus points of the PDFs. Nothing is invented beyond the PDFs and
+  the syllabus.
+
+**Distribution** (default; ask for other numbers in your message):
+
+| Criteria | Standard generation |
+|---|---|
+| Total questions | 50 (14 easy, 16 medium, 20 hard) |
+| Picture questions | 3 |
+| Table questions | 3 |
+| Mirroring a reference question | at least 30 (60%) |
+
+**Explanations** (every question type, copied MCQs included). Each one teaches a student who knows
+nothing about the topic, in this order: `Concept:` (the basic idea), `Key terms:` (definitions,
+principles, formulas), `How to approach:`, `Given:` (values from the question), `To find:`, then
+`Step 1:`, `Step 2:` … with the reason for each step and none skipped, and the last line
+*Therefore, the correct answer is B. &lt;option text&gt;*. There is no "Why other options are
+incorrect" section.
+
+**Checks in code before saving.** The save is refused, with every problem listed, when:
+
+- a multiple-choice explanation misses a heading, has fewer than 60 words, discusses the wrong
+  options, or its last line does not give the answer key's letter and option text;
+- a maths marker is broken: an unclosed `\(`, `\[` or `$$`, maths marked twice, `\begin{tabular}`,
+  or the `�` character (a single `$` for money is fine);
+- a new question repeats another in the same save, exactly or with only its numbers changed;
+- fewer than 60% of a save of 10 or more new questions name their reference question (a smaller
+  save, such as re-sending refused questions, is only counted);
+- a `module_id` or `micro_module_id` is not the sub-module's own in the course.
+
+Every save of new questions also reports the distribution, e.g. *50 new questions: 14 easy,
+16 medium, 20 hard; 3 picture; 3 table; 31 reference-aligned (62%)*.
+
+**The syllabus version** is checked too: if the syllabus PDF's exam years do not include the
+session the questions are for, the AI stops and asks.
+
+Limits: the code checks the structure of an explanation and its last line, not whether its
+teaching is good, and counts reference questions without judging how closely each one is
+mirrored. Grammar, ambiguity and difficulty are the AI's judgement. Explanations inside questions
+with parts follow the template but are not checked in code. A person still checks every draft.
+
 ## Review after saving
 
 After every save of multiple-choice questions, new or copied, the AI checks them again in the same
@@ -171,7 +235,7 @@ chat, without being asked:
    also judges each question "in" or "out" of the course's syllabus.
 3. Every disagreement or unclear question is listed. The AI fixes a new question it wrote; it never
    changes a copied question to match its own answer, only one that was copied wrongly.
-4. The final report gives the result, e.g. *53 of 55 agree with the answer key; flagged: …*.
+4. The final report gives the result, e.g. *48 of 50 agree with the answer key; flagged: …*.
 
 Limits: the review runs in the chat that wrote the questions, so it is a careful self-check rather
 than a fully independent one. Open-ended questions, and multiple-choice parts inside multi-part
@@ -188,7 +252,7 @@ Teacher dashboard saves, and publishes them:
 | The job | Tests made |
 |---|---|
 | New MCQs from a topic PDF | For each sub-module of the questions, four Focused tests picked from the course's whole question bank, like the dashboard's Create New Test (MCQ, 100% on the sub-module): **Easy** (10 easy, 5 min), **Medium** (10 medium, 10 min), **Hard** (10 hard, 20 min), **Mixed** (4 easy + 6 medium + 10 hard, 35 min), named e.g. *Easy - Opportunity Cost - Sub Module* |
-| 55 new MCQs from a past paper on its own | One Comprehensive test of all of them, 60 min, named *Practice Paper N (Px)*: N follows the highest Practice Paper number in the course, x is the paper number (Paper 2 → P2) |
+| 50 new MCQs from a past paper on its own | One Comprehensive test of all of them, 60 min, named *Practice Paper N (Px)*: N follows the highest Practice Paper number in the course, x is the paper number (Paper 2 → P2) |
 | A past paper copied with its mark scheme | One Comprehensive test of all its questions in paper order, 60 min, named by its details, e.g. *May/June 2025 Paper 2 0610/22* |
 
 Safety checks:

@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../dist/server.js";
+import { withExplanation } from "./helpers/explained.js";
 
 const COURSE = "11111111-1111-4111-8111-111111111111";
 const MODULE = "22222222-2222-4222-8222-222222222222";
@@ -76,7 +77,7 @@ async function refusal(client, name, args) {
 }
 
 const OPTIONS = ["A laboratory experiment", "A case study", "An interview", "A questionnaire"];
-const mcq = (key, extra = {}) => ({
+const mcq = (key, extra = {}) => withExplanation({
     key,
     title: `Research method ${key}`,
     content: `Which research method controls variables most tightly? (${key})`,
