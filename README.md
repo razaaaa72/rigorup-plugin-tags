@@ -4,12 +4,13 @@ Create questions, import past papers and build diagnostic drafts with your own A
 Focused and Comprehensive tests.
 Works on Windows and Mac.
 
-This is the Rigorup plugin 0.9.1 with these changes:
+This is the Rigorup plugin 0.9.2 with these changes:
 
 - **The plugin tags every question by the academic team's rules** (see [Tags](#tags)).
 - **A past paper keeps its own format** (0.9.0): every question and part is accounted for, and by
-  default the paper is adapted into a "Practice Paper N (Px)" with an AI-drafted mark scheme; an
-  exact copy only when you ask. It is never turned into 50 MCQs (see [Past papers](#past-papers)).
+  default the paper is adapted with new wording, values and an AI-drafted mark scheme. Adapted MCQ
+  tests use "Practice Paper N (Px)"; open-ended paper tests use the source paper's details. An
+  exact copy is made only when you ask. It is never turned into 50 MCQs (see [Past papers](#past-papers)).
 - **New MCQs include picture questions** drawn by the plugin, and copied MCQ papers keep their
   picture options (see [Picture questions](#picture-questions)).
 - **Every saved question is checked again**: MCQs without their answer key, then their explanation
@@ -20,8 +21,8 @@ This is the Rigorup plugin 0.9.1 with these changes:
   syllabus code, every new question names the syllabus point it tests, and the review judges every
   saved MCQ in or out of the syllabus (see [Syllabus checks](#syllabus-checks)).
 - **The AI makes the job's tests after the review**: four Focused tests per sub-module for a topic
-  PDF, a "Practice Paper N (Px)" for an adapted paper, and a test named by the paper's details for
-  an exact copy. Tests stay drafts unless publication is explicitly requested, and unresolved checks
+  PDF, a "Practice Paper N (Px)" for an adapted MCQ paper, and a test named by the paper's details
+  for an open-ended paper or exact copy. Tests stay drafts unless publication is explicitly requested, and unresolved checks
   always keep them as drafts (see [Tests](#tests)).
 - **Saved MCQ explanations can be safely re-reviewed**: Stage 2 checks can be reopened only after
   confirming the saved questions are unchanged (see [Review after saving](#review-after-saving)).
@@ -30,6 +31,10 @@ This is the Rigorup plugin 0.9.1 with these changes:
   reference question) is checked across all its saves; every reference is checked in the PDF
   itself; explanations follow the teaching template and end "Therefore, The correct answer is A."
   (see [Quality standards](#quality-standards)).
+- **Tree-based MCQs receive the same explanation checks**: malformed explanations are refused when
+  saving, fixing, or making tests from saved questions. Open-ended paper tests use the source
+  paper's month, year, paper number and code, including adapted papers. Diagnostic tests are always
+  named *Diagnostic Test*.
 
 Install it instead of the original plugin, not beside it: both are called "rigorup".
 
@@ -77,7 +82,8 @@ of a session, and whenever you ask "who am I signed in as").
 
 - *Create 20 questions for Photosynthesis from C:\SME\photosynthesis.pdf in IGCSE Biology*
 - *Create questions for Photosynthesis from the notes C:\SME\photosynthesis.pdf and the exam questions C:\SME\photosynthesis-questions.pdf in IGCSE Biology, with the textbook C:\Books\biology.pdf* (50 new MCQs)
-- *Import C:\Papers\p2.pdf with its mark scheme C:\Papers\p2-ms.pdf into IGCSE Biology* (an adapted paper, "Practice Paper N (P2)")
+- *Import the MCQ paper C:\Papers\p2.pdf into IGCSE Biology* (adapted MCQ test "Practice Paper N (P2)")
+- *Import the written paper C:\Papers\0610_s25_qp_42.pdf into IGCSE Biology* (test named from the paper's month, year, paper number and code)
 - *Import C:\Papers\0610_s25_qp_22.pdf into IGCSE Biology* (an adapted paper with an AI-drafted mark scheme)
 - *Copy C:\Papers\p2.pdf exactly, with its mark scheme C:\Papers\p2-ms.pdf, into IGCSE Biology* (an exact copy)
 - *Create questions from C:\SME\experiments.pdf in IGCSE Psychology (0266), with the syllabus C:\Specs\0266_syllabus.pdf*
@@ -101,6 +107,7 @@ The workflow reviews each saved question with its key hidden, checks the explana
 reviews curriculum identity and coverage. Missing or uncertain syllabus evidence is reported.
 An eligible Coaching or Publisher organisation gets one **draft** test with
 `is_diagnostic = true` and a 30-minute limit. The plugin never publishes diagnostics.
+Its test name is always exactly **Diagnostic Test**, even if the tool call includes a custom name.
 An edit invalidates the affected review and requires another coverage check. A timeout during
 test creation must be checked in Teacher before retrying.
 
@@ -160,8 +167,9 @@ same order with the same marks, concepts, command words and difficulty, but new 
 context; pictures redrawn by the plugin; each question mirrors its own paper question (checked in
 the PDF). Every mark scheme is AI-drafted (`ai_drafted`) and must add up to the part's marks; with
 the official scheme given, the AI keeps its marking logic and recalculates it for the new values.
-The test is named *Practice Paper N (Px)* and is saved as a draft for a person to check, because
-its scheme is AI-drafted. An adapted paper or scheme is never presented as the official one.
+An adapted MCQ paper test is named *Practice Paper N (Px)*. An open-ended paper test uses the
+source details, such as *May/June 2025 Paper 4 0610/42*. It is saved as a draft for a person to
+check because its scheme is AI-drafted. An adapted paper or scheme is never presented as the official one.
 
 **Exact copy** (only when you ask for one): the questions exactly as printed, the official mark
 scheme marked `uploaded` (or `ai_drafted` when no scheme was given), pictures cropped from the
@@ -265,7 +273,10 @@ the question), `To find:`, then `Step 1:`, `Step 2:` … each on its own line, w
 each step and none skipped, and exactly the last line *Therefore, The correct answer is A.* (with
 the key's letter). There is no "Why other options are incorrect" section.
 
-**Checks in code before saving.** The save is refused, with every problem listed, when:
+**Checks in code before saving and test creation.** The same explanation checks cover single MCQs,
+MCQ roots and nested MCQ parts in question trees, edits, and saved questions loaded for tests. A
+malformed explanation blocks the save or test, including when it came from an older question. The
+save is refused, with every problem listed, when:
 
 - a multiple-choice explanation misses a heading or has them out of order, has an empty or filler
   heading, skips or merges steps, has fewer than 60 words, discusses the wrong options, names
@@ -338,8 +349,9 @@ review or paper checks keep tests as drafts even when publication is requested:
 | The job | Tests made |
 |---|---|
 | New MCQs from a topic PDF | For each sub-module of the questions, four Focused tests picked from the course's whole question bank, like the dashboard's Create New Test (MCQ, 100% on the sub-module): **Easy** (10 easy, 5 min), **Medium** (10 medium, 10 min), **Hard** (10 hard, 20 min), **Mixed** (4 easy + 6 medium + 10 hard, 35 min), named e.g. *Easy - Opportunity Cost - Sub Module* |
-| An adapted past paper | One Comprehensive test of all its questions in the paper's order, 60 min, named *Practice Paper N (Px)*: N follows the highest Practice Paper number in the course, x is the paper number (Paper 2 → P2) |
-| An exact copy of a past paper | One Comprehensive test of all its questions in the paper's order, 60 min, named by its details, e.g. *May/June 2025 Paper 2 0610/22* |
+| An adapted MCQ paper | One Comprehensive test of all its questions in the paper's order, 60 min, named *Practice Paper N (Px)*: N follows the highest Practice Paper number in the course, x is the paper number (Paper 2 → P2) |
+| An open-ended paper, adapted or exact | One Comprehensive test of all its questions in the paper's order, 60 min, named by its details, e.g. *May/June 2025 Paper 4 0610/42* |
+| An exact MCQ paper | One Comprehensive test of all its questions in the paper's order, 60 min, named by its details, e.g. *May/June 2025 Paper 2 0610/22* |
 
 Safety checks:
 

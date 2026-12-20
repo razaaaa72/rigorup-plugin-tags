@@ -154,7 +154,7 @@ test("a past paper is never turned into 50 new MCQs: an adapted paper keeps ever
     for (const text of [await prompt("import_exam_questions"), await prompt("import_exam_questions", { mark_scheme: "/ms.pdf" }), skillMarkdown()]) {
         assert.match(text, /It is never turned into 50 multiple-choice questions, and a multiple-choice paper stays multiple choice: ask me before changing a paper into another format/);
         assert.match(text, /Every question and part in the same order, with the same marks/);
-        assert.match(text, /never present an adapted paper or its scheme as the official one/);
+        assert.match(text, /Never present an adapted paper or its scheme as the official one/);
         assert.match(text, /never invented/);
         assert.doesNotMatch(text, /write 50 new multiple-choice questions from it instead/);
     }
@@ -204,8 +204,21 @@ test("the syllabus PDF's version is checked: its exam years must cover the sessi
 
 test("the quality checks are exported for unit use", async () => {
     const quality = await import("../dist/questions/quality.js");
-    for (const name of ["explanationProblems", "mathsProblems", "literalNewlineProblems", "rowTextProblems", "duplicateProblems", "fingerprint", "distributionLine", "mappingProblems", "treeMappingProblems"])
+    for (const name of ["explanationProblems", "treeExplanationProblems", "mathsProblems", "literalNewlineProblems", "rowTextProblems", "duplicateProblems", "fingerprint", "distributionLine", "mappingProblems", "treeMappingProblems"])
         assert.equal(typeof quality[name], "function", name);
+});
+
+test("tree explanation checks reach nested MCQs and read rubric.model_answer", async () => {
+    const { treeExplanationProblems } = await import("../dist/questions/quality.js");
+    const nested = {
+        type: "composite", title: "Question 1", parts: [{
+            part_label: "b", type: "multiple_choice", answer_options: ["one", "two", "three", "four"].map((text) => ({ text })),
+            correct_answers: [1], rubric: { model_answer: "Step 1: Recall the definition. Step 2: Match it to the options. Therefore, the correct answer is Stratified sampling." },
+        }],
+    };
+    const problems = treeExplanationProblems(nested, "Question 1");
+    assert.ok(problems.some((problem) => /Question 1 part b: the explanation misses Concept:/.test(problem)), problems.join("\n"));
+    assert.ok(problems.some((problem) => /Step 2: is in the middle of a line/.test(problem)), problems.join("\n"));
 });
 
 test("an MCQ explanation that misses a heading, is too short or discusses the wrong options is refused, new or copied", async () => {

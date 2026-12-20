@@ -163,6 +163,18 @@ function lastLineProblems(row, key, last, rawLast, who) {
         return [`${who}: the explanation's last line gives ${given.join(", ")}; the answer key is ${keyLetters.join(", ")}.`];
     return [];
 }
+/** The explanation problems of every multiple-choice node in a question tree, including nested parts. */
+export function treeExplanationProblems(node, where) {
+    if (!node || typeof node !== "object")
+        return [];
+    const label = typeof node.part_label === "string" && node.part_label.trim() ? `${where} part ${node.part_label.trim()}` : where;
+    const type = node.type ?? node.question_type;
+    const own = MCQ_TYPES.has(type)
+        ? explanationProblems({ question_type: type, answer_options: node.answer_options, correct_answers: node.correct_answers, explanation: questionExplanation(node) }, label)
+        : [];
+    const parts = Array.isArray(node.parts) ? node.parts.flatMap((part) => treeExplanationProblems(part, label)) : [];
+    return [...own, ...parts];
+}
 /** LaTeX commands that start with \n, so a backslash-n in front of them is not a typed line break. */
 const LATEX_N = new Set(["nabla", "natural", "ne", "nearrow", "neg", "neq", "newline", "nexists", "ngeq", "ngtr", "ni", "nleq", "nless", "nmid", "not", "notin", "nparallel", "nprec", "nsim", "nsubseteq", "nsupseteq", "nu", "nwarrow", "nleftarrow", "nrightarrow", "nLeftarrow", "nRightarrow", "nleftrightarrow", "noindent", "nolimits", "nonumber", "normalsize", "nobreak", "nsucc", "ncong", "nvdash"]);
 /** A typed backslash-n where a line break was meant, e.g. "Step 1: …\nStep 2: …" written with the two characters. */

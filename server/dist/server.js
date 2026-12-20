@@ -10,14 +10,14 @@ import { explanationSheet, findReview, judge, picturePreview, pictureLinks, ques
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
 import { addTests, findSets, recordSet, setKind, setsForJob } from "./questions/sets.js";
 import { diagnosticEvidence, diagnosticPlan, diagnosticProblems, diagnosticSetProblems, DIAGNOSTIC_MINUTES } from "./questions/diagnostics.js";
-import { contentSimilarity, courseMap, distributionLine, duplicateProblems, explanationProblems, fingerprint, hasPicture, hasTable, literalNewlineProblems, mappingProblems, mathsProblems, rowTextProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
+import { contentSimilarity, courseMap, distributionLine, duplicateProblems, explanationProblems, fingerprint, hasPicture, hasTable, literalNewlineProblems, mappingProblems, mathsProblems, questionExplanation, rowTextProblems, treeExplanationProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
 import { capacityProblems, findJob, jobLine, jobOfQuestion, jobPlan, jobState, paperLine, paperState, planText, saveJob, startJob } from "./questions/jobs.js";
 import { checkReference, comparable, examImageEstimate, pageText, pdfKey, recordRead, findSource } from "./questions/sources.js";
 import { compactNumbers, inventoryProblems, labelTokens, paperTypeProblems, questionNumber, sameTreeIdentity, schemeProblems, schemeTextVerified, showLabel, structureProblems, visualTags } from "./questions/papers.js";
 import { courseCodeCheck, courseCodes } from "./questions/syllabus.js";
 import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questions/tags.js";
 import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, nextPracticeNumber, pastPaperName, pickProblem, practiceName, testRow, topicNode } from "./questions/tests.js";
-export const VERSION = "0.9.1";
+export const VERSION = "0.9.2";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -323,7 +323,7 @@ function subModulesOf(node) {
  * Keeps the questions a save call saved as a question set for create_tests, and says how to make their tests.
  * saved: [{id, question}] in the order sent.
  */
-async function setLine(ctx, { courseId, source, paper, saved, reviewCode, reviewCodes = null, jobCode = null, kind: chosen = null, inventory = false }) {
+async function setLine(ctx, { courseId, source, paper, paperKind = null, saved, reviewCode, reviewCodes = null, jobCode = null, kind: chosen = null, inventory = false }) {
     if (!saved.length)
         return null;
     const kind = chosen ?? setKind(source, Boolean(paper));
@@ -342,7 +342,10 @@ async function setLine(ctx, { courseId, source, paper, saved, reviewCode, review
         const when = kind !== "topic"
             ? "When every question of this paper is saved and reviewed, call create_tests with the set codes of all this paper's saves, in order"
             : "When the review is finished with nothing flagged, call create_tests with this set code (and those of any other saves of this job)";
-        return `Question set: "${code}" (${saved.length} question${saved.length === 1 ? "" : "s"}). ${when}: ${SET_NEXT[kind]}.`;
+        const next = paperKind === "open_ended"
+            ? "it makes the open-ended paper's comprehensive test, named by its month, year, paper number and code"
+            : SET_NEXT[kind];
+        return `Question set: "${code}" (${saved.length} question${saved.length === 1 ? "" : "s"}). ${when}: ${next}.`;
     }
     catch {
         return "Tests: the question set could not be kept on this computer, so tell the reviewer to make this job's tests on the Teacher dashboard.";
@@ -405,12 +408,25 @@ function nodeById(node, id) {
     return null;
 }
 const isSingleMcq = (node) => REVIEW_TYPES.has(node?.type ?? node?.question_type) && !(Array.isArray(node?.parts) && node.parts.length);
-const mcqRow = (node, explanation) => ({ question_type: node.type ?? node.question_type, answer_options: node.answer_options, correct_answers: node.correct_answers, explanation });
-const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const sameValue = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+/** Validate MCQs in a tree edit only when their answer-bearing fields or question type changed. */
+function changedTreeExplanationProblems(current, tree, where) {
+    if (!tree || typeof tree !== "object")
+        return [];
+    const label = typeof tree.part_label === "string" && tree.part_label.trim() ? `${where} part ${tree.part_label.trim()}` : where;
+    const previous = tree.id ? nodeById(current, tree.id) : current?.part_label === tree.part_label ? current : current?.parts?.find((p) => p.part_label === tree.part_label);
+    const type = tree.type ?? tree.question_type;
+    const changed = !previous || (previous.type ?? previous.question_type) !== type || ["explanation", "answer_options", "correct_answers", "rubric"].some((field) => !sameValue(previous[field], tree[field]));
+    const own = changed && REVIEW_TYPES.has(type)
+        ? explanationProblems({ question_type: type, answer_options: tree.answer_options, correct_answers: tree.correct_answers, explanation: questionExplanation(tree) }, label)
+        : [];
+    const parts = Array.isArray(tree.parts) ? tree.parts.flatMap((part) => changedTreeExplanationProblems(previous, part, label)) : [];
+    return [...own, ...parts];
+}
 /**
  * The Quality Standards checks on what a fix changes: maths and typed \n in every changed text, and the explanation
- * of a multiple-choice question when the fix changes it, its options or its key (an older question whose text alone
- * is corrected keeps its explanation as it is).
+ * of a multiple-choice node when its explanation, options, key, rubric or question type changes. A tree picture edit
+ * leaves an older explanation alone, while every tree save and test creation checks all MCQ explanations.
  */
 function fixProblems(current, args, paperJob = null) {
     const out = [];
@@ -432,13 +448,14 @@ function fixProblems(current, args, paperJob = null) {
                     out.push(...mathsProblems(p[field], `${where} ${field}`), ...literalNewlineProblems(p[field], `${where} ${field}`));
             if (p.marking_scheme !== undefined || p.rubric_extras !== undefined)
                 out.push(...treeMathsProblems({ marking_scheme: p.marking_scheme, rubric_extras: p.rubric_extras }, where));
-            if (node && isSingleMcq(node) && typeof p.explanation === "string" && p.explanation !== node.explanation)
-                out.push(...explanationProblems(mcqRow(node, p.explanation), where));
+            if (node && isSingleMcq(node) && ["explanation", "answer_options", "correct_answers", "rubric"].some((field) => p[field] !== undefined))
+                out.push(...treeExplanationProblems({ ...node, ...p }, where));
         }
         return out;
     }
     const tree = args.tree;
     out.push(...treeMathsProblems(tree, "question"));
+    out.push(...changedTreeExplanationProblems(current, tree, "question"));
     // A question of a paper job keeps the paper question's parts and marks, and its scheme rules.
     if (paperJob) {
         const key = Object.entries(paperJob.saved).find(([, q]) => String(q.id).toLowerCase() === String(current.id).toLowerCase())?.[0];
@@ -448,8 +465,6 @@ function fixProblems(current, args, paperJob = null) {
             out.push(...schemeProblems(tree, { adapted: paperJob.mode === "adapted", hasScheme: Boolean(paperJob.mark_scheme_pdf) }, `Question ${key}`));
         }
     }
-    if (isSingleMcq(tree) && (!same(tree.explanation, current.explanation) || !same(tree.correct_answers, current.correct_answers) || !same(tree.answer_options, current.answer_options)))
-        out.push(...explanationProblems(mcqRow(tree, tree.explanation), "question"));
     return out;
 }
 /** Refresh cached job totals from the stored questions. Changed content loses its reference verification. */
@@ -592,7 +607,7 @@ async function startPaperJob(ctx, args) {
         ? `an exact copy of ${tags.join(" ")} (the reviewer asked: "${job.exact_reason}"), named "${tags.slice(0, 4).join(" ")}"${schemePdf ? ", with its official mark scheme" : "; no mark scheme was given, so every scheme is AI-drafted for the reviewer to check"}`
         : mcq
             ? `an adapted multiple-choice paper of the same number of questions, in the same order: each one mirrors its paper question (same concept, objective and difficulty) with new wording, values, context and options, and is made into "Practice Paper N (${tags[2].replace(/^Paper\s*/i, "P")})". It stays multiple choice: ask the reviewer before changing it into another format`
-            : `an adapted open-ended paper: every question and part in order, with the same marks, concepts, difficulty and assessment objectives, new wording, values and context, redrawn pictures, and an AI-drafted mark scheme${schemePdf ? " that keeps the official scheme's marking logic, recalculated for the new values" : ""}, made into "Practice Paper N (${tags[2].replace(/^Paper\s*/i, "P")})". The adapted scheme is never presented as the official one`;
+            : `an adapted open-ended paper: every question and part in order, with the same marks, concepts, difficulty and assessment objectives, new wording, values and context, redrawn pictures, and an AI-drafted mark scheme${schemePdf ? " that keeps the official scheme's marking logic, recalculated for the new values" : ""}. Its test is named "${tags.slice(0, 4).join(" ")}". The adapted scheme is never presented as the official one`;
     return [
         `Job ${job.code} started: ${what}. Send job_code "${job.code}" with every save of this paper.`,
         codeLine,
@@ -1015,7 +1030,7 @@ export function createServer(getContext, updates) {
         title: "Start a job",
         description: "Starts a job and returns its job_code, which every save of the job sends. " +
             'kind "new_mcqs" (default): new questions written from a topic\'s resources (the standard 50 multiple-choice questions). Its plan is checked across all of its saves: the difficulty split (14 easy, 16 medium, 20 hard of 50), at least 3 picture and 3 table questions (as many pictures as the exam questions PDF has, when that is more), and at least 60% of the questions mirroring a verified reference question of the reference PDFs. Change the standard plan only when the reviewer asks, with plan_reason. ' +
-            'kind "paper": a past paper, kept in its own format. mode "adapted" (default): an equivalent paper with every question and part in order, the same marks, concepts and difficulty, new wording, values and context, redrawn pictures and an AI-drafted mark scheme, made into "Practice Paper N (Px)". mode "exact": an exact copy, only when the reviewer asked for one (exact_reason). Next, record_inventory lists every question of the paper. ' +
+            'kind "paper": a past paper, kept in its own format. mode "adapted" (default): an equivalent paper with every question and part in order, the same marks, concepts and difficulty, new wording, values and context, redrawn pictures and an AI-drafted mark scheme. An adapted MCQ paper test is named "Practice Paper N (Px)"; an open-ended paper test uses the source paper details (month, year, paper number and code). mode "exact": an exact copy, only when the reviewer asked for one (exact_reason). Next, record_inventory lists every question of the paper. ' +
             "Read every PDF named here with read_pdf first.",
         inputSchema: {
             course,
@@ -1396,7 +1411,7 @@ export function createServer(getContext, updates) {
         const written = fresh.filter((f) => !reviewable(f.sent));
         const review = await reviewLine(ctx, { courseId, courseName: courseTree.course_name, source: args.source, ids: reviewed.map((r) => r.id), points: reviewed.map((r) => r.point), refs: reviewed.map((r) => refOf(r.key)), kind: diagnostic ? "diagnostic" : "mcq" });
         const writtenReview = await reviewLine(ctx, { courseId, courseName: courseTree.course_name, source: args.source, ids: written.map((r) => r.id), points: written.map((r) => r.point), refs: written.map((r) => refOf(r.key)), kind: "open_ended" });
-        const set = await setLine(ctx, { courseId, source: args.source, paper: args.paper ? paperDetails : null, saved: fresh.map((f) => ({ id: f.id, question: f.sent })), reviewCode: review.code ?? writtenReview.code, reviewCodes: [review.code, writtenReview.code], jobCode: job?.code ?? null, inventory: Boolean(paperJob?.inventory) });
+        const set = await setLine(ctx, { courseId, source: args.source, paper: args.paper ? paperDetails : null, paperKind: job?.paper_kind ?? args.paper?.kind ?? null, saved: fresh.map((f) => ({ id: f.id, question: f.sent })), reviewCode: review.code ?? writtenReview.code, reviewCodes: [review.code, writtenReview.code], jobCode: job?.code ?? null, inventory: Boolean(paperJob?.inventory) });
         const notes = [...refs.entries()].filter(([, c]) => c.note).map(([k, c]) => `- ${k}: ${c.note}`);
         const out = [
             report.text,
@@ -1464,6 +1479,7 @@ export function createServer(getContext, updates) {
                 before.push(`- ${name(tree, i)}: the question needs ${missing.join(" and ")}`);
             before.push(...pictureProblems(tree, ctx.config.supabaseUrl, name(tree, i)).map((p) => `- ${p}`));
             before.push(...treeMathsProblems(tree, name(tree, i)).map((p) => `- ${p}`));
+            before.push(...treeExplanationProblems(tree, name(tree, i)).map((p) => `- ${p}`));
             if (!job) {
                 items.push({ item, i, key: null, ref: null });
                 continue;
@@ -1646,7 +1662,7 @@ export function createServer(getContext, updates) {
         for (const r of [review, written])
             if (r.text)
                 out.push("", r.text);
-        const set = await setLine(ctx, { courseId, source: "pdf_mapping", paper: tags, saved: savedTrees, reviewCode: written.code ?? review.code, reviewCodes: [review.code, written.code], jobCode: job?.code ?? null, kind: adapted ? "practice" : "past_paper", inventory: Boolean(job) });
+        const set = await setLine(ctx, { courseId, source: "pdf_mapping", paper: tags, paperKind: job?.paper_kind ?? args.paper.kind, saved: savedTrees, reviewCode: written.code ?? review.code, reviewCodes: [review.code, written.code], jobCode: job?.code ?? null, kind: adapted ? "practice" : "past_paper", inventory: Boolean(job) });
         if (set)
             out.push("", set);
         if (!refused.length)
@@ -2008,10 +2024,10 @@ export function createServer(getContext, updates) {
     }));
     server.registerTool("create_diagnostic_test", {
         title: "Create a diagnostic test draft",
-        description: "Creates one 30-minute Rigorup diagnostic draft from a completed diagnostic job. All 20 saved questions must have current, clean reviews. It never publishes automatically.",
+        description: 'Creates one 30-minute Rigorup diagnostic draft named exactly "Diagnostic Test" from a completed diagnostic job. All 20 saved questions must have current, clean reviews. It never publishes automatically.',
         inputSchema: {
             job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i),
-            name: z.string().min(1).max(200).optional().describe("Optional test name."),
+            name: z.string().min(1).max(200).optional().describe('Ignored for compatibility. Diagnostic tests are always named "Diagnostic Test".'),
         },
         annotations: { destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
@@ -2069,7 +2085,7 @@ export function createServer(getContext, updates) {
         if (problems.length) throw new UserFacingError(`Nothing made. Fix the diagnostic questions:\n${problems.join("\n")}`);
         const course = await ctx.api.getCourseForTests(job.course_id);
         const { profile } = await ctx.session.status();
-        const name = args.name?.trim() || `${job.course_name ?? "Course"} Diagnostic Test`;
+        const name = "Diagnostic Test";
         const existing = await ctx.api.listTests(job.course_id);
         if (existing.some((t) => String(t.description ?? "").trim().toLowerCase() === name.toLowerCase() && t.status !== "archived"))
             throw new UserFacingError("A test with this name already exists. Check the course Tests tab or choose a different name.");
@@ -2092,8 +2108,8 @@ export function createServer(getContext, updates) {
         description: "Makes the tests of questions saved in this chat as drafts by default, by the academic team's rules, from the question set codes the save tools gave. Set publish to true only when publication is explicitly intended. Tests with unresolved review or paper issues remain drafts even when publish is true. " +
             "Topic PDF questions: the four Focused tests of each of their sub-modules, picked from the course's whole question bank like the Teacher dashboard's Create New Test (MCQ, 100% on the sub-module): " +
             "Easy (10 easy, 5 min), Medium (10 medium, 10 min), Hard (10 hard, 20 min), Mixed (4 easy, 6 medium, 10 hard, 35 min), named \"Easy - <sub-module> - Sub Module\"; a test the bank cannot fill exactly is not made, and one whose name exists is skipped. " +
-            "An adapted past paper: one Comprehensive test of all its questions in the paper's order, 60 minutes, \"Practice Paper N (Px)\". " +
-            "An exact copy of a past paper: one Comprehensive test of all its questions in the paper's order, 60 minutes, named \"<month> <year> <paper number> <code>\". " +
+            "An adapted multiple-choice paper: one Comprehensive test of all its questions in paper order, 60 minutes, \"Practice Paper N (Px)\". An open-ended paper, adapted or exact: one Comprehensive test of all its questions in paper order, 60 minutes, named \"<month> <year> <paper number> <code>\". " +
+            "An exact multiple-choice paper: one Comprehensive test of all its questions in paper order, 60 minutes, named \"<month> <year> <paper number> <code>\". " +
             "Call it once the job is complete and its review finished. Focused tests need a complete job and a review with nothing flagged; a paper's test needs every question of its inventory saved; a comprehensive test with a flag left, an unreviewed question, an AI-drafted mark scheme or unchecked pages is saved as a draft for a person to publish.",
         inputSchema: {
             course,
@@ -2238,6 +2254,9 @@ export function createServer(getContext, updates) {
             const topicless = ids.filter((id) => !topicNode(byId.get(id)));
             if (topicless.length)
                 return { problem: `${topicless.length} of its questions ${topicless.length === 1 ? "has" : "have"} no module or sub-module` };
+            const explanationProblems = ids.flatMap((id, i) => treeExplanationProblems(byId.get(id), `Question ${i + 1}`));
+            if (explanationProblems.length)
+                return { problem: `a saved multiple-choice question has an explanation that fails the required format: ${explanationProblems.slice(0, 4).join("; ")}` };
             return { trees: ids.map((id) => byId.get(id)) };
         };
         /** Saves a test as a draft and publishes it only when requested and no review issue requires a draft. */
@@ -2312,9 +2331,12 @@ export function createServer(getContext, updates) {
                 }
             }
             else {
-                const name = kind === "practice"
-                    ? practiceName(nextPracticeNumber(existing.map((t) => t.description)), sets[0].paper?.[2])
-                    : pastPaperName(sets[0].paper);
+                const openEndedPaper = paperJobs.some((job) => job.paper_kind === "open_ended");
+                const name = openEndedPaper
+                    ? pastPaperName(sets[0].paper)
+                    : kind === "practice"
+                        ? practiceName(nextPracticeNumber(existing.map((t) => t.description)), sets[0].paper?.[2])
+                        : pastPaperName(sets[0].paper);
                 if (taken.has(norm(name)))
                     throw new UserFacingError(`Nothing made. The test "${name}" already exists in this course: a paper's test is made once. If it is wrong, a person fixes it on the Teacher dashboard.`);
                 // A paper job's questions follow the paper's inventory, whatever order they were saved in.
@@ -2389,7 +2411,7 @@ export function createServer(getContext, updates) {
     }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: createQuestionsPrompt(args) } }] }));
     server.registerPrompt("import_exam_questions", {
         title: "Import a past paper",
-        description: "Put a past paper into the course as drafts in its own format: every question and part accounted for, with marks, mark schemes and pictures. By default an adapted paper (new wording, values and context, redrawn pictures, AI-drafted scheme) made into \"Practice Paper N (Px)\"; an exact copy only when asked. Never turned into 50 multiple-choice questions.",
+        description: "Put a past paper into the course as drafts in its own format: every question and part accounted for, with marks, mark schemes and pictures. By default the paper is adapted with new wording, values and context, redrawn pictures and an AI-drafted scheme. Adapted MCQ tests use \"Practice Paper N (Px)\"; open-ended paper tests use the paper's month, year, paper number and code. An exact copy is made only when asked. Never turn a past paper into 50 multiple-choice questions.",
         argsSchema: {
             course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
             paper: z.string().optional().describe("Full path of the question paper PDF (or attach it in chat)"),

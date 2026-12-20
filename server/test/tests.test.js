@@ -124,7 +124,9 @@ function pick(bank, body) {
 let bankNext = 0;
 const banked = (difficulty, sub = SUB, extra = {}) => {
     bankNext += 1;
-    return { id: uuid(bankNext), type: "multiple_choice", title: `Bank ${bankNext}`, difficulty, sub_module_id: sub, module_id: MODULE, points: 1, ...extra };
+    const answer_options = OPTIONS.map((text) => ({ text }));
+    const explanation = withExplanation({ question_type: "multiple_choice", answer_options, correct_answers: [0] }).explanation;
+    return { id: uuid(bankNext), type: "multiple_choice", title: `Bank ${bankNext}`, content: `Which research method controls variables most tightly? Bank ${bankNext}.`, difficulty, sub_module_id: sub, module_id: MODULE, points: 1, answer_options, correct_answers: [0], explanation, ...extra };
 };
 const bankOf = (easy, medium, hard, sub = SUB) => [
     ...Array.from({ length: easy }, () => banked("easy", sub)),

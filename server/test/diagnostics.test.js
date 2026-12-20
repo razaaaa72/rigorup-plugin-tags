@@ -253,6 +253,7 @@ test("20 reviewed questions create one draft diagnostic with correct contract; e
     const row = sent.tests[0];
     assert.equal(row.is_diagnostic, true);
     assert.equal(row.status, "draft");
+    assert.equal(row.description, "Diagnostic Test");
     assert.equal(row.time_limit_minutes, 30);
     assert.equal(row.organization_id, "org1");
     assert.equal(row.created_by, "user1");
@@ -314,9 +315,10 @@ test("flat JSON payloads support diagnostic blueprint, save and both review stag
         note: "Reviewed identity and coverage against the supplied official syllabus.",
     });
     assert.ok(coverage.ok, coverage.text);
-    const created = await call(client, "create_diagnostic_test", { job_code: job });
+    const created = await call(client, "create_diagnostic_test", { job_code: job, name: "Biology Initial Assessment" });
     assert.ok(created.ok, created.text);
     assert.equal(sent.tests.length, 1);
+    assert.equal(sent.tests[0].description, "Diagnostic Test");
     assert.equal(sent.tests[0].time_limit_minutes, 30);
     assert.equal(sent.tests[0].test_data.questionOrder.length, 20);
 });

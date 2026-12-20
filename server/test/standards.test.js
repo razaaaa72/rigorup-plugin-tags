@@ -405,6 +405,25 @@ test("fix_question checks what it changes, and a fix voids the question's review
     assert.match(again.text, /Answer keys and explanations are hidden/);
 });
 
+test("fix_question checks malformed MCQ explanations inside a whole question tree", async () => {
+    const { ctx, stored, sent } = fakeContext();
+    const id = "cccccccc-cccc-4ccc-8ccc-000000000002";
+    const tree = {
+        id, type: "composite", title: "Grouped question", content: "Choose the correct method.",
+        module_id: MODULE, sub_module_id: SUB, updated_at: "x", course_id: COURSE,
+        parts: [{ id: "dddddddd-dddd-4ddd-8ddd-000000000002", part_label: "a", type: "multiple_choice", content: "Which method?", points: 1,
+            answer_options: OPTIONS.map((text) => ({ text })), correct_answers: [0], explanation: explained(OPTIONS, [0]) }],
+    };
+    stored.set(id, structuredClone(tree));
+    const client = await connect(ctx);
+    const edited = structuredClone(tree);
+    edited.parts[0].explanation = "Step 1: Recall the definition. Step 2: Match it to the options. Therefore, the correct answer is A.";
+    const result = await call(client, "fix_question", { question: id, if_updated_at: "x", tree: edited });
+    assert.equal(result.ok, false, result.text);
+    assert.match(result.text, /question part a: the explanation misses Concept:/i);
+    assert.equal(sent.trees.length, 0);
+});
+
 test("fix_question on an older question changes its text without demanding the new explanation format", async () => {
     const { ctx, stored } = fakeContext();
     const id = "cccccccc-cccc-4ccc-8ccc-000000000001";

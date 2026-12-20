@@ -199,7 +199,8 @@ test("a paper job keeps the paper's format: an exact copy only when the reviewer
     assert.match(other.text, /0620/);
     const { text: started } = await paperJob(client, { pdf });
     assert.match(started, /adapted open-ended paper/i);
-    assert.match(started, /Practice Paper/);
+    assert.match(started, /Its test is named "May\/June 2025 Paper 4 0610\/42"/);
+    assert.doesNotMatch(started, /Practice Paper/);
     assert.match(started, /record_inventory/);
     const mcq = await paperJob(client, { pdf: mcqPdf(), paper: MCQ_PAPER });
     assert.match(mcq.text, /adapted multiple-choice paper of the same number of questions/i);
@@ -416,6 +417,49 @@ test("paper imports without a job are refused and scheme quotes cannot be borrow
 
 // ── The open-ended review, part by part ───────────────────────────────────────────────────────────
 
+test("tree saves reject MCQ explanations that omit the teaching template and separate steps", async () => {
+    const { ctx, sent } = fakeContext();
+    const client = await connect(ctx);
+    const tree = {
+        type: "multiple_choice", title: "Stratified Sampling", content: "Which method selects proportionally from groups?",
+        points: 1, difficulty: "easy", sub_module_id: SUB,
+        answer_options: ["Systematic sampling", "Stratified sampling", "Quota sampling", "Opportunity sampling"].map((text) => ({ text })),
+        correct_answers: [1],
+        explanation: "Step 1: Recall the definition of stratified sampling. Step 2: Match the definition to the options. Therefore, the correct answer is Stratified sampling.",
+    };
+    const fixture = await startPaperFixture(client, COURSE, MCQ_PAPER, [{ tree }], { mode: "exact" });
+    const saved = await call(client, "save_question_trees", { course: COURSE, paper: MCQ_PAPER, job_code: fixture.job, questions: [{ key: "1", tree }] });
+    assert.equal(saved.ok, false, saved.text);
+    assert.match(saved.text, /explanation.*Concept:|explanation.*Key terms:/i);
+    assert.equal(sent.trees.length, 0);
+});
+
+test("test creation refuses a legacy saved MCQ with a malformed explanation", async () => {
+    const { ctx, sent, stored } = fakeContext();
+    const client = await connect(ctx);
+    const tree = {
+        type: "multiple_choice", title: "Stratified Sampling", content: "Which method selects proportionally from groups?",
+        points: 1, difficulty: "easy", sub_module_id: SUB,
+        answer_options: ["Systematic sampling", "Stratified sampling", "Quota sampling", "Opportunity sampling"].map((text) => ({ text })),
+        correct_answers: [1], explanation: explained(["one", "two", "three", "four"], [1]),
+    };
+    const fixture = await startPaperFixture(client, COURSE, MCQ_PAPER, [{ tree }], { mode: "exact" });
+    const saved = await call(client, "save_question_trees", { course: COURSE, paper: MCQ_PAPER, job_code: fixture.job, questions: [{ key: "1", tree }] });
+    assert.ok(saved.ok, saved.text);
+    const reviewCode = /review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1];
+    const setCode = /"(qs-[0-9a-f]{6})"/.exec(saved.text)[1];
+    const id = [...stored.keys()][0];
+    stored.get(id).explanation = "Step 1: Recall the definition. Step 2: Match the definition to the options. Therefore, the correct answer is Stratified sampling.";
+    const answered = await call(client, "check_review_answers", { review_code: reviewCode, answers: [{ number: 1, choice: letterAt(optionOrder(id, 4).indexOf(1)), syllabus: "in" }] });
+    assert.ok(answered.ok, answered.text);
+    const checked = await call(client, "check_explanations", { review_code: reviewCode, checks: [{ number: 1, explanation: "consistent", reference: "none" }] });
+    assert.ok(checked.ok, checked.text);
+    const made = await call(client, "create_tests", { course: COURSE, set_codes: [setCode] });
+    assert.equal(made.ok, false, made.text);
+    assert.match(made.text, /explanation/i);
+    assert.equal(sent.inserts.length, 0);
+});
+
 /** Answers every part of every question blind, then checks the marking (verdicts: {number: {part: verdict}}). */
 async function reviewPaper(client, rv, verdicts = {}) {
     const sheet = await call(client, "review_questions", { review_code: rv });
@@ -442,11 +486,14 @@ async function reviewPaper(client, rv, verdicts = {}) {
 test("open-ended questions are reviewed part by part: blind answers first, then each part's mark scheme beside them", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
-    const { job, pdf } = await paperJob(client);
+    const started = await paperJob(client);
+    const { job, pdf } = started;
+    assert.match(started.text, /Its test is named "May\/June 2025 Paper 4 0610\/42"/);
     await call(client, "record_inventory", { job_code: job, questions: THEORY_INVENTORY, total_marks: 9 });
     // Saved out of order: the test still follows the paper.
     const second = await call(client, "save_question_trees", { course: COURSE, paper: THEORY, job_code: job, questions: [withPdf(adaptedQ2(), pdf)] });
     const firstSave = await call(client, "save_question_trees", { course: COURSE, paper: THEORY, job_code: job, questions: [withPdf(adaptedQ1(), pdf)] });
+    assert.match(firstSave.text, /open-ended paper's comprehensive test, named by its month, year, paper number and code/);
     const codes = [second, firstSave].map((r) => /"(qs-[0-9a-f]{6})"/.exec(r.text)[1]);
     const reviews = [second, firstSave].map((r) => /review_code "(rv-[0-9a-f]{6})"/.exec(r.text)[1]);
 
@@ -475,7 +522,7 @@ test("open-ended questions are reviewed part by part: blind answers first, then 
 
     const made = await call(client, "create_tests", { course: COURSE, set_codes: codes });
     assert.ok(made.ok, made.text);
-    assert.match(made.text, /Practice Paper 1 \(P4\)/);
+    assert.match(made.text, /May\/June 2025 Paper 4 0610\/42/);
     assert.match(made.text, /Draft \(not published\)/);
     assert.match(made.text, /AI-drafted mark scheme/);
     assert.match(made.text, /flagged Review 1/);
