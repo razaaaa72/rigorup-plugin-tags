@@ -1,5 +1,5 @@
 import { comparable, pageText } from "./sources.js";
-import { explanationProblems } from "./quality.js";
+import { explanationProblems, questionExplanation } from "./quality.js";
 
 export const DIAGNOSTIC_COUNT = 20;
 export const DIAGNOSTIC_MINUTES = 30;
@@ -23,7 +23,8 @@ export function diagnosticProblems(row, key) {
     const correct = answers[0];
     if (answers.length !== 1 || !Number.isInteger(correct) || correct < 0 || correct > 3)
         out.push(`${key}: give exactly one valid correct answer.`);
-    const texts = [row.title ?? "", row.content ?? "", ...options, row.explanation ?? ""];
+    const explanation = questionExplanation(row);
+    const texts = [row.title ?? "", row.content ?? "", ...options, explanation];
     for (const s of texts) {
         if (typeof s !== "string" || /[$^`\\\uFFFD]|<\/?[a-z][^>]*>|!\[[^\]]*\]\(|\|\s*:?-{3,}|\u0000|[\uD800-\uDFFF]/iu.test(s))
             out.push(`${key}: use plain Unicode text without LaTeX, HTML, math delimiters, images or tables.`);
@@ -33,9 +34,8 @@ export function diagnosticProblems(row, key) {
         out.push(`${key}: diagnostic questions must be self-contained text without images or passages.`);
     if (options.some((s) => /\b(?:all|none) of the above\b/i.test(s)))
         out.push(`${key}: do not use all or none of the above.`);
-    const explanation = String(row.explanation ?? "");
     const lines = explanation.trim().split(/\r?\n/);
-    out.push(...explanationProblems({ ...row, question_type: "multiple_choice" }, key));
+    out.push(...explanationProblems({ ...row, explanation, question_type: "multiple_choice" }, key));
     const steps = lines.filter((l) => /^\s*Step\s+\d+\s*:/i.test(l));
     if (steps.length < (n <= 8 ? 2 : 3) || steps.some((s, i) => !new RegExp(`^\\s*Step\\s+${i + 1}\\s*:\\s*\\S`, "i").test(s)))
         out.push(`${key}: number the explanation steps in sequence on separate lines, with content.`);

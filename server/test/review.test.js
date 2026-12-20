@@ -10,6 +10,7 @@ import { createCanvas } from "@napi-rs/canvas";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../dist/server.js";
+import { explanationSheet } from "../dist/questions/review.js";
 import { withExplanation } from "./helpers/explained.js";
 import { withJobs } from "./helpers/job.js";
 import { withPaperFixtures } from "./helpers/paper.js";
@@ -147,6 +148,39 @@ test("review_questions hides the answer key and explanation, shuffles the option
         assert.notDeepEqual(shown, OPTIONS, "the options are not in their saved order");
     }
     assert.equal(review.content.filter((c) => c.type === "image").length, 1, "the saved picture is shown");
+});
+
+test("explanation review displays the stored rubric.model_answer field", () => {
+    const row = mcq("q1");
+    const { explanation, ...stored } = row;
+    stored.rubric = { model_answer: explanation };
+    const sheet = explanationSheet(stored, 1);
+    assert.match(sheet, /Explanation:\nConcept:/);
+    assert.doesNotMatch(sheet, /\(no explanation saved\)/);
+});
+
+test("the two-stage review reads rubric.model_answer without invalidating its saved version", async () => {
+    const { ctx, stored } = fakeContext();
+    const client = await connect(ctx);
+    const { code } = await saveThree(client);
+    for (const tree of stored.values()) {
+        if (tree.type !== "multiple_choice") continue;
+        tree.rubric = { model_answer: tree.explanation };
+        delete tree.explanation;
+    }
+    const blind = text(await client.callTool({ name: "review_questions", arguments: { review_code: code } }));
+    const right = lettersFor(blind, "Sulfur dioxide");
+    const answers = [1, 2, 3].map((number) => ({ number, choice: right[number], syllabus: "in" }));
+    const answered = await client.callTool({ name: "check_review_answers", arguments: { review_code: code, answers } });
+    assert.ok(!answered.isError, text(answered));
+    const explanationReview = text(await client.callTool({ name: "review_questions", arguments: { review_code: code } }));
+    assert.match(explanationReview, /Explanation:\nConcept:/);
+    assert.doesNotMatch(explanationReview, /\(no explanation saved\)/);
+    const checked = await client.callTool({
+        name: "check_explanations",
+        arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar" })) },
+    });
+    assert.ok(!checked.isError, text(checked));
 });
 
 test("check_review_answers compares each answer with the key and flags disagreements and unclear questions", async () => {

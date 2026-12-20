@@ -158,6 +158,16 @@ test("diagnostic formatting checks the shared explanation template, steps, Unico
     assert.ok(diagnosticProblems({ ...row, answer_options: [{ text: "same" }, { text: "same" }] }, "q1").length);
 });
 
+test("diagnostic validation reads stored explanations from rubric.model_answer", () => {
+    const trees = rows().map(({ key, question_type, explanation, ...row }) => ({
+        ...row,
+        id: key,
+        type: question_type,
+        rubric: { model_answer: explanation },
+    }));
+    assert.deepEqual(diagnosticSetProblems(trees), []);
+});
+
 test("diagnostic explanations use the full MCQ template and reject the compact screenshot format", () => {
     const row = rows()[0];
     const compact = {

@@ -36,6 +36,14 @@ const HEADINGS = [
 const STEP = /^step\s+(\d+)\s*:/i;
 const FILLER = /^(n\/?a|none|nil|nothing|not applicable|-+|\.+|…|tbd|todo|see above|as above)\.?$/i;
 const ORDER_HINT = "Concept:, Key terms:, How to approach:, Given:, To find:, then Step 1:, Step 2: …";
+/** Rigorup stores a question's explanation in rubric.model_answer on loaded trees. */
+export function questionExplanation(node) {
+    const direct = typeof node?.explanation === "string" ? node.explanation : "";
+    if (direct.trim())
+        return direct;
+    const modelAnswer = node?.rubric?.model_answer;
+    return typeof modelAnswer === "string" ? modelAnswer : direct;
+}
 /** The explanation split into its headed sections, in the order written. */
 function sections(lines) {
     const out = [];
@@ -66,7 +74,7 @@ const WRONG_OPTION = /(?:^|[\s(])(?:[Oo]ption\s+)?([A-H])\)?\s+(?:is|are)\s+(?:i
 export function explanationProblems(row, who) {
     if (!MCQ_TYPES.has(row.question_type))
         return [];
-    const explanation = typeof row.explanation === "string" ? row.explanation.trim() : "";
+    const explanation = questionExplanation(row).trim();
     if (!explanation)
         return [`${who}: the explanation is missing. Every multiple-choice question needs one in the format under "Explanations".`];
     const raw = explanation.split(/\r?\n/);

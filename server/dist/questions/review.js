@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { UserFacingError } from "../errors.js";
+import { questionExplanation } from "./quality.js";
 /**
  * The review after saving (review_questions, check_review_answers). The AI is shown each saved multiple-choice
  * question as Rigorup stores it, with its picture, but without its answer key or explanation and with the options
@@ -259,7 +260,8 @@ export function explanationSheet(tree, number, { pictureLines = [], point = null
         lines.push(`Syllabus point: "${point.trim()}"`);
     lines.push("Options:", ...options.map((o, i) => `${savedLetter(i)}) ${optionText(o)}`));
     lines.push(`Answer key: ${key.map((k) => `${savedLetter(k)}) ${optionText(options[k])}`).join("; ") || "(none)"}`);
-    lines.push("Explanation:", typeof tree.explanation === "string" && tree.explanation.trim() ? tree.explanation.trim() : "(no explanation saved)");
+    const explanation = questionExplanation(tree).trim();
+    lines.push("Explanation:", explanation || "(no explanation saved)");
     if (ref) {
         lines.push(`Reference: question ${ref.question}, page ${ref.page} of ${ref.pdf} (${ref.verified ? "the quote was associated with the question in code" : "the association could not be verified in code; compare by eye in the PDF"}).`);
         lines.push(`Quote: "${ref.quote}"`);
