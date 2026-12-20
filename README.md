@@ -1,28 +1,31 @@
 # Rigorup plugin for Antigravity (with team tags)
 
-Create questions and import past papers into Rigorup as drafts, with your own AI, then make their
+Create questions, import past papers and build diagnostic drafts with your own AI, then make
 Focused and Comprehensive tests.
 Works on Windows and Mac.
 
 This is the Rigorup plugin 0.4.0 with these changes:
 
 - **The plugin tags every question by the academic team's rules** (see [Tags](#tags)).
-- **A past paper given without its mark scheme becomes 50 new MCQs** (see
-  [A past paper on its own](#a-past-paper-on-its-own)).
+- **A past paper keeps its own format** (0.9.0): every question and part is accounted for, and by
+  default the paper is adapted into a "Practice Paper N (Px)" with an AI-drafted mark scheme; an
+  exact copy only when you ask. It is never turned into 50 MCQs (see [Past papers](#past-papers)).
 - **New MCQs include picture questions** drawn by the plugin, and copied MCQ papers keep their
   picture options (see [Picture questions](#picture-questions)).
-- **Every saved MCQ is checked again** by the AI without its answer key (see
+- **Every saved question is checked again**: MCQs without their answer key, then their explanation
+  and reference; open-ended questions part by part, blind, then against their mark scheme (see
   [Review after saving](#review-after-saving)).
 - **A specimen paper is handled like a past paper**, tagged with the month `Specimen` (see [Tags](#tags)).
 - **Every question is kept inside the course's syllabus**: a past paper must be for the course's
   syllabus code, every new question names the syllabus point it tests, and the review judges every
   saved MCQ in or out of the syllabus (see [Syllabus checks](#syllabus-checks)).
 - **The AI makes the job's tests after the review**: four Focused tests per sub-module for a topic
-  PDF, a "Practice Paper N (Px)" for a past paper on its own, and a test named by the paper's
-  details for a copied past paper (see [Tests](#tests)).
-- **Questions meet the Question Bank Quality Standards**: at least 60% of new questions mirror a
-  question of the exam questions PDF or textbook, 50 questions with 3 picture and 3 table questions,
-  a teaching explanation for students with no prior knowledge, and checks in code before saving
+  PDF, a "Practice Paper N (Px)" for an adapted paper, and a test named by the paper's details for
+  an exact copy (see [Tests](#tests)).
+- **Questions meet the Question Bank Quality Standards**: new MCQs are made as a job whose plan
+  (50 questions, 14/16/20, at least 3 picture and 3 table questions, at least 60% mirroring a
+  reference question) is checked across all its saves; every reference is checked in the PDF
+  itself; explanations follow the teaching template and end "Therefore, The correct answer is A."
   (see [Quality standards](#quality-standards)).
 
 Install it instead of the original plugin, not beside it: both are called "rigorup".
@@ -71,13 +74,35 @@ of a session, and whenever you ask "who am I signed in as").
 
 - *Create 20 questions for Photosynthesis from C:\SME\photosynthesis.pdf in IGCSE Biology*
 - *Create questions for Photosynthesis from the notes C:\SME\photosynthesis.pdf and the exam questions C:\SME\photosynthesis-questions.pdf in IGCSE Biology, with the textbook C:\Books\biology.pdf* (50 new MCQs)
-- *Import C:\Papers\p2.pdf with its mark scheme C:\Papers\p2-ms.pdf into IGCSE Biology*
-- *Create questions from the past paper C:\Papers\0610_s25_qp_22.pdf in IGCSE Biology* (50 new MCQs)
+- *Import C:\Papers\p2.pdf with its mark scheme C:\Papers\p2-ms.pdf into IGCSE Biology* (an adapted paper, "Practice Paper N (P2)")
+- *Import C:\Papers\0610_s25_qp_22.pdf into IGCSE Biology* (an adapted paper with an AI-drafted mark scheme)
+- *Copy C:\Papers\p2.pdf exactly, with its mark scheme C:\Papers\p2-ms.pdf, into IGCSE Biology* (an exact copy)
 - *Create questions from C:\SME\experiments.pdf in IGCSE Psychology (0266), with the syllabus C:\Specs\0266_syllabus.pdf*
 - *Fix question "Falling ball": part (b) is worth 3 marks*
+- *Create diagnostic test "C:\Papers\biology.pdf" for "Cambridge IGCSE Biology (0610)"*
+  Optionally include the official syllabus and course-structure PDF paths.
 
-Everything is saved as a **draft**. Review and publish it on the Teacher dashboard:
-Question database, filter Draft.
+Questions and diagnostic tests are saved as **drafts**. Review them on the Teacher dashboard.
+Some Focused and Comprehensive tests can be published after validation.
+
+## Diagnostic tests
+
+Use the example above or the `create_diagnostic_test` prompt. The plugin resolves the course,
+reads the supplied PDFs and records a syllabus coverage blueprint before saving 20 original,
+text-only MCQs. Questions 1–8 are Medium and 9–20 Hard. Each has four options, one correct
+answer, a concept paragraph and separate numbered steps. Correct positions occur five times
+each, with no consecutive repeats. The final explanation line contains the exact option text.
+
+The workflow reviews each saved question with its key hidden, checks the explanation, then
+reviews curriculum identity and coverage. Missing or uncertain syllabus evidence is reported.
+An eligible Coaching or Publisher organisation gets one **draft** test with
+`is_diagnostic = true` and a 30-minute limit. The plugin never publishes diagnostics.
+An edit invalidates the affected review and requires another coverage check. A timeout during
+test creation must be checked in Teacher before retrying.
+
+The official syllabus and source identity still need academic verification. Text matching and
+AI review cannot establish factual correctness, originality or appropriate difficulty. Review
+the draft in Teacher before publishing.
 
 ## Tags
 
@@ -86,10 +111,10 @@ The plugin sets every question's tags itself; tags the AI writes are replaced.
 | What you upload | Tags on every question |
 |---|---|
 | MCQs written from a topic PDF | the sub-module name in lowercase, and without spaces if it has several words (`air pollution`, `airpollution`); plus `table` and `tablebasedquestion` for a question with a table, and `image` and `imagebasedquestion` for a picture question |
-| MCQ past paper | month, year, paper number, paper code: `May/June`, `2025`, `Paper 2`, `0610/22` |
-| Open-ended past paper (question paper + mark scheme) | the same four, then `openendedquestion` |
-| Specimen paper (on its own or with its mark scheme) | as for a past paper, with `Specimen` as the month and the year it is for: `Specimen`, `2027`, `Paper 2`, `0266/02` |
-| New MCQs written from a past paper given on its own | the sub-module name (both forms), the table and image tags as for a topic PDF, then the paper's month, year, paper number and paper code; never `openendedquestion` |
+| Exact copy of an MCQ past paper | month, year, paper number, paper code: `May/June`, `2025`, `Paper 2`, `0610/22`; then `image`/`imagebasedquestion` and `table`/`tablebasedquestion` when the question has them |
+| Exact copy of an open-ended past paper | the same four, then `openendedquestion`, then the picture and table tags (a picture or table in any part counts) |
+| Specimen paper | as for a past paper, with `Specimen` as the month and the year it is for: `Specimen`, `2027`, `Paper 2`, `0266/02` |
+| Adapted paper | the sub-module name (both forms), the picture and table tags (nested parts included), then the paper's month, year, paper number and paper code (and `openendedquestion` for an open-ended paper) |
 
 For a past paper the AI reads the details from the cover page and asks you to confirm them before
 saving, unless you give them in your message:
@@ -100,31 +125,47 @@ Wrong details (for example `Paper 4` with the code `0610/22`) are refused before
 A Cambridge specimen code has no variant: `0266/02` is Paper 2.
 Tags go on the whole question; parts get none.
 
-## A past paper on its own
+## Past papers
 
-A past paper is copied exactly only when you give its mark scheme too (the answer key, for an MCQ
-paper). Given **only the paper**, MCQ or open-ended, the AI does not copy it: it writes **50 new
-multiple-choice questions** from the whole paper, without asking first. A specimen paper works the
-same way: on its own it gives 50 new MCQs; with its mark scheme it is copied.
+A past paper keeps its own format. It is **never** turned into 50 multiple-choice questions, and an
+MCQ paper stays MCQ unless you agree to another format.
 
-- At least 60% (30 of 50) closely mirror a paper question: same concept, structure, difficulty and
-  approach, with new values, context and wording. The rest test the paper's other syllabus points.
-  No paper question is copied word for word.
-- Spread over the topics the paper covers. Each question goes under the sub-module it tests and is
-  tagged with it. If you name one sub-module, the AI keeps to it.
-- Same rules as for a topic PDF: 14 easy, 16 medium, 20 hard; four options; a teaching
-  explanation; 3 table questions; 3 picture questions redrawn by the plugin from the paper's
-  pictures with small changes (the paper's own pictures are never reused).
-- Also tagged with the paper's four details from its cover, e.g. `May/June`, `2025`, `Paper 2`, `0610/22`.
+1. The AI reads every page and starts a paper job (`start_job` kind `paper`).
+2. It records the paper's **inventory**: every question with its page and marks, every part with
+   its label, marks and whether it uses a diagram, and the total. The plugin checks it against the
+   PDF's own text, page by page: every page read, each question number on its page, each page's
+   printed `[n]` marks matched one for one, the total on the cover, and every *Fig.* belonging to a
+   part. A gap (for example a missing part or a wrong total) is refused. A scanned page cannot be
+   checked in code: it is listed, and the paper's test is left as a draft.
+3. It saves every question under its number. The plugin refuses a question whose parts or marks
+   differ from the inventory. After a timeout, the plugin reconciles by content and stops if the
+   outcome is uncertain.
+4. The review (see [Review after saving](#review-after-saving)), then one Comprehensive test in the
+   paper's order, made only when every question of the inventory is saved.
+
+**Adapted paper** (the default, with or without the mark scheme): every question and part in the
+same order with the same marks, concepts, command words and difficulty, but new wording, values and
+context; pictures redrawn by the plugin; each question mirrors its own paper question (checked in
+the PDF). Every mark scheme is AI-drafted (`ai_drafted`) and must add up to the part's marks; with
+the official scheme given, the AI keeps its marking logic and recalculates it for the new values.
+The test is named *Practice Paper N (Px)* and is saved as a draft for a person to check, because
+its scheme is AI-drafted. An adapted paper or scheme is never presented as the official one.
+
+**Exact copy** (only when you ask for one): the questions exactly as printed, the official mark
+scheme marked `uploaded` (or `ai_drafted` when no scheme was given), pictures cropped from the
+paper. The test is named by the paper's details.
+
+Unreadable questions or sections are never invented: the AI reports them, and the test waits.
 
 ## Picture questions
 
-**New MCQs** (from a topic PDF or a past paper on its own): 3 of every 50 are picture questions.
+**New MCQs** (from a topic PDF): at least 3 of every 50 are picture questions, or as many as the
+exam questions PDF has when that is more (the AI gives that count to `start_job`).
 Each one is based on a picture question of the reference material (the exam questions PDF first):
 the AI redraws its graph or diagram so it is conceptually similar, with small changes, and rewords
-the question; never an identical copy. Where the plugin can draw them, the AI may instead match
-the number of picture questions in the exam questions PDF, and says so. Ask for a different number
-in your message if you want one. The plugin draws the pictures itself:
+the question; never an identical copy. A picture the plugin cannot draw accurately is not faked: the
+AI says so and asks. Ask for a different number in your message if you want one. The plugin draws
+the pictures itself:
 
 - line graphs and bar charts from numbers, and simple line diagrams (Punnett squares, food webs,
   circuits, ray and force diagrams, apparatus outlines);
@@ -140,7 +181,8 @@ Before a picture is uploaded, the plugin checks it in code: the right number of 
 blank, no two alike, every value inside its axes, text large enough (at least 2.5% of the picture's
 width) and not overlapping, and no scripts, links or photos inside a diagram. If a check fails,
 nothing is uploaded and the AI draws it again. The AI then looks at the picture itself before using it.
-Picture questions are tagged `image` and `imagebasedquestion`, as well as the other tags for new MCQs. Questions copied from a past paper keep only the paper's tags, with or without a picture.
+Picture questions are tagged `image` and `imagebasedquestion`, as well as their other tags. Since
+0.9.0 this holds for copied and adapted paper questions too, including a picture in a nested part.
 
 **Copied MCQ past papers** whose options A–D are pictures: the AI crops the four printed pictures
 as one picture, and the options are the printed letters "A", "B", "C", "D". Answer options are
@@ -181,8 +223,12 @@ examples and practice questions in the PDFs are the reference.
 
 - **At least 60%** of the new questions (30 of 50) closely mirror one reference question each:
   same concept, structure, difficulty and assessment approach, with new values, context and
-  wording. Each names its reference question (`reference`, e.g. `Exam questions p.3 Q4(b)`),
-  which is kept on this computer and never saved in Rigorup.
+  wording. Each names its reference question as `{pdf, page, question, quote}`. The plugin opens
+  that page and checks that the question number and at least 6 quoted words are really there; a
+  reference that fails is refused, and one on a scanned page is saved but not counted. References
+  are kept on this computer and never saved in Rigorup.
+- In the review, the AI judges separately whether each question really mirrors its reference: a
+  quote on the right page proves where it is, not that the two questions are alike.
 - The rest test the other syllabus points of the PDFs. Nothing is invented beyond the PDFs and
   the syllabus.
 
@@ -191,27 +237,41 @@ examples and practice questions in the PDFs are the reference.
 | Criteria | Standard generation |
 |---|---|
 | Total questions | 50 (14 easy, 16 medium, 20 hard) |
-| Picture questions | 3 |
-| Table questions | 3 |
-| Mirroring a reference question | at least 30 (60%) |
+| Picture questions | at least 3 (or the exam questions PDF's count, if higher) |
+| Table questions | at least 3 |
+| Mirroring a verified reference question | at least 30 (60%) |
 
-**Explanations** (every question type, copied MCQs included). Each one teaches a student who knows
-nothing about the topic, in this order: `Concept:` (the basic idea), `Key terms:` (definitions,
-principles, formulas), `How to approach:`, `Given:` (values from the question), `To find:`, then
-`Step 1:`, `Step 2:` … with the reason for each step and none skipped, and the last line
-*Therefore, the correct answer is B. &lt;option text&gt;*. There is no "Why other options are
-incorrect" section.
+New MCQs are made as a **job** (`start_job`). The plan is counted across all of the job's saves, so
+it cannot be dodged by saving in small batches: a save that would break the split, the picture or
+table count, or the 60% rule is refused, and every question needs a difficulty. The tests wait
+until the job is complete. Jobs are kept on this computer in `.rigorup-mcp/jobs.json`.
+
+**Explanations** (every MCQ, copied MCQs included; open-ended parts get a mark scheme instead). Each
+one teaches a student who knows nothing about the topic, in this order: `Concept:` (the basic
+idea), `Key terms:` (definitions, principles, formulas), `How to approach:`, `Given:` (values from
+the question), `To find:`, then `Step 1:`, `Step 2:` … each on its own line, with the reason for
+each step and none skipped, and exactly the last line *Therefore, The correct answer is A.* (with
+the key's letter). There is no "Why other options are incorrect" section.
 
 **Checks in code before saving.** The save is refused, with every problem listed, when:
 
-- a multiple-choice explanation misses a heading, has fewer than 60 words, discusses the wrong
-  options, or its last line does not give the answer key's letter and option text;
-- a maths marker is broken: an unclosed `\(`, `\[` or `$$`, maths marked twice, `\begin{tabular}`,
-  or the `�` character (a single `$` for money is fine);
-- a new question repeats another in the same save, exactly or with only its numbers changed;
-- fewer than 60% of a save of 10 or more new questions name their reference question (a smaller
-  save, such as re-sending refused questions, is only counted);
-- a `module_id` or `micro_module_id` is not the sub-module's own in the course.
+- a multiple-choice explanation misses a heading or has them out of order, has an empty or filler
+  heading, skips or merges steps, has fewer than 60 words, discusses the wrong options, names
+  another answer than the key, or its last line is not exactly *Therefore, The correct answer is A.*
+  with the key's letter;
+- the text has a typed `\n` (a backslash and n) instead of a real line break (LaTeX such as `\nu`
+  or `\neq` is fine);
+- a maths marker is broken: an unclosed `\(`, `\[`, `$$` or `$`, maths marked twice,
+  `\begin{tabular}`, or the `�` character (write money as `\$5` or `$5`);
+- a new question repeats another of the job, exactly, with only its numbers changed, or reworded
+  almost word for word (same syllabus point and difficulty);
+- a reference is not on the page it names, or the job's plan could no longer be met;
+- a mark scheme gives fewer marks than its part, or an adapted paper's scheme claims to be official;
+- a `module_id` or `micro_module_id` is not the sub-module's own in the course, including ids a part
+  inherits from its question.
+
+A fix (`fix_question`) is held to the same checks, and voids the question's earlier review: the AI
+reviews it again before its tests are made.
 
 Every save of new questions also reports the distribution, e.g. *50 new questions: 14 easy,
 16 medium, 20 hard; 3 picture; 3 table; 31 reference-aligned (62%)*.
@@ -220,28 +280,36 @@ Every save of new questions also reports the distribution, e.g. *50 new question
 session the questions are for, the AI stops and asks.
 
 Limits: the code checks the structure of an explanation and its last line, not whether its
-teaching is good, and counts reference questions without judging how closely each one is
-mirrored. Grammar, ambiguity and difficulty are the AI's judgement. Explanations inside questions
-with parts follow the template but are not checked in code. A person still checks every draft.
+teaching is good, and checks where a reference is, not how closely it is mirrored (that is the
+review's judgement). Grammar, ambiguity and real difficulty are the AI's judgement. Passing checks
+and tests do not prove a question is academically correct. A person still checks every draft.
 
 ## Review after saving
 
-After every save of multiple-choice questions, new or copied, the AI checks them again in the same
-chat, without being asked:
+After every save, new or copied, the AI checks the questions again in the same chat, without being
+asked. Nothing is published until the review is finished.
+
+**Multiple-choice questions, in two stages:**
 
 1. The plugin opens each saved question from Rigorup, with its picture, hides the answer key and the
-   explanation, and shows the options in a new order under new letters (P, Q, R, S).
-2. The AI solves each question again; the plugin compares its answer with the saved key. The AI
-   also judges each question "in" or "out" of the course's syllabus.
-3. Every disagreement or unclear question is listed. The AI fixes a new question it wrote; it never
-   changes a copied question to match its own answer, only one that was copied wrongly.
-4. The final report gives the result, e.g. *48 of 50 agree with the answer key; flagged: …*.
+   explanation, and shows the options in a new order under new letters (P, Q, R, S). The AI solves
+   each again; the plugin compares its answer with the saved key. The AI also judges each question
+   "in" or "out" of the course's syllabus.
+2. The plugin then shows each question with its key, its explanation and its reference page. The AI
+   judges whether the explanation is consistent and whether the question really mirrors its
+   reference.
+
+**Open-ended questions, part by part:** the AI first answers every part blind (no mark scheme
+shown), then the plugin shows each part's mark scheme beside the AI's answer, and the AI agrees or
+flags each scheme (wrong, missing a point or alternative, marks that do not add up).
+
+Every disagreement is flagged. The AI fixes a new or adapted question it wrote and reviews it again;
+it never changes a copied question or an official mark scheme to match its own answer. A flag left
+keeps the paper's test as a draft, and blocks Focused tests.
 
 Limits: the review runs in the chat that wrote the questions, so it is a careful self-check rather
-than a fully independent one. Open-ended questions, and multiple-choice parts inside multi-part
-questions, are not reviewed. A person still checks every draft before it is published.
-The list of questions to review is kept on this computer in `.rigorup-mcp/reviews.json` in your
-home folder.
+than a fully independent one. A person still checks every draft before it is published.
+The reviews are kept on this computer in `.rigorup-mcp/reviews.json` in your home folder.
 
 ## Tests
 
@@ -252,18 +320,22 @@ Teacher dashboard saves, and publishes them:
 | The job | Tests made |
 |---|---|
 | New MCQs from a topic PDF | For each sub-module of the questions, four Focused tests picked from the course's whole question bank, like the dashboard's Create New Test (MCQ, 100% on the sub-module): **Easy** (10 easy, 5 min), **Medium** (10 medium, 10 min), **Hard** (10 hard, 20 min), **Mixed** (4 easy + 6 medium + 10 hard, 35 min), named e.g. *Easy - Opportunity Cost - Sub Module* |
-| 50 new MCQs from a past paper on its own | One Comprehensive test of all of them, 60 min, named *Practice Paper N (Px)*: N follows the highest Practice Paper number in the course, x is the paper number (Paper 2 → P2) |
-| A past paper copied with its mark scheme | One Comprehensive test of all its questions in paper order, 60 min, named by its details, e.g. *May/June 2025 Paper 2 0610/22* |
+| An adapted past paper | One Comprehensive test of all its questions in the paper's order, 60 min, named *Practice Paper N (Px)*: N follows the highest Practice Paper number in the course, x is the paper number (Paper 2 → P2) |
+| An exact copy of a past paper | One Comprehensive test of all its questions in the paper's order, 60 min, named by its details, e.g. *May/June 2025 Paper 2 0610/22* |
 
 Safety checks:
 
-- Focused tests are made only after a review with nothing flagged. A focused test the bank cannot
+- Focused tests are made only when the job is complete and its review has nothing flagged. A paper's
+  test is made only when every question of its inventory is saved and reviewed.
+- A focused test the bank cannot
   fill exactly (e.g. fewer than 10 hard questions in the sub-module) is not made, and one whose name
   already exists in the course is skipped; the report says which and why.
-- A comprehensive test whose review still has a flag, or with an AI-drafted mark scheme, is saved as
-  a **draft** for a person to check and publish on the Teacher dashboard (course → Tests).
+- A comprehensive test whose review still has a flag, with an unreviewed question, an AI-drafted
+  mark scheme, or paper pages that could not be checked in code, is saved as a **draft** for a person
+  to check and publish on the Teacher dashboard (course → Tests).
 - A paper's test is made once: the same question sets, or a name already in the course, are refused.
-- Questions with a reading passage are left to the Teacher dashboard, which groups them itself.
+- Questions with a reading passage can be in a comprehensive test: each shows its own passage, as
+  in tests the dashboard makes.
 - Tests are published while their questions are still drafts in the Question database, as on the
   dashboard: students see them as soon as a teacher assigns the test.
 

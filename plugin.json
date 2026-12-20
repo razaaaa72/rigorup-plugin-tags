@@ -1,5 +1,5 @@
 {
   "name": "rigorup",
-  "version": "0.8.0",
-  "description": "Create questions and import past papers into Rigorup as drafts, with your own AI."
+  "version": "0.9.0",
+  "description": "Create questions, import past papers and build diagnostic drafts in Rigorup with your own AI."
 }

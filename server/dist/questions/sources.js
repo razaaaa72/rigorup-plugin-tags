@@ -1,0 +1,164 @@
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
+import { readPdf } from "../pdf/reader.js";
+/**
+ * The PDFs read with read_pdf on this computer (<stateDir>/sources.json: path, page count, the pages read), and the
+ * check of a new question's reference against the PDF itself: the reference PDF is one of the job's, was read, the
+ * page exists and was read, and the question's number and the quoted words are on that page now. A page with no
+ * text (a scan) cannot be checked in code: the reference is kept for the review but does not count as verified.
+ * Whether the new question really mirrors the reference is judged in the review (check_explanations), not here.
+ */
+const FILE = "sources.json";
+const KEEP = 100;
+export const MIN_QUOTE_WORDS = 6;
+async function readAll(stateDir) {
+    try {
+        const data = JSON.parse(await readFile(join(stateDir, FILE), "utf8"));
+        return Array.isArray(data?.sources) ? data.sources : [];
+    }
+    catch {
+        return [];
+    }
+}
+async function writeAll(stateDir, sources) {
+    await mkdir(stateDir, { recursive: true, mode: 0o700 });
+    const file = join(stateDir, FILE);
+    const temp = `${file}.${randomBytes(4).toString("hex")}.tmp`;
+    await writeFile(temp, `${JSON.stringify({ sources: sources.slice(-KEEP) }, null, 1)}\n`, { mode: 0o600 });
+    await rename(temp, file);
+}
+export const pdfKey = (path) => resolve(String(path ?? "").trim());
+const fileStamp = async (path) => {
+    const info = await stat(path);
+    return `${info.size}:${info.mtimeMs}`;
+};
+/** Notes that these pages of a PDF were read (and, for each page, whether it had any text). */
+export async function recordRead(stateDir, path, pageCount, pages) {
+    const sources = await readAll(stateDir);
+    const key = pdfKey(path);
+    const stamp = await fileStamp(key);
+    let source = sources.find((s) => s.path === key);
+    if (!source || source.file_stamp !== stamp) {
+        if (source) sources.splice(sources.indexOf(source), 1);
+        source = { path: key, file_stamp: stamp, page_count: pageCount, pages: [], scanned: [], visual_pages: [] };
+        sources.push(source);
+    }
+    source.page_count = pageCount;
+    source.read_at = new Date().toISOString();
+    source.pages = [...new Set([...source.pages, ...pages.map((p) => p.number)])].sort((a, b) => a - b);
+    source.scanned = [...new Set([...(source.scanned ?? []).filter((n) => !pages.some((p) => p.number === n)), ...pages.filter((p) => !p.text.trim()).map((p) => p.number)])];
+    source.visual_pages = [...new Set([...(source.visual_pages ?? []), ...pages.filter((p) => p.image).map((p) => p.number)])].sort((a, b) => a - b);
+    await writeAll(stateDir, sources.filter((s) => s !== source).concat(source));
+}
+export async function findSource(stateDir, path) {
+    const key = pdfKey(path);
+    const source = (await readAll(stateDir)).find((s) => s.path === key);
+    if (!source) return null;
+    try { return source.file_stamp === await fileStamp(key) ? source : null; }
+    catch { return null; }
+}
+/** Lower case, letters and digits only, one space between words: how quotes and page text are compared. */
+export const comparable = (text) => String(text ?? "").normalize("NFKC").toLowerCase().replace(/[‘’´`]/g, "'").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+/** The text of one page, read again from the PDF now. */
+export async function pageText(path, page) {
+    const read = await readPdf(pdfKey(path), page, page, false);
+    return read.pages[0]?.text ?? "";
+}
+
+/** Count explicit figure references by question. PDF text cannot establish the full visual count. */
+export async function examImageEstimate(stateDir, path) {
+    const source = await findSource(stateDir, path);
+    if (!source || source.pages.length < source.page_count)
+        return { count: 0, needs_review: true };
+    const questions = new Set();
+    let number = null;
+    for (let page = 1; page <= source.page_count; page++) {
+        let text;
+        try { text = await pageText(path, page); } catch { continue; }
+        for (const line of text.split(/\r?\n/)) {
+            const start = /^\s*(\d{1,3})(?:[.)]\s*|\s+)(?=\(?[A-Za-z])/u.exec(line);
+            if (start) number = start[1];
+            if (number && /\b(?:Fig(?:ure|\.)\s*\d|diagram|graph|photograph|photo)\b/i.test(line))
+                questions.add(number);
+        }
+    }
+    return { count: questions.size, needs_review: true };
+}
+
+/** Locate a quote inside a uniquely identified question/part. Unrecognised PDF layouts need human review. */
+export function referenceAssociation(text, question, quote) {
+    const label = /^\s*(\d+)((?:\([a-z]+\))*)\s*$/i.exec(String(question));
+    if (!label) return false;
+    const parts = [...label[2].matchAll(/\(([a-z]+)\)/gi)].map((m) => m[1].toLowerCase());
+    const lines = String(text).split(/\r?\n/);
+    const starts = [];
+    let number = null;
+    let path = [];
+    for (let i = 0; i < lines.length; i++) {
+        let line = lines[i].trim();
+        const root = /^(\d{1,3})(?:[.)]\s*|\s+)(?=\(?[A-Za-z])/u.exec(line);
+        if (root) {
+            number = root[1];
+            path = [];
+            line = line.slice(root[0].length);
+            starts.push({ i, number, path: [] });
+        }
+        const part = /^\(([a-z]+)\)\s*/i.exec(line);
+        if (part && number !== null) {
+            const p = part[1].toLowerCase();
+            const roman = /^(?:ii|iii|iv|v|vi|vii|viii|ix|x)$/.test(p) ||
+                (p === "i" && path.length > 0 && path.at(-1) !== "h");
+            path = roman && path.length ? [path[0], p] : [p];
+            starts.push({ i, number, path: [...path] });
+        }
+    }
+    const matches = starts.filter((s) => s.number === label[1] && s.path.join('.') === parts.join('.'));
+    if (matches.length !== 1) return false;
+    const start = matches[0];
+    const end = starts.find((s) => s.i > start.i && (s.number !== start.number || s.path.length <= start.path.length));
+    const block = comparable(lines.slice(start.i, end?.i ?? lines.length).join(" "));
+    const words = comparable(quote);
+    return Boolean(words && ` ${block} `.includes(` ${words} `));
+}
+/**
+ * Checks one reference. Returns {problem} (the save is refused), or {verified, note, ref}: verified false with a
+ * note when the page is a scan. allowed: the job's reference PDFs (resolved paths).
+ */
+export async function checkReference(stateDir, reference, allowed) {
+    if (typeof reference === "string" || !reference || typeof reference !== "object")
+        return { problem: 'reference must be {pdf, page, question, quote}: the reference PDF\'s full path, the page, the question\'s number as printed (e.g. "4(b)") and at least 6 of its words quoted exactly from that page. A typed description such as "p.3 Q4" cannot be checked.' };
+    const pdf = pdfKey(reference.pdf);
+    const name = basename(pdf);
+    const page = Number(reference.page);
+    const ref = { pdf, page, question: String(reference.question ?? "").trim(), quote: String(reference.quote ?? "").trim() };
+    if (!allowed.includes(pdf))
+        return { problem: `${name} is not one of this job's reference PDFs (start_job's reference_pdfs). Mirror a question of the job's reference PDFs, or start a job with this PDF too.` };
+    const source = await findSource(stateDir, pdf);
+    if (!source)
+        return { problem: `${name} was not read with read_pdf on this computer: read it with read_pdf first.` };
+    if (!Number.isInteger(page) || page < 1 || page > source.page_count)
+        return { problem: `page ${reference.page} does not exist: ${name} has ${source.page_count} pages.` };
+    if (!source.pages.includes(page))
+        return { problem: `page ${page} of ${name} was not read with read_pdf: read it first, then give the reference from what is printed there.` };
+    if (!ref.question)
+        return { problem: 'give question: the reference question\'s number as printed, e.g. "4(b)" or "12".' };
+    let text;
+    try {
+        text = await pageText(pdf, page);
+    }
+    catch {
+        return { problem: `${name} could not be opened again to check page ${page}; is it still at ${pdf}?` };
+    }
+    if (!text.trim())
+        return { verified: false, ref, note: `page ${page} of ${name} has no text (a scan), so its reference cannot be checked in code: it does not count as a verified reference. The review compares it by eye.` };
+    const words = comparable(ref.quote).split(" ").filter(Boolean);
+    if (words.length < MIN_QUOTE_WORDS)
+        return { problem: `quote at least ${MIN_QUOTE_WORDS} words of the reference question exactly as printed on page ${page} (got ${words.length}).` };
+    const onPage = comparable(text);
+    if (!` ${onPage} `.includes(` ${words.join(" ")} `))
+        return { problem: `the quote is not on page ${page} of ${name}: quote the reference question's own words as printed there.` };
+    if (!referenceAssociation(text, ref.question, ref.quote))
+        return { verified: false, ref, note: `The quote could not be uniquely associated with question ${ref.question} on page ${page} of ${name}. Check the question and its layout by eye; it does not count as verified.` };
+    return { verified: true, ref, note: null };
+}

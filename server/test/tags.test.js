@@ -1,11 +1,17 @@
 // Tag rules for questions saved through the plugin. Runs offline: the Rigorup API is faked.
 // Run from the repository root: node --test server/test/
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../dist/server.js";
 import { withExplanation } from "./helpers/explained.js";
+import { withJobs } from "./helpers/job.js";
+import { withPaperFixtures } from "./helpers/paper.js";
+import { withSnapshotApi } from "./helpers/snapshots.js";
 
 const COURSE = "11111111-1111-4111-8111-111111111111";
 const MODULE = "22222222-2222-4222-8222-222222222222";
@@ -17,7 +23,7 @@ const TABLE = "The table shows pollutant levels.\n\n| Gas | Level |\n| --- | ---
 function fakeContext() {
     const sent = { imports: [], trees: [] };
     const ctx = {
-        config: { env: "test", apiHost: "api.example.test", apiUrl: "https://api.example.test", supabaseUrl: "https://sb.example.test", supabaseAnonKey: "anon", stateDir: "/nonexistent" },
+        config: { env: "test", apiHost: "api.example.test", apiUrl: "https://api.example.test", supabaseUrl: "https://sb.example.test", supabaseAnonKey: "anon", stateDir: mkdtempSync(join(tmpdir(), "rigorup-tags-")) },
         session: {
             status: async () => ({ signedIn: true, profile: { userId: "u1", email: "reviewer@example.test", phone: null, role: "teacher", organizationId: "org1" } }),
         },
@@ -44,12 +50,13 @@ function fakeContext() {
 }
 
 async function connect(ctx) {
+    withSnapshotApi(ctx);
     const server = createServer(() => ctx, null);
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
     await server.connect(serverSide);
     const client = new Client({ name: "tags-test", version: "1.0.0" });
     await client.connect(clientSide);
-    return client;
+    return withPaperFixtures(withJobs(client));
 }
 
 const mcq = (key, extra = {}) => withExplanation({
@@ -122,7 +129,7 @@ test("generated MCQs with a picture also get image and imagebasedquestion, after
     ]);
 });
 
-test("new MCQs from a past paper with a picture get the image tags before the paper details; copied paper questions keep exactly the paper details", async () => {
+test("new MCQs from a past paper with a picture get the image tags before the paper details; copied paper questions keep the paper details, then their image tags", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     const generated = await client.callTool({ name: "save_questions", arguments: {
@@ -136,7 +143,7 @@ test("new MCQs from a past paper with a picture get the image tags before the pa
         questions: [mcq("q1", { image_url: PICTURE })],
     } });
     assert.ok(!copied.isError, text(copied));
-    assert.deepEqual(sent.imports[1].questions[0].tags_jsonb, ["May/June", "2025", "Paper 2", "0610/22"]);
+    assert.deepEqual(sent.imports[1].questions[0].tags_jsonb, ["May/June", "2025", "Paper 2", "0610/22", "image", "imagebasedquestion"]);
 });
 
 test("generated MCQs without a sub-module are refused before anything is saved", async () => {
@@ -190,7 +197,7 @@ test("past paper questions without paper details are refused", async () => {
     assert.equal(sent.imports.length, 0);
 });
 
-test("new MCQs written from a past paper get their sub-module tags and the paper's four details", async () => {
+test("an open-ended paper cannot be converted into MCQs", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     // The source paper is open-ended, but the new questions are MCQs: no openendedquestion tag.
@@ -203,13 +210,9 @@ test("new MCQs written from a past paper get their sub-module tags and the paper
             mcq("q3", { sub_module_id: SUB_PHOTO }),
         ],
     } });
-    assert.ok(!result.isError, text(result));
-    const details = ["May/June", "2025", "Paper 4", "0610/42"];
-    assert.deepEqual(sent.imports.flatMap((r) => r.questions).map((q) => q.tags_jsonb), [
-        ["air pollution", "airpollution", ...details],
-        ["air pollution", "airpollution", "table", "tablebasedquestion", ...details],
-        ["photosynthesis", ...details],
-    ]);
+    assert.equal(result.isError, true);
+    assert.match(text(result), /preserve the source question type/);
+    assert.equal(sent.imports.length, 0);
 });
 
 test("new MCQs written from a past paper still need a sub-module each", async () => {
@@ -219,7 +222,7 @@ test("new MCQs written from a past paper still need a sub-module each", async ()
         course: COURSE, source: "ai_generated", paper: PAPER, questions: [mcq("q1", { sub_module_id: SUB_AIR }), mcq("q2")],
     } });
     assert.equal(result.isError, true);
-    assert.match(text(result), /sub_module_id[\s\S]*q2/);
+    assert.match(text(result), /sub_module_id[\s\S]*(?:q2|Missing on: 2)/);
     assert.equal(sent.imports.length, 0);
 });
 

@@ -11,6 +11,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../dist/server.js";
 import { withExplanation } from "./helpers/explained.js";
+import { withJobs } from "./helpers/job.js";
+import { withPaperFixtures } from "./helpers/paper.js";
+import { withSnapshotApi } from "./helpers/snapshots.js";
 
 const COURSE = "11111111-1111-4111-8111-111111111111";
 const MODULE = "22222222-2222-4222-8222-222222222222";
@@ -55,12 +58,13 @@ function fakeContext(courseName = PSYCHOLOGY) {
 }
 
 async function connect(ctx) {
+    withSnapshotApi(ctx);
     const server = createServer(() => ctx, null);
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
     await server.connect(serverSide);
     const client = new Client({ name: "syllabus-test", version: "1.0.0" });
     await client.connect(clientSide);
-    return client;
+    return withPaperFixtures(withJobs(client));
 }
 
 const text = (result) => result.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
@@ -207,7 +211,10 @@ test("the review shows the course and each question's syllabus point, and flags 
     assert.match(out, /3 agree/);
     assert.match(out, /Syllabus: 2 in, 1 out/);
     assert.match(out, /Review 3: Research method q3[\s\S]*outside the syllabus[\s\S]*demand characteristics/);
-    assert.match(out, /Review finished\. Flagged: Review 3\./);
+    assert.match(out, /Answers checked\. Next, the explanation check/);
+    const checks = await client.callTool({ name: "check_explanations", arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar" })) } });
+    assert.ok(!checks.isError, text(checks));
+    assert.match(text(checks), /Review finished\. Flagged: Review 3\./);
 });
 
 test("a review answer without a syllabus verdict, or judged out of syllabus without a note, is refused", async () => {
