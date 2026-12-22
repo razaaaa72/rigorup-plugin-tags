@@ -1,5 +1,5 @@
 import { hasMarkdownTable } from "./tags.js";
-import katex from "katex";
+import katex from "../vendor/katex.cjs";
 /**
  * The Question Bank Quality Standards checks made in code before a save (save_questions, save_question_trees,
  * fix_question). Each returns problem lines; the tools refuse the whole call, with every line, before anything is sent.

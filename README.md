@@ -4,7 +4,7 @@ Create and review questions, import past papers, build diagnostic drafts and aud
 with your own AI, then make Focused and Comprehensive tests.
 Works on Windows and Mac.
 
-This is the combined Rigorup plugin 0.11.0. One installation includes question authoring, paper imports,
+This is the combined Rigorup plugin 0.11.1. One installation includes question authoring, paper imports,
 diagnostic tests and read-only course QA.
 
 - **The plugin tags every question by the academic team's rules** (see [Tags](#tags)).

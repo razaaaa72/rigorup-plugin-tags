@@ -1,4 +1,4 @@
-import katex from "katex";
+import katex from "../vendor/katex.cjs";
 /**
  * The maths and formatting checks. The splitter is a copy of the Teacher dashboard's own
  * (Teacher/src/lib/katexContent.ts splitMathContent, KaTeX 0.16.22), so a question is judged exactly as the
