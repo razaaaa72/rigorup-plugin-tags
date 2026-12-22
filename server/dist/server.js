@@ -17,10 +17,10 @@ import { checkReference, comparable, examImageEstimate, pageText, pdfKey, questi
 import { compactNumbers, inventoryProblems, labelTokens, paperTypeProblems, questionNumber, sameTreeIdentity, schemeProblems, schemeTextVerified, showLabel, structureProblems, visualTags } from "./questions/papers.js";
 import { courseCodeCheck, courseCodes } from "./questions/syllabus.js";
 import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questions/tags.js";
-import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, nextPracticeNumber, paperChoiceVariants, pastPaperName, pickProblem, practiceName, testRow, topicNode } from "./questions/tests.js";
+import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, nextPracticeNumber, paperChoiceVariants, pastPaperName, chooseFocused, practiceName, testRow, topicNode } from "./questions/tests.js";
 import { registerQaTools } from "./qa/tools.js";
 import { SERVER_INSTRUCTIONS as QA_SERVER_INSTRUCTIONS } from "./qa/guidance.js";
-export const VERSION = "0.12.0";
+export const VERSION = "0.12.1";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -2172,8 +2172,8 @@ export function createServer(getContext, updates) {
     server.registerTool("create_tests", {
         title: "Make the tests of saved questions",
         description: "Makes the tests of questions saved in this chat as drafts by default, by the academic team's rules, from the question set codes the save tools gave. Set publish to true only when publication is explicitly intended. Tests with unresolved review or paper issues remain drafts even when publish is true. " +
-            "Topic PDF questions: the four Focused tests of each of their sub-modules, picked from the course's whole question bank like the Teacher dashboard's Create New Test (MCQ, 100% on the sub-module): " +
-            "Easy (10 easy, 5 min), Medium (10 medium, 10 min), Hard (10 hard, 20 min), Mixed (4 easy, 6 medium, 10 hard, 35 min), named \"Easy - <sub-module> - Sub Module\"; a test the bank cannot fill exactly is not made, and one whose name exists is skipped. " +
+            "Topic PDF questions: the four Focused tests of each of their sub-modules, picked only from this job's own questions, never from the rest of the course's bank: " +
+            "Easy (10 easy, 5 min), Medium (10 medium, 10 min), Hard (10 hard, 20 min), Mixed (4 easy, 6 medium, 10 hard, 35 min), named \"Easy - <sub-module> - Sub Module\"; a test the job's questions cannot fill exactly is not made, and one whose name exists is skipped. An explanation that fails the format never stops a test: it is reported and the test stays a draft. " +
             "An adapted multiple-choice paper: one Comprehensive test of all its questions in paper order, 60 minutes, \"Practice Paper N (Px)\". An open-ended paper, adapted or exact: one Comprehensive test named \"<month> <year> <paper number> <code>\". Papers with either/or groups are saved as one 60-minute draft per permitted choice, with the selected question numbers in each test name. Up to 32 choice variants are supported; larger choice spaces are refused before any test is made. " +
             "An exact multiple-choice paper: one Comprehensive test of all its questions in paper order, 60 minutes, named \"<month> <year> <paper number> <code>\". " +
             "Call it once the job is complete and its review finished. Focused tests need a complete job and a review with nothing flagged; a paper's test needs every question of its inventory saved; a comprehensive test with a flag left, an unreviewed question, an AI-drafted mark scheme or unchecked pages is saved as a draft for a person to publish.",
@@ -2297,7 +2297,7 @@ export function createServer(getContext, updates) {
         if (kind === "topic" && incomplete.length)
             throw new UserFacingError(`Nothing made. ${incomplete.join(". ")}. Finish the job (save the rest of its questions and review them), then call create_tests with all of its set codes.`);
         if (kind === "topic" && flagged.length)
-            throw new UserFacingError(`Nothing made. The review flagged ${flagged.join(", ")}. Focused tests pick from the whole bank, so fix those questions (fix_question), review them again, then call create_tests again.`);
+            throw new UserFacingError(`Nothing made. The review flagged ${flagged.join(", ")}. Fix those questions (fix_question), review them again, then call create_tests again.`);
         const [course, existing] = await Promise.all([ctx.api.getCourseForTests(courseId), ctx.api.listTests(courseId)]);
         const norm = (name) => String(name ?? "").trim().toLowerCase();
         const taken = new Set(existing.filter((t) => t.status !== "archived").map((t) => norm(t.description)));
@@ -2318,10 +2318,15 @@ export function createServer(getContext, updates) {
             const topicless = ids.filter((id) => !topicNode(byId.get(id)));
             if (topicless.length)
                 return { problem: `${topicless.length} of its questions ${topicless.length === 1 ? "has" : "have"} no module or sub-module` };
-            const explanationProblems = ids.flatMap((id, i) => treeExplanationProblems(byId.get(id), `Question ${i + 1}`));
-            if (explanationProblems.length)
-                return { problem: `a saved multiple-choice question has an explanation that fails the required format: ${explanationProblems.slice(0, 4).join("; ")}` };
             return { trees: ids.map((id) => byId.get(id)) };
+        };
+        /** Explanations that fail the format never stop a test: they are named in the report and keep it a draft. */
+        const explanationReasons = (trees) => {
+            const bad = trees.flatMap((tree, i) => {
+                const problems = treeExplanationProblems(tree, `Question ${i + 1}`);
+                return problems.length ? [`"${String(tree.title ?? "").trim() || tree.id}" (${problems[0].replace(/\.$/, "")}${problems.length > 1 ? `; and ${problems.length - 1} more` : ""})`] : [];
+            });
+            return bad.length ? [`${bad.length} question${bad.length === 1 ? " has an explanation that fails" : "s have explanations that fail"} the required format: ${bad.join("; ")}.`] : [];
         };
         /** Saves a test as a draft and publishes it only when requested and no review issue requires a draft. */
         const make = async ({ name, type, minutes, trees, draftReasons }) => {
@@ -2352,12 +2357,17 @@ export function createServer(getContext, updates) {
             if (kind === "topic") {
                 const tree = await ctx.api.getCourseTree(courseId);
                 const titles = new Map(tree.modules.flatMap((m) => m.sub_modules.map((s) => [s.id, s.title?.trim() || null])));
+                // Focused tests hold only this job's questions, never others of the course's bank.
+                const jobTrees = await loadTrees([...new Set(sets.flatMap((s) => s.ids))]);
+                if (jobTrees.problem)
+                    throw new UserFacingError(`Nothing made: ${jobTrees.problem}.`);
                 for (const sub of [...new Set(sets.flatMap((s) => s.sub_modules ?? []))]) {
                     const title = titles.get(sub);
                     if (!title) {
                         lines.push(`- Not made: the focused tests of sub-module ${sub}: it is not in the course, or has no title.`);
                         continue;
                     }
+                    const own = { trees: jobTrees.trees.filter((t) => t.sub_module_id === sub) };
                     for (const spec of FOCUSED_TESTS) {
                         const name = focusedName(spec.level, title);
                         if (taken.has(norm(name))) {
@@ -2365,26 +2375,13 @@ export function createServer(getContext, updates) {
                             continue;
                         }
                         try {
-                            const picked = await ctx.api.pickQuestions({
-                                course_id: courseId,
-                                weightage_mode: "manual",
-                                modules: [{ id: sub, weightage: 100 }],
-                                question_count: spec.easy + spec.medium + spec.hard,
-                                difficulty_distribution: { EASY: spec.easy, MEDIUM: spec.medium, HARD: spec.hard },
-                                question_types: ["MCQ"],
-                            });
-                            const problem = pickProblem(spec, picked, sub);
-                            if (problem) {
-                                lines.push(`- Not made: ${name}: ${problem}.`);
+                            const chosen = chooseFocused(spec, own.trees);
+                            if (chosen.problem) {
+                                lines.push(`- Not made: ${name}: ${chosen.problem}.`);
                                 continue;
                             }
-                            const loaded = await loadTrees(picked.questions.map((q) => q.id));
-                            if (loaded.problem) {
-                                lines.push(`- Not made: ${name}: ${loaded.problem}.`);
-                                continue;
-                            }
-                            await make({ name, type: "focused", minutes: spec.minutes, trees: loaded.trees,
-                                draftReasons: imageCountReview ? ["The exam PDF's picture count needs visual confirmation."] : [] });
+                            await make({ name, type: "focused", minutes: spec.minutes, trees: chosen.trees,
+                                draftReasons: [...(imageCountReview ? ["The exam PDF's picture count needs visual confirmation."] : []), ...explanationReasons(chosen.trees)] });
                         }
                         catch (error) {
                             if (!(error instanceof UserFacingError) || error instanceof SignedOutError)
@@ -2463,7 +2460,7 @@ export function createServer(getContext, updates) {
                     const trees = ids.map((id) => loadedById.get(id));
                     if (trees.some((tree) => !tree))
                         throw new UserFacingError(`Nothing made. Choice variant ${variant.name} does not match the saved paper inventory.`);
-                    await make({ name: variant.name, type: "comprehensive", minutes: COMPREHENSIVE_MINUTES, trees, draftReasons: reasons });
+                    await make({ name: variant.name, type: "comprehensive", minutes: COMPREHENSIVE_MINUTES, trees, draftReasons: [...reasons, ...explanationReasons(trees)] });
                 }
             }
         }

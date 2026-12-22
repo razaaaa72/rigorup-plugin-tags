@@ -602,7 +602,7 @@ test("tree saves reject MCQ explanations that omit the teaching template and sep
     assert.equal(sent.trees.length, 0);
 });
 
-test("test creation refuses a legacy saved MCQ with a malformed explanation", async () => {
+test("a legacy saved MCQ with a malformed explanation is reported, and its paper test is made as a draft", async () => {
     const { ctx, sent, stored } = fakeContext();
     const client = await connect(ctx);
     const tree = {
@@ -622,10 +622,11 @@ test("test creation refuses a legacy saved MCQ with a malformed explanation", as
     assert.ok(answered.ok, answered.text);
     const checked = await call(client, "check_explanations", { review_code: reviewCode, checks: [{ number: 1, explanation: "consistent", reference: "none" }] });
     assert.ok(checked.ok, checked.text);
-    const made = await call(client, "create_tests", { course: COURSE, set_codes: [setCode] });
-    assert.equal(made.ok, false, made.text);
-    assert.match(made.text, /explanation/i);
-    assert.equal(sent.inserts.length, 0);
+    const made = await call(client, "create_tests", { course: COURSE, set_codes: [setCode], publish: true });
+    assert.ok(made.ok, made.text);
+    assert.equal(sent.inserts.length, 1);
+    assert.equal(sent.publishes.length, 0);
+    assert.match(made.text, /Draft \(not published\).*explanation that fails the required format.*Stratified Sampling/);
 });
 
 /** Answers every part of every question blind, then checks the marking (verdicts: {number: {part: verdict}}). */

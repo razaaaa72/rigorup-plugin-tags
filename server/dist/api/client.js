@@ -33,19 +33,6 @@ const treeOkSchema = z.object({
     tree: z.object({ id: z.string() }).loose().nullish(),
     warnings: z.array(z.unknown()).nullish(),
 });
-/** The question picker's answer (backend models/test_creation.py GenerateGenericResponse). */
-const pickedSchema = z.object({
-    total_selected: z.number(),
-    questions: z.array(z.object({
-        id: z.string(),
-        difficulty: z.string().nullish(),
-        sub_module_id: z.string().nullish(),
-        module_id: z.string().nullish(),
-        micro_module_id: z.string().nullish(),
-    }).loose()),
-    warnings: z.array(z.object({ difficulty: z.string(), requested: z.number(), available: z.number(), shortfall: z.number() }).loose()).nullish(),
-    compensations: z.array(z.unknown()).nullish(),
-}).loose();
 /** A course row the reviewer can see (Supabase `courses`, under the same row rules as the Teacher dashboard). */
 const courseRowSchema = z.object({
     id: z.string(),
@@ -242,20 +229,6 @@ export class ApiClient {
             throw new UserFacingError(`Rigorup storage refused the picture: ${message.slice(0, 300)}`);
         }
         return `${base}/public/question-images/${path}`;
-    }
-    /**
-     * POST /api/v1/test-creation/generate/generic (backend/app/routers/test_creation_generate.py): the question
-     * picker the dashboard's Create New Test uses. It picks at random from the course's bank, drafts included.
-     */
-    async pickQuestions(body) {
-        const res = await this.call(`${this.deps.config.apiUrl}/api/v1/test-creation/generate/generic`, () => jsonInit(body), 60_000);
-        const data = await readJson(res);
-        if (!res.ok)
-            throw new UserFacingError(backendDetail(data, `Rigorup could not pick questions (error ${res.status}).`));
-        const parsed = pickedSchema.safeParse(data);
-        if (!parsed.success)
-            throw new UserFacingError("Rigorup's question picker sent an unexpected answer. Try again.");
-        return parsed.data;
     }
     /** GET /api/questions/trees: whole questions with their parts, 100 per call, in the order Rigorup sends them. */
     async getTrees(ids) {

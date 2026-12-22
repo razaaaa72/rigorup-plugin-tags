@@ -4,7 +4,7 @@ Create and review questions, import past papers, build diagnostic drafts and aud
 with your own AI, then make Focused and Comprehensive tests.
 Works on Windows and Mac.
 
-This is the combined Rigorup plugin 0.12.0. One installation includes question authoring, paper imports,
+This is the combined Rigorup plugin 0.12.1. One installation includes question authoring, paper imports,
 diagnostic tests and read-only course QA.
 
 - **The plugin tags every question by the academic team's rules** (see [Tags](#tags)).
@@ -26,6 +26,8 @@ diagnostic tests and read-only course QA.
 - **Every question is kept inside the course's syllabus**: a past paper must be for the course's
   syllabus code, every new question names the syllabus point it tests, and the review judges every
   saved MCQ in or out of the syllabus (see [Syllabus checks](#syllabus-checks)).
+- **Focused tests use only the job's own questions** (0.12.1), and an explanation that fails the format
+  is reported instead of stopping the test.
 - **Claude desktop app support** (0.12.0): install the same skills and Rigorup MCP server from this
   repository's Claude plugin marketplace. Antigravity keeps its existing installer and MCP configuration.
 - **The AI makes the job's tests after the review**: four Focused tests per sub-module for a topic
@@ -483,7 +485,7 @@ review or paper checks keep tests as drafts even when publication is requested:
 
 | The job | Tests made |
 |---|---|
-| New MCQs from a topic PDF | For each sub-module of the questions, four Focused tests picked from the course's whole question bank, like the dashboard's Create New Test (MCQ, 100% on the sub-module): **Easy** (10 easy, 5 min), **Medium** (10 medium, 10 min), **Hard** (10 hard, 20 min), **Mixed** (4 easy + 6 medium + 10 hard, 35 min), named e.g. *Easy - Opportunity Cost - Sub Module* |
+| New MCQs from a topic PDF | For each sub-module of the questions, four Focused tests picked only from the job's own questions, never from the rest of the course's bank: **Easy** (10 easy, 5 min), **Medium** (10 medium, 10 min), **Hard** (10 hard, 20 min), **Mixed** (4 easy + 6 medium + 10 hard, 35 min), named e.g. *Easy - Opportunity Cost - Sub Module* |
 | An adapted MCQ paper | One Comprehensive test of all its questions in the paper's order, 60 min, named *Practice Paper N (Px)*: N follows the highest Practice Paper number in the course, x is the paper number (Paper 2 → P2) |
 | An open-ended paper, adapted or exact | One Comprehensive test of all compulsory questions plus the selected choice(s), in paper order, 60 min, named by its details, e.g. *May/June 2025 Paper 4 0610/42*. An either/or paper gets one draft per permitted selection, up to 32, with an option suffix in the name. |
 | An exact MCQ paper | One Comprehensive test of all its questions in the paper's order, 60 min, named by its details, e.g. *May/June 2025 Paper 2 0610/22* |
@@ -492,9 +494,11 @@ Safety checks:
 
 - Focused tests are made only when the job is complete and its review has nothing flagged. A paper's
   test is made only when every question of its inventory is saved and reviewed.
-- A focused test the bank cannot
+- A focused test the job's own questions cannot
   fill exactly (e.g. fewer than 10 hard questions in the sub-module) is not made, and one whose name
   already exists in the course is skipped; the report says which and why.
+- A saved explanation that fails the required format never stops a test: the test is made as a
+  **draft** and the report names the question.
 - A comprehensive test whose review still has a flag, with an unreviewed question, an AI-drafted
   mark scheme, or paper pages that could not be checked in code, is saved as a **draft** for a person
   to check and publish on the Teacher dashboard (course → Tests).

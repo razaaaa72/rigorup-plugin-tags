@@ -184,26 +184,22 @@ export function testRow({ course, courseId, name, type, minutes, testData, profi
     };
 }
 /**
- * Whether the picker's questions are exactly what a focused test needs: the counts by difficulty and all from the
- * sub-module. Returns null when they are, or why not.
+ * A focused test's questions, chosen from the job's own questions of one sub-module (never the rest of the course's
+ * bank), in saved order. A single-level test takes the first ones of its level and Mixed takes the last ones, so
+ * a standard job (14 easy, 16 medium, 20 hard) puts every question in exactly one test; a smaller job overlaps as little
+ * as it can. Returns { trees }, or { problem } saying what is missing.
  */
-export function pickProblem(spec, picked, subModuleId) {
-    const want = { easy: spec.easy, medium: spec.medium, hard: spec.hard };
+export function chooseFocused(spec, trees) {
+    const mixed = [spec.easy, spec.medium, spec.hard].filter((n) => n > 0).length > 1;
+    const chosen = [];
     for (const level of ["easy", "medium", "hard"]) {
-        const shortfall = (picked.warnings ?? []).find((w) => String(w?.difficulty ?? "").toLowerCase() === level);
-        if (want[level] > 0 && shortfall && Number(shortfall.available) < want[level])
-            return `it needs ${want[level]} ${level} questions; the sub-module has ${shortfall.available}`;
+        const want = spec[level];
+        if (!want)
+            continue;
+        const have = trees.filter((t) => difficultyOf(t) === level);
+        if (have.length < want)
+            return { problem: `it needs ${want} ${level} questions; this job has ${have.length} in the sub-module` };
+        chosen.push(...(mixed ? have.slice(-want) : have.slice(0, want)));
     }
-    const questions = picked.questions ?? [];
-    const stray = questions.filter((q) => q.sub_module_id !== subModuleId);
-    if (stray.length)
-        return `the picker chose ${stray.length} question${stray.length === 1 ? "" : "s"} not in this sub-module`;
-    const got = { easy: 0, medium: 0, hard: 0 };
-    for (const q of questions)
-        got[String(q.difficulty ?? "").toLowerCase()] = (got[String(q.difficulty ?? "").toLowerCase()] ?? 0) + 1;
-    for (const level of ["easy", "medium", "hard"]) {
-        if (got[level] !== want[level])
-            return `it needs ${want[level]} ${level} questions; the picker found ${got[level]}`;
-    }
-    return null;
+    return { trees: chosen };
 }
