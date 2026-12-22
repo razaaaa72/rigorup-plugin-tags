@@ -1,10 +1,10 @@
-# Rigorup plugin for Antigravity and GitHub Copilot (with team tags)
+# Rigorup plugin for Antigravity and Claude (with team tags)
 
 Create and review questions, import past papers, build diagnostic drafts and audit existing courses
 with your own AI, then make Focused and Comprehensive tests.
 Works on Windows and Mac.
 
-This is the combined Rigorup plugin 0.11.2. One installation includes question authoring, paper imports,
+This is the combined Rigorup plugin 0.12.0. One installation includes question authoring, paper imports,
 diagnostic tests and read-only course QA.
 
 - **The plugin tags every question by the academic team's rules** (see [Tags](#tags)).
@@ -26,8 +26,8 @@ diagnostic tests and read-only course QA.
 - **Every question is kept inside the course's syllabus**: a past paper must be for the course's
   syllabus code, every new question names the syllabus point it tests, and the review judges every
   saved MCQ in or out of the syllabus (see [Syllabus checks](#syllabus-checks)).
-- **GitHub Copilot app support** (0.10.0): install the same skill and Rigorup MCP server from the
-  repository's Copilot marketplace. Antigravity keeps its existing installer and MCP configuration.
+- **Claude desktop app support** (0.12.0): install the same skills and Rigorup MCP server from this
+  repository's Claude plugin marketplace. Antigravity keeps its existing installer and MCP configuration.
 - **The AI makes the job's tests after the review**: four Focused tests per sub-module for a topic
   PDF, a "Practice Paper N (Px)" for an adapted MCQ paper, and a test named by the paper's details
   for an open-ended paper or exact copy. Tests stay drafts unless publication is explicitly requested, and unresolved checks
@@ -87,32 +87,71 @@ of a session, and whenever you ask "who am I signed in as").
    - **Mac:** run `./rigorup-plugin/update.sh`
 3. Open Antigravity again. You stay signed in.
 
-## Install in the GitHub Copilot app
-
-The GitHub Copilot app can install the combined Rigorup plugin from this repository's marketplace.
-It includes both the question-authoring skill and the QA skill, with one RigorUp MCP server. This uses
-the standard Agent Plugins 1.0 manifest and MCP configuration. It does not use `update.sh` or the
-Antigravity installer.
+## Install in the Claude desktop app
 
 You need:
 
 - **Node.js 22.13 or newer** (the LTS version is fine): https://nodejs.org
-- **GitHub Copilot app** for macOS, Windows or Linux
+- **Claude desktop app** for Mac or Windows
 - A **Rigorup teacher or admin account**
 
-To install:
+Remove the standalone `rigorup-qa` plugin or server from Claude first, if you added it.
 
-1. Open Copilot and select **Customize** in the sidebar.
-2. Open the marketplace settings beside the marketplace selector and add
-   `https://github.com/razaaaa72/rigorup-plugin-tags`.
-3. Browse the `rigorup-plugins` marketplace, then install **rigorup**.
-4. Start a **local** agent session and ask it to sign in to Rigorup. Finish sign-in in the browser.
-5. Check that the `rigorup-questions` and `rigorup-qa` skills and the RigorUp MCP tools appear before
-   starting a job or audit.
+### Code tab (recommended)
 
-The Copilot MCP launcher reads the Rigorup environment settings from the existing `mcp_config.json`
-and starts the same question server as Antigravity. It suppresses the Antigravity-only update notice.
-Copilot manages its plugin installation separately from `update.sh` and `update.cmd`.
+This installs the question tools and both skills. In a **local** session in the Code tab, send these
+two messages, one at a time:
+
+```text
+/plugin marketplace add razaaaa72/rigorup-plugin-tags
+/plugin install rigorup@rigorup-plugins
+```
+
+If the app does not accept `/plugin`, run the same steps in a terminal with the `claude` command:
+
+```sh
+claude plugin marketplace add razaaaa72/rigorup-plugin-tags
+claude plugin install rigorup@rigorup-plugins
+```
+
+Then start a new local session and say **"sign in to Rigorup"**. Finish sign-in in the browser, never
+in the chat. Check that the `rigorup-questions` and `rigorup-qa` skills and the Rigorup tools appear
+before starting a job or audit.
+
+To update, run these in a terminal, then start a new session:
+
+```sh
+claude plugin marketplace update rigorup-plugins
+claude plugin update rigorup@rigorup-plugins
+```
+
+### Chat tab
+
+The Chat tab can use the tools through Claude's local MCP server settings. The two skills are not
+installed this way; the server still sends Claude its own instructions and prompts.
+
+1. Clone this repository to a folder you will keep.
+2. In Claude, open **Settings > Developer > Edit Config**.
+3. Add `rigorup` inside `mcpServers`, keeping anything already there, with the full path to your copy
+   (on Windows, write each `\` in the path as `\\`):
+
+   ```json
+   {
+     "mcpServers": {
+       "rigorup": {
+         "command": "node",
+         "args": ["/full/path/to/rigorup-plugin-tags/server/claude-launcher.js"]
+       }
+     }
+   }
+   ```
+4. Quit Claude completely and open it again.
+
+To update, run `git pull` in that folder and restart Claude.
+
+The Claude launcher reads the Rigorup environment settings from the existing `mcp_config.json` and
+starts the same question server as Antigravity. It turns off the Antigravity-only update notice.
+`update.sh` and `update.cmd` update Antigravity only.
 
 Questions save as drafts. Tests stay drafts unless publication was explicitly requested and checks
 passed. Every tool reply identifies the configured RigorUp environment. Review drafts in Teacher

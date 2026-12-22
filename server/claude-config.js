@@ -1,5 +1,5 @@
-/** Build the Copilot process environment from the existing Antigravity MCP config. */
-export function copilotEnvironment(sharedConfig, pluginRoot, inheritedEnv = process.env) {
+/** Build the Claude process environment from the existing Antigravity MCP config. */
+export function claudeEnvironment(sharedConfig, pluginRoot, inheritedEnv = process.env) {
   const server = sharedConfig?.mcpServers?.questions;
   if (!server || !server.env || typeof server.env !== "object" || Array.isArray(server.env)) {
     throw new Error("questions MCP server configuration is missing its environment block");
@@ -20,7 +20,7 @@ export function copilotEnvironment(sharedConfig, pluginRoot, inheritedEnv = proc
   }
 
   // The existing update checker gives Antigravity-only install instructions.
-  // Copilot manages plugin updates through its marketplace.
+  // Claude manages plugin updates through its marketplace.
   delete env.RIGORUP_UPDATE_REPO;
   return env;
 }

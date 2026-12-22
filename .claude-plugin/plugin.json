@@ -1,0 +1,14 @@
+{
+  "name": "rigorup",
+  "displayName": "Rigorup",
+  "version": "0.12.0",
+  "description": "Create, review and audit RigorUp questions, import papers and build diagnostic tests with your own AI.",
+  "repository": "https://github.com/razaaaa72/rigorup-plugin-tags",
+  "mcpServers": {
+    "questions": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/server/claude-launcher.js"]
+    }
+  }
+}

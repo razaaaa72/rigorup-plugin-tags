@@ -2,6 +2,6 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "rigorup",
   "displayName": "Rigorup",
-  "version": "0.11.2",
+  "version": "0.12.0",
   "description": "Create, review and audit RigorUp questions, import papers and build diagnostic tests with your own AI."
 }
