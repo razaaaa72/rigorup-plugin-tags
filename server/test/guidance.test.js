@@ -71,17 +71,52 @@ test("a copied paper whose options are pictures is cropped as one picture with t
     assert.match(text, /"A", "B", "C", "D"/);
 });
 
-test("new MCQs include at least 3 picture questions of 50, drawn with draw_picture, never copied from the PDF", async () => {
+test("new MCQs include picture questions, with Google generation reserved for approved source photos", async () => {
     for (const text of [await prompt("create_questions")]) {
         assert.match(text, /At least 3 of the 50 questions are picture questions/);
         assert.match(text, /draw_picture/);
         assert.match(text, /"Image 1", "Image 2", "Image 3", "Image 4"/);
-        assert.match(text, /Never crop or reuse/);
+        assert.match(text, /Never put the original source crop in an adapted question/);
+        assert.match(text, /generate_similar_picture/);
+        assert.match(text, /reviewer approval for Google processing/);
         assert.doesNotMatch(text, /No questions that need a diagram/);
     }
     assert.match(await prompt("create_questions", { count: "20" }), /At least 1 of the 20 questions is a picture question/);
     // An adapted paper redraws its own pictures; an exact copy crops them.
-    assert.match(await prompt("import_exam_questions"), /redraw each needed diagram, graph or chart with draw_picture/);
+    const paper = await prompt("import_exam_questions");
+    assert.match(paper, /use draw_picture for graphs and simple diagrams/);
+    assert.match(paper, /generate_similar_picture for source photos or photomicrographs/);
+});
+
+test("all question workflows require the same global single-dollar KaTeX format and spaced explanations", async () => {
+    const all = [
+        await prompt("create_questions"),
+        await prompt("import_exam_questions"),
+        await prompt("import_exam_questions", { mark_scheme: "/ms.pdf" }),
+        await prompt("create_diagnostic_test"),
+        skillMarkdown(),
+    ];
+    for (const text of all) {
+        assert.match(text, /Mathematical formatting for every course/);
+        assert.match(text, /exactly one pair of single dollar signs/);
+        assert.match(text, /Never leave mathematical notation raw outside delimiters/);
+        assert.match(text, /all nested parts/);
+        assert.match(text, /Use only KaTeX-compatible commands/);
+        assert.match(text, /blank line between every section/);
+    }
+    const diagnostic = all[3];
+    assert.doesNotMatch(diagnostic, /Reject dollar signs, raw carets, backslashes, LaTeX/);
+});
+
+test("global math rules appear before Antigravity's 24 KB skill loading limit", () => {
+    const text = skillMarkdown();
+    const mathStart = text.indexOf("Mathematical formatting for every course");
+    const mathEnd = text.indexOf("Fix every reported issue before uploading.") + "Fix every reported issue before uploading.".length;
+    const spacing = text.indexOf("Put each heading alone on its own line");
+    const mathEndByte = Buffer.byteLength(text.slice(0, mathEnd));
+    const spacingByte = Buffer.byteLength(text.slice(0, spacing));
+    assert.ok(mathStart >= 0 && mathEnd > mathStart && mathEndByte < 24_000, `complete math rules end at byte ${mathEndByte}`);
+    assert.ok(spacing >= 0 && spacingByte < 24_000, `explanation spacing rules begin at byte ${spacingByte}`);
 });
 
 test("every save of multiple-choice questions is followed by the review in the same chat", async () => {

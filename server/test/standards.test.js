@@ -148,19 +148,34 @@ test("explanation headings must be in order, not empty, and the steps numbered o
     assert.deepEqual(explanationProblems(row(good), "q1"), []);
     assert.deepEqual(explanationProblems(row(good.replace("Key terms:", "Key terms and formulas:")), "q1"), []);
 
-    const lines = good.split("\n");
-    const swapped = [lines[1], lines[0], ...lines.slice(2)].join("\n");
+    const conceptEnd = good.indexOf("\n\nKey terms:");
+    const termsEnd = good.indexOf("\n\nHow to approach:");
+    const concept = good.slice(0, conceptEnd);
+    const keyTerms = good.slice(conceptEnd + 2, termsEnd);
+    const swapped = `${keyTerms}\n\n${concept}\n\n${good.slice(termsEnd + 2)}`;
     assert.match(explanationProblems(row(swapped), "q1").join("\n"), /q1: .*order/);
 
-    const empty = good.replace(/^Given: .*$/m, "Given:");
+    const empty = good.replace(/^Given:\n[^\n]*$/m, "Given:");
     assert.match(explanationProblems(row(empty), "q1").join("\n"), /q1: .*Given: is empty/);
-    const filler = good.replace(/^Given: .*$/m, "Given: N/A");
+    const filler = good.replace(/^Given:\n[^\n]*$/m, "Given:\nN/A");
     assert.match(explanationProblems(row(filler), "q1").join("\n"), /Given: is empty/);
 
     const merged = good.replace("\nStep 2:", " Step 2:");
     assert.match(explanationProblems(row(merged), "q1").join("\n"), /Step 2: .*own line/);
     const skipped = good.replace("Step 2:", "Step 3:");
     assert.match(explanationProblems(row(skipped), "q1").join("\n"), /Step 3: comes after Step 1/);
+});
+
+test("MCQ explanations put each section heading on its own line and separate sections with blank lines", async () => {
+    const { explanationProblems } = await import("../dist/questions/quality.js");
+    const row = (explanation) => ({ question_type: "multiple_choice", answer_options: OPTIONS.map((text) => ({ text })), correct_answers: [1], explanation });
+    const spaced = explained(OPTIONS, [1]);
+    const compressed = spaced.replaceAll("\n\n", "\n");
+
+    assert.deepEqual(explanationProblems(row(spaced), "q1"), []);
+    assert.match(explanationProblems(row(compressed), "q1").join("\n"), /blank line/);
+    assert.match(explanationProblems(row(spaced.replace("Concept:\n", "Concept: The idea is that\n")), "q1").join("\n"), /Concept: on its own line/);
+    assert.match(explanationProblems(row(spaced.replace("\n\nKey terms:", "\nKey terms:")), "q1").join("\n"), /blank line/);
 });
 
 test('the last line is exactly "Therefore, The correct answer is B." and multi-select letters are read only from the list', async () => {
@@ -209,8 +224,50 @@ test("a literal \\n is refused in every text, while LaTeX commands such as \\nu,
 test("a lone $ that opens maths and never closes is refused; money and closed maths are not", async () => {
     const { mathsProblems } = await import("../dist/questions/quality.js");
     assert.match(mathsProblems("Find $x^2 when x = 3.", "q1 content").join(), /q1 content: a \$ is not closed/);
-    for (const ok of ["It costs $5 and $10.", "It costs \\$5.", "Find $x^2$ when $x = 3$.", "$240$ apples", "Price: $3.50"])
+    for (const ok of ["It costs $5 and $10.", "It costs \\$5.", "Find $x^{2}$ when $x = 3$.", "$240$ apples", "Price: $3.50"])
         assert.deepEqual(mathsProblems(ok, "q1"), [], ok);
+});
+
+test("math expressions use one KaTeX-checked dollar span and raw expressions are refused", async () => {
+    const { mathsProblems } = await import("../dist/questions/quality.js");
+    for (const raw of ["Calculate 5^2.", "Find x^3 when x is known.", "Calculate 3x + 2.", "Evaluate sqrt(25).", "Calculate 5 + 3.", "Find the difference 5 - 3.", "Calculate 5-3.", "Use \\frac{1}{2}.", "Use \\(x^2\\).", "Use $$x^2$$.", "Evaluate $\\notARealKaTeXCommand{x}$.", "Evaluate $\\frac{1}{2$."]) {
+        assert.notDeepEqual(mathsProblems(raw, "q1 content"), [], raw);
+    }
+    for (const valid of [
+        "Calculate $5^{2}$.",
+        "Find $x^{3}$ when $x$ is known.",
+        "Evaluate $\\sqrt{25}$.",
+        "Use $\\frac{1}{2}$.",
+        "Calculate $5 \\times 3$.",
+        "The experiment costs $5 and the second costs $10.",
+        "A filter costs $5. Which gas does it remove? $\\mathrm{SO}_{2}$.",
+        "Step 1 - and then repeat the measurement.",
+        "The interval runs from 3–5 days.",
+        "Plain prose with no mathematical expression.",
+    ]) {
+        assert.deepEqual(mathsProblems(valid, "q1 content"), [], valid);
+    }
+});
+
+test("math validation reaches nested question parts and marking-scheme text", async () => {
+    const { treeMathsProblems } = await import("../dist/questions/quality.js");
+    const problems = treeMathsProblems({
+        type: "open_ended",
+        rubric: { model_answer: "Calculate 2^3 to obtain the answer." },
+        parts: [{ part_label: "a", content: "Evaluate sqrt(16)." }],
+    }, "question 1");
+    assert.match(problems.join("\n"), /rubric model_answer/);
+    assert.match(problems.join("\n"), /part a content/);
+});
+
+test("math inside KaTeX uses braced powers and subscripts, fractions and times commands", async () => {
+    const { mathsProblems } = await import("../dist/questions/quality.js");
+    for (const raw of ["Calculate $x^2$.", "Name $H_2O$.", "Evaluate $1/2$.", "Calculate $5 * 3$.", "Calculate $5 × 3$."]) {
+        assert.notDeepEqual(mathsProblems(raw, "q1"), [], raw);
+    }
+    for (const valid of ["Calculate $x^{2}$.", "Name $H_{2}O$.", "Evaluate $\\frac{1}{2}$.", "Calculate $5 \\times 3$."]) {
+        assert.deepEqual(mathsProblems(valid, "q1"), [], valid);
+    }
 });
 
 test("numbers-only repeats are duplicates only with the same syllabus point and difficulty; near-identical rewording is caught", async () => {

@@ -107,6 +107,7 @@ const REASONS = {
     question_in_use: "The question is in use.",
     question_in_live_assignment: "The question is on a live assignment.",
 };
+const QA_QUESTION_COLUMNS = "id,title,content,question_type,difficulty,status,answer_options,correct_answers,explanation,image_url,module_id,sub_module_id,micro_module_id,tags_jsonb,paragraph_id,points,marking_scheme,course_id,created_by,created_at,updated_at";
 /** Calls existing Rigorup endpoints and storage with the reviewer's own token. Nothing else. */
 export class ApiClient {
     deps;
@@ -123,6 +124,17 @@ export class ApiClient {
         const parsed = courseTreeSchema.safeParse(body);
         if (!parsed.success)
             throw new UserFacingError("Rigorup sent an unexpected course tree. Try again.");
+        return parsed.data;
+    }
+    /** GET /api/oe/courses/{course_id}/rubric: the course's read-only marking reference for QA. */
+    async getCourseRubric(courseId) {
+        const res = await this.call(`${this.deps.config.apiUrl}/api/oe/courses/${encodeURIComponent(courseId)}/rubric`, () => ({ method: "GET" }), 30_000);
+        const body = await readJson(res);
+        if (!res.ok)
+            throw new UserFacingError(backendDetail(body, `Rigorup could not read the course marking rubric (${res.status}).`));
+        const parsed = z.object({ course_id: z.string(), exists: z.boolean(), sections: z.record(z.string(), z.unknown()) }).safeParse(body);
+        if (!parsed.success)
+            throw new UserFacingError("Rigorup sent an unexpected course marking rubric. Try again.");
         return parsed.data;
     }
     /** Saves a question bank's rows as drafts, all or nothing. A 422 comes back as problems, not as an error. */
@@ -269,6 +281,57 @@ export class ApiClient {
             out.push(...await this.rest("questions", params, z.array(z.object({ id: z.string(), course_id: z.string().nullish(), paragraph_id: z.string().nullish() }))));
         }
         return out;
+    }
+    /** Every top-level, non-archived course question, with the fields needed by the read-only QA audit. */
+    async listCourseQuestions(courseId, subModuleId = null) {
+        const out = [];
+        for (let offset = 0; ; offset += 1000) {
+            const params = new URLSearchParams({
+                select: QA_QUESTION_COLUMNS,
+                course_id: `eq.${courseId}`,
+                parent_id: "is.null",
+                status: "neq.archived",
+                order: "created_at.asc,id.asc",
+                limit: "1000",
+                offset: String(offset),
+            });
+            if (subModuleId)
+                params.set("sub_module_id", `eq.${subModuleId}`);
+            const rows = await this.rest("questions", params, z.array(z.object({ id: z.string() }).loose()));
+            out.push(...rows);
+            if (rows.length < 1000)
+                return out;
+            if (out.length > 50_000)
+                throw new UserFacingError("This course has more than 50,000 questions: audit it one sub-module at a time.");
+        }
+    }
+    /** The ids of course questions that have parts, determined through read-only row access. */
+    async listPartRoots(courseId) {
+        const roots = new Set();
+        for (let offset = 0; ; offset += 1000) {
+            const params = new URLSearchParams({ select: "root_id", course_id: `eq.${courseId}`, parent_id: "not.is.null", order: "id.asc", limit: "1000", offset: String(offset) });
+            const rows = await this.rest("questions", params, z.array(z.object({ root_id: z.string().nullish() })));
+            for (const row of rows)
+                if (row.root_id)
+                    roots.add(row.root_id);
+            if (rows.length < 1000 || offset > 500_000)
+                return roots;
+        }
+    }
+    /** Shared reading passages for the requested question ids. */
+    async getPassages(ids) {
+        const out = new Map();
+        for (let i = 0; i < ids.length; i += 100) {
+            const params = new URLSearchParams({ select: "id,content", id: `in.(${ids.slice(i, i + 100).join(",")})` });
+            for (const passage of await this.rest("paragraph_questions", params, z.array(z.object({ id: z.string(), content: z.string().nullish() }))))
+                out.set(passage.id, passage.content ?? "");
+        }
+        return out;
+    }
+    /** One full question row for audit refreshes, or null when it is no longer visible. */
+    async getQuestionRow(id) {
+        const rows = await this.rest("questions", new URLSearchParams({ select: QA_QUESTION_COLUMNS, id: `eq.${id}`, limit: "1" }), z.array(z.object({ id: z.string() }).loose()));
+        return rows[0] ?? null;
     }
     /** The course fields a test copies: its subject, marking schema and structure. */
     async getCourseForTests(courseId) {

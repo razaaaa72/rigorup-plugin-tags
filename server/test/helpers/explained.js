@@ -12,13 +12,24 @@ export function explained(options, correct = [0], marker = "") {
         ? `Therefore, The correct answer is ${letters[0]}.`
         : `Therefore, The correct answers are ${letters.slice(0, -1).join(", ")} and ${letters.at(-1)}.`;
     return [
-        `Concept: ${marker ? `${marker} ` : ""}This question tests one basic idea of the topic, explained from the very beginning so that a student who has never met it can follow every part of the reasoning.`,
-        "Key terms: Each technical word in the question is defined here in simple language before it is used in the working below.",
-        "How to approach: Read the question slowly, note exactly what it describes, and decide which idea from the topic applies to it.",
-        "Given: The question describes the situation in its stem and lists four possible answers.",
-        "To find: Which option matches the idea that the question is testing.",
+        "Concept:",
+        `${marker ? `${marker} ` : ""}This question tests one basic idea of the topic, explained from the very beginning so that a student who has never met it can follow every part of the reasoning.`,
+        "",
+        "Key terms:",
+        "Each technical word in the question is defined here in simple language before it is used in the working below.",
+        "",
+        "How to approach:",
+        "Read the question slowly, note exactly what it describes, and decide which idea from the topic applies to it.",
+        "",
+        "Given:",
+        "The question describes the situation in its stem and lists four possible answers.",
+        "",
+        "To find:",
+        "Which option matches the idea that the question is testing.",
+        "",
         "Step 1: Recall the definition of the idea, because the correct option must agree with that definition.",
         "Step 2: Compare each option with the definition and keep the one that agrees with it completely.",
+        "",
         last,
     ].join("\n");
 }

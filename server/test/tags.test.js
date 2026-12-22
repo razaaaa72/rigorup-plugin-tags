@@ -18,7 +18,7 @@ const MODULE = "22222222-2222-4222-8222-222222222222";
 const SUB_AIR = "33333333-3333-4333-8333-333333333333";
 const SUB_PHOTO = "44444444-4444-4444-8444-444444444444";
 
-const TABLE = "The table shows pollutant levels.\n\n| Gas | Level |\n| --- | --- |\n| SO2 | 4 |\n\nWhich gas is highest?";
+const TABLE = "The table shows pollutant levels.\n\n| Gas | Level |\n| --- | --- |\n| $\\mathrm{SO}_{2}$ | 4 |\n\nWhich gas is highest?";
 
 function fakeContext() {
     const sent = { imports: [], trees: [] };
@@ -64,7 +64,7 @@ const mcq = (key, extra = {}) => withExplanation({
     title: `Question ${key}`,
     content: `Which gas causes acid rain? (${key})`,
     question_type: "multiple_choice",
-    answer_options: [{ text: "SO2" }, { text: "O2" }, { text: "N2" }, { text: "Ar" }],
+    answer_options: [{ text: "Sulfur dioxide" }, { text: "Oxygen" }, { text: "Nitrogen" }, { text: "Argon" }],
     correct_answers: [0],
     difficulty: "easy",
     syllabus_point: "Air pollution: sulfur dioxide and acid rain",

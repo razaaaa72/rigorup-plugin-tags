@@ -142,11 +142,11 @@ test("new MCQs use the exam questions PDF, the revision notes and an optional te
 
 test("picture questions redraw a reference picture with small changes, never an identical copy", async () => {
     for (const text of [await prompt("create_questions")]) {
-        assert.match(text, /conceptually similar/);
-        assert.match(text, /Never an identical copy/);
-        assert.match(text, /keeping its accuracy, relevance and assessment objective/);
+        assert.match(text, /preserve the relevant subject, scientific stage or phenomenon/i);
+        assert.match(text, /original, visibly different image/);
         assert.match(text, /match the number of picture questions in the exam questions PDF/);
-        assert.match(text, /Never crop or reuse/);
+        assert.match(text, /Never put the original source crop in an adapted question/);
+        assert.match(text, /Never replace a photo or micrograph with a schematic/);
     }
 });
 
@@ -307,14 +307,14 @@ test("broken maths markers are refused before saving; a lone dollar sign for mon
             mcq("q2", { content: "Which is $$ x^2 + 1 ?" }),
             mcq("q3", { content: "Evaluate $\\(x^2\\)$ when x = 3." }),
             mcq("q4", { content: "Read the table.\n\n\\begin{tabular}{cc} a & b \\end{tabular}" }),
-            mcq("q5", { answer_options: [{ text: "SO\uFFFD" }, { text: "O2" }, { text: "N2" }, { text: "Ar" }], explanation: explained(["SO\uFFFD", "O2", "N2", "Ar"], [0]) }),
-            mcq("q6", { content: "A filter costs $5. Which gas does it remove? \\( \\text{SO}_2 \\) or others?" }),
+            mcq("q5", { answer_options: [{ text: "SO\uFFFD" }, { text: "$O_{2}$" }, { text: "$N_{2}$" }, { text: "Ar" }], explanation: explained(["SO\uFFFD", "$O_{2}$", "$N_{2}$", "Ar"], [0]) }),
+            mcq("q6", { content: "A filter costs $5. Which gas does it remove? $\\mathrm{SO}_{2}$ or others?" }),
         ],
     });
     assert.ok(message, "refused");
-    assert.match(message, /q1 content: a \\\( is not closed/);
-    assert.match(message, /q2 content: a \$\$ is not closed/);
-    assert.match(message, /q3 content: maths is marked twice/);
+    assert.match(message, /q1 content: use one pair of single dollar signs for maths, not \\\(/);
+    assert.match(message, /q2 content: display maths must use one pair of single dollar signs/);
+    assert.match(message, /q3 content: the expression inside \$\.\.\.\$ is not valid KaTeX/);
     assert.match(message, /q4 content: \\begin\{tabular\}/);
     assert.match(message, /q5 option A: a broken character/);
     assert.doesNotMatch(message, /q6/);

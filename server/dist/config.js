@@ -49,6 +49,8 @@ export function loadConfig(env = process.env) {
         supabaseAnonKey,
         env: envRaw,
         stateDir: resolve(env.RIGORUP_STATE_DIR?.trim() || join(home, ".rigorup-mcp")),
+        geminiApiKey: env.GEMINI_API_KEY?.trim() || "",
+        geminiImageModel: env.RIGORUP_GEMINI_IMAGE_MODEL?.trim() || "gemini-nano-banana-3",
     };
 }
 /** First line of every tool result, so the reviewer always sees which backend they work against. */

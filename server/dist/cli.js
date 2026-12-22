@@ -3,6 +3,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { ApiClient } from "./api/client.js";
 import { fileLock } from "./auth/lock.js";
 import { startLoginServer } from "./auth/loginServer.js";
+import { startGeminiKeySetupServer } from "./auth/geminiKeyServer.js";
+import { GeminiKeyStore } from "./auth/geminiKeyStore.js";
 import { SessionManager } from "./auth/session.js";
 import { KeyringStore } from "./auth/store.js";
 import { openBrowser } from "./browser.js";
@@ -13,11 +15,14 @@ import { UpdateChecker } from "./update.js";
 function buildContext() {
     const config = loadConfig();
     const session = new SessionManager({ config, store: new KeyringStore(config), lock: fileLock(config.stateDir) });
+    const geminiKeyStore = new GeminiKeyStore(config);
     return {
         config,
         session,
+        geminiKeyStore,
         api: new ApiClient({ config, session }),
         startLogin: () => startLoginServer({ config, session }),
+        startGeminiKeySetup: () => startGeminiKeySetupServer({ env: envLine(config), keyStore: geminiKeyStore }),
         openBrowser,
     };
 }

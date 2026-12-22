@@ -1,4 +1,5 @@
 import { hasMarkdownTable } from "./tags.js";
+import katex from "katex";
 /**
  * The Question Bank Quality Standards checks made in code before a save (save_questions, save_question_trees,
  * fix_question). Each returns problem lines; the tools refuse the whole call, with every line, before anything is sent.
@@ -83,6 +84,23 @@ export function explanationProblems(row, who) {
     const rawLast = raw.at(-1)?.trim() ?? "";
     const body = /^therefore\b/i.test(last) ? lines.slice(0, -1) : lines;
     const out = [];
+    let sawSection = false;
+    for (let i = 0; i < raw.length; i++) {
+        const line = plainLine(raw[i]);
+        const heading = HEADINGS.find((h) => h.re.test(line));
+        const step = STEP.exec(line);
+        const isFinal = /^therefore,?\s+the correct answers? (?:is|are)\b/i.test(line);
+        if (heading) {
+            if (line.replace(heading.re, "").trim())
+                out.push(`${who}: put ${heading.name} on its own line, then start its content on the next line.`);
+            if (sawSection && raw[i - 1]?.trim() !== "")
+                out.push(`${who}: separate ${heading.name} from the previous section with a blank line.`);
+            sawSection = true;
+        }
+        else if ((step?.[1] === "1" || isFinal) && raw[i - 1]?.trim() !== "") {
+            out.push(`${who}: separate ${isFinal ? "the final answer" : "Step 1:"} from the previous section with a blank line.`);
+        }
+    }
     if (/why (the )?other options/i.test(explanation) || body.some((line) => /^option [a-z]\b.*\b(is|are) (incorrect|wrong)\b/i.test(line) || WRONG_OPTION.test(line)))
         out.push(`${who}: the explanation discusses the wrong options; remove that (the standard has no "Why other options are incorrect").`);
     const parts = sections(body);
@@ -190,6 +208,16 @@ export function literalNewlineProblems(text, where) {
     }
     return [];
 }
+function mathStyleProblems(expression, where) {
+    const out = [];
+    if (/[A-Za-z0-9})][\^_]\s*(?!\{)(?:[A-Za-z0-9]|\\[A-Za-z]+)/.test(expression))
+        out.push(`${where}: put every exponent and subscript in curly braces, for example $x^{2}$ or $H_{2}O$.`);
+    if (/[A-Za-z0-9})]\s*\/\s*(?:[A-Za-z0-9({\\])/.test(expression))
+        out.push(`${where}: write fractions with \\frac{numerator}{denominator}, not a slash.`);
+    if (/[A-Za-z0-9})]\s*(?:\*|×)\s*(?:[A-Za-z0-9({\\])/.test(expression))
+        out.push(`${where}: write multiplication with \\times, not * or ×.`);
+    return out;
+}
 /** Where the inline $ that opens at `from` closes, as the Teacher dashboard reads it (katexContent.ts). */
 function closingDollar(text, from) {
     for (let j = from; j < text.length; j++) {
@@ -211,56 +239,76 @@ export function mathsProblems(text, where) {
         out.push(`${where}: a broken character (\uFFFD); write the character itself.`);
     if (/\\begin\{tabular\}/.test(text))
         out.push(`${where}: \\begin{tabular} does not render; use a Markdown table or \\begin{array}.`);
-    if (/\$\\[([]|\\[)\]]\$/.test(text))
-        out.push(`${where}: maths is marked twice (e.g. $\\(x\\)$); use one kind of marker per expression.`);
-    // One pass over the markers: \\ is a LaTeX line break, not a marker; other \x pairs are commands.
-    let open = null;
+    let outsideMath = "";
     for (let i = 0; i < text.length; i++) {
         const c = text[i];
         if (c === "\\") {
             const n = text[i + 1];
-            if (n === "(" || n === "[") {
-                if (open) {
-                    out.push(`${where}: a \\${n} opens inside ${open}, which is not closed first.`);
-                    return out;
-                }
-                open = `\\${n}`;
+            if (n === "(" || n === "[" || n === ")" || n === "]") {
+                out.push(`${where}: use one pair of single dollar signs for maths, not \\${n}.`);
+                i++;
+                continue;
             }
-            else if (n === ")" || n === "]") {
-                const want = n === ")" ? "\\(" : "\\[";
-                if (open !== want) {
-                    out.push(`${where}: a \\${n} has no matching ${want} before it.`);
-                    return out;
-                }
-                open = null;
-            }
+            outsideMath += c;
+            if (n !== undefined)
+                outsideMath += n;
             i++;
             continue;
         }
         if (c === "$" && text[i + 1] === "$") {
-            if (open === "$$")
-                open = null;
-            else if (!open)
-                open = "$$";
+            out.push(`${where}: display maths must use one pair of single dollar signs, not $$...$$.`);
             i++;
             continue;
         }
-        if (c === "$" && !open) {
-            // An inline $: closed by the next $ (not one followed by a digit, as in "$5 and $10"); a $ that never
-            // closes is money when a digit or a space follows it, and broken maths otherwise ("$x^2 when …").
-            const end = closingDollar(text, i + 1);
-            if (end?.closed !== undefined)
-                i = end.closed;
-            else if (end?.rejected !== undefined)
-                i = end.rejected;
-            else if (!/[\d\s]/.test(text[i + 1] ?? " ")) {
-                out.push(`${where}: a $ is not closed; close the maths with another $ (write money as \\$5 or $5).`);
-                return out;
+        if (c === "$") {
+            if (/\d/.test(text[i + 1] ?? "")) {
+                const possibleEnd = closingDollar(text, i + 1);
+                const possibleExpression = possibleEnd?.closed === undefined ? "" : text.slice(i + 1, possibleEnd.closed);
+                // Do not pair a price with a later, unrelated math span across ordinary prose.
+                if (possibleExpression && /(?:\s+[\p{L}]{2,}\b|[.!?]\s+[\p{L}])/u.test(possibleExpression)) {
+                    outsideMath += c;
+                    continue;
+                }
             }
+            const end = closingDollar(text, i + 1);
+            if (end?.closed !== undefined) {
+                const expression = text.slice(i + 1, end.closed);
+                out.push(...mathStyleProblems(expression, where));
+                try {
+                    katex.renderToString(expression, { throwOnError: true, strict: "error", trust: false });
+                }
+                catch {
+                    out.push(`${where}: the expression inside $...$ is not valid KaTeX. Check its command names, braces and delimiters.`);
+                }
+                outsideMath += " ";
+                i = end.closed;
+            }
+            else if (end?.rejected !== undefined) {
+                outsideMath += text.slice(i, end.rejected + 1);
+                i = end.rejected;
+            }
+            else if (/\d/.test(text[i + 1] ?? "")) {
+                outsideMath += c;
+            }
+            else
+                out.push(`${where}: a $ is not closed; close the maths with another $ (write money as \\$5 or $5).`);
+            continue;
         }
+        outsideMath += c;
     }
-    if (open)
-        out.push(`${where}: a ${open} is not closed.`);
+    const rawMathPatterns = [
+        /(?<![\p{L}\p{N}])(?:[\p{L}]|\d+(?:\.\d+)?)[ \t]*[\^_][ \t]*(?:\{[^{}]+\}|[\p{L}\p{N}]+)/u,
+        /\b(?:sqrt|root|frac)\s*\([^)]*\)/i,
+        /\\[A-Za-z]+/,
+        /(?<![\p{L}\p{N}])(?:\d+(?:\.\d+)?|[A-Za-z](?![\p{L}\p{N}]))\s*[+*=<>×÷/]\s*(?:\d+(?:\.\d+)?|[A-Za-z](?![\p{L}\p{N}]))/u,
+        /\b\d+(?:\.\d+)?\s*[A-Za-z](?![\p{L}\p{N}])/u,
+        /(?<![\p{L}\p{N}])(?:\d+(?:\.\d+)?|[A-Za-z](?![\p{L}\p{N}]))\s+-\s+(?:\d+(?:\.\d+)?|[A-Za-z](?![\p{L}\p{N}]))/u,
+        /\b\d+(?:\.\d+)?-\d+(?:\.\d+)?(?=$|[.,;:!?)]|\s*(?:=|equals\b|gives\b))/i,
+        /\b\d+(?:\.\d+)?\s*%/,
+        /\b(?:H\d+O|H2O|CO2|O2|N2|Cl2|NaCl)\b/i,
+    ];
+    if (rawMathPatterns.some((re) => re.test(outsideMath)))
+        out.push(`${where}: a mathematical expression is outside $...$. Wrap the complete expression in one pair of single dollar signs.`);
     return out;
 }
 /** Maths problems of a row's content, options and explanation (kept for older callers). */
@@ -274,11 +322,22 @@ export function rowMathsProblems(row, who) {
 }
 /** Maths and typed-\n problems of a row's content, options and explanation. */
 export function rowTextProblems(row, who) {
-    const options = Array.isArray(row.answer_options) ? row.answer_options : [];
-    const texts = [[row.content, `${who} content`], ...options.map((o, i) => [o?.text, `${who} option ${letter(i)}`]), [row.explanation, `${who} explanation`]];
-    return texts.flatMap(([t, where]) => [...mathsProblems(t, where), ...literalNewlineProblems(t, where)]);
+    return treeMathsProblems(row, who);
 }
 const URL_KEYS = new Set(["image_url", "image", "base_image", "url", "scheme_images", "images", "id", "parent_id", "paragraph_id", "module_id", "sub_module_id", "micro_module_id", "course_id"]);
+const MATH_SKIP_KEYS = new Set(["parts", "key", "correct_answers", "tags", "paper", "paper_code", "paper_number", "month", "year", "source", "reference", "references", "question_type", "type", "difficulty", "job_code", ...URL_KEYS]);
+/** Checks every user-visible string in a nested question object, including rubrics and marking schemes. */
+function treeMathTextProblems(value, where) {
+    if (typeof value === "string")
+        return mathsProblems(value, where);
+    if (Array.isArray(value))
+        return value.flatMap((item, i) => treeMathTextProblems(item, `${where}[${i + 1}]`));
+    if (!value || typeof value !== "object")
+        return [];
+    return Object.entries(value)
+        .filter(([key]) => !MATH_SKIP_KEYS.has(key))
+        .flatMap(([key, item]) => treeMathTextProblems(item, `${where} ${key}`));
+}
 /** Every typed \n in any text of a node (mark schemes, model answers, matching pairs…), with where it is. */
 function treeNewlineProblems(value, where) {
     if (typeof value === "string")
@@ -294,13 +353,18 @@ export function treeMathsProblems(node, where) {
     if (!node || typeof node !== "object")
         return [];
     const label = typeof node.part_label === "string" && node.part_label.trim() ? `${where} part ${node.part_label.trim()}` : where;
-    const options = Array.isArray(node.answer_options) ? node.answer_options : [];
-    const newline = treeNewlineProblems(node, label);
+    const out = [];
+    if (typeof node.content === "string")
+        out.push(...mathsProblems(node.content, `${label} content`));
+    if (Array.isArray(node.answer_options))
+        out.push(...node.answer_options.flatMap((option, i) => mathsProblems(option?.text, `${label} option ${letter(i)}`)));
+    if (typeof node.explanation === "string")
+        out.push(...mathsProblems(node.explanation, `${label} explanation`));
+    const extras = Object.fromEntries(Object.entries(node).filter(([key]) => !["content", "answer_options", "explanation", "parts"].includes(key)));
+    out.push(...treeMathTextProblems(extras, label));
+    out.push(...treeNewlineProblems(node, label).slice(0, 3));
     return [
-        ...mathsProblems(node.content, `${label} content`),
-        ...options.flatMap((o, i) => mathsProblems(o?.text, `${label} option ${letter(i)}`)),
-        ...mathsProblems(node.explanation, `${label} explanation`),
-        ...newline.slice(0, 3),
+        ...out,
         ...(Array.isArray(node.parts) ? node.parts.flatMap((p) => treeMathsProblems(p, label)) : []),
     ];
 }

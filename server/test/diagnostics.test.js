@@ -55,7 +55,7 @@ function rows() {
         const options = [...distractors];
         options.splice(answer, 0, correct);
         let explanation = explained(options, [answer]);
-        if (i >= 8) explanation = explanation.replace("Therefore, The correct answer is", "Step 3: Verify the conclusion follows from the definition.\nTherefore, The correct answer is");
+        if (i >= 8) explanation = explanation.replace("Therefore, The correct answer is", "Step 3: Verify the conclusion follows from the definition.\n\nTherefore, The correct answer is");
         return {
             key: `q${i + 1}`, title: TOPICS[i], content, question_type: "multiple_choice",
             difficulty: i < 8 ? "medium" : "hard", answer_options: options.map((text) => ({ text })),

@@ -1,18 +1,24 @@
-# Rigorup plugin for Antigravity (with team tags)
+# Rigorup plugin for Antigravity and GitHub Copilot (with team tags)
 
-Create questions, import past papers and build diagnostic drafts with your own AI, then make
-Focused and Comprehensive tests.
+Create and review questions, import past papers, build diagnostic drafts and audit existing courses
+with your own AI, then make Focused and Comprehensive tests.
 Works on Windows and Mac.
 
-This is the Rigorup plugin 0.9.2 with these changes:
+This is the combined Rigorup plugin 0.11.0. One installation includes question authoring, paper imports,
+diagnostic tests and read-only course QA.
 
 - **The plugin tags every question by the academic team's rules** (see [Tags](#tags)).
+- **Read-only QA audits check every course question** and export a workbook containing only questions
+  with supported errors (see [QA audits](#qa-audits)).
 - **A past paper keeps its own format** (0.9.0): every question and part is accounted for, and by
   default the paper is adapted with new wording, values and an AI-drafted mark scheme. Adapted MCQ
   tests use "Practice Paper N (Px)"; open-ended paper tests use the source paper's details. An
   exact copy is made only when you ask. It is never turned into 50 MCQs (see [Past papers](#past-papers)).
 - **New MCQs include picture questions** drawn by the plugin, and copied MCQ papers keep their
   picture options (see [Picture questions](#picture-questions)).
+- **Adapted photos and micrographs can be recreated with Google Gemini** as original, visibly
+  different images. The source crop is sent to Google only after you approve it. The API key is
+  entered through a local browser form and stored in the operating system credential store.
 - **Every saved question is checked again**: MCQs without their answer key, then their explanation
   and reference; open-ended questions part by part, blind, then against their mark scheme (see
   [Review after saving](#review-after-saving)).
@@ -20,6 +26,8 @@ This is the Rigorup plugin 0.9.2 with these changes:
 - **Every question is kept inside the course's syllabus**: a past paper must be for the course's
   syllabus code, every new question names the syllabus point it tests, and the review judges every
   saved MCQ in or out of the syllabus (see [Syllabus checks](#syllabus-checks)).
+- **GitHub Copilot app support** (0.10.0): install the same skill and Rigorup MCP server from the
+  repository's Copilot marketplace. Antigravity keeps its existing installer and MCP configuration.
 - **The AI makes the job's tests after the review**: four Focused tests per sub-module for a topic
   PDF, a "Practice Paper N (Px)" for an adapted MCQ paper, and a test named by the paper's details
   for an open-ended paper or exact copy. Tests stay drafts unless publication is explicitly requested, and unresolved checks
@@ -36,7 +44,8 @@ This is the Rigorup plugin 0.9.2 with these changes:
   paper's month, year, paper number and code, including adapted papers. Diagnostic tests are always
   named *Diagnostic Test*.
 
-Install it instead of the original plugin, not beside it: both are called "rigorup".
+Use one Rigorup installation for both authoring and QA. If the standalone `rigorup-qa` plugin is
+installed, remove it before installing this combined plugin so shared MCP tools are not duplicated.
 
 This build talks to the **Rigorup production** environment. Every tool reply starts with
 the environment name, so you always know where questions are saved.
@@ -77,6 +86,37 @@ of a session, and whenever you ask "who am I signed in as").
    - **Windows:** double-click **update.cmd** in the `rigorup-plugin` folder.
    - **Mac:** run `./rigorup-plugin/update.sh`
 3. Open Antigravity again. You stay signed in.
+
+## Install in the GitHub Copilot app
+
+The GitHub Copilot app can install the combined Rigorup plugin from this repository's marketplace.
+It includes both the question-authoring skill and the QA skill, with one RigorUp MCP server. This uses
+the standard Agent Plugins 1.0 manifest and MCP configuration. It does not use `update.sh` or the
+Antigravity installer.
+
+You need:
+
+- **Node.js 22.13 or newer** (the LTS version is fine): https://nodejs.org
+- **GitHub Copilot app** for macOS, Windows or Linux
+- A **Rigorup teacher or admin account**
+
+To install:
+
+1. Open Copilot and select **Customize** in the sidebar.
+2. Open the marketplace settings beside the marketplace selector and add
+   `https://github.com/razaaaa72/rigorup-plugin-tags`.
+3. Browse the `rigorup-plugins` marketplace, then install **rigorup**.
+4. Start a **local** agent session and ask it to sign in to Rigorup. Finish sign-in in the browser.
+5. Check that the `rigorup-questions` and `rigorup-qa` skills and the RigorUp MCP tools appear before
+   starting a job or audit.
+
+The Copilot MCP launcher reads the Rigorup environment settings from the existing `mcp_config.json`
+and starts the same question server as Antigravity. It suppresses the Antigravity-only update notice.
+Copilot manages its plugin installation separately from `update.sh` and `update.cmd`.
+
+Questions save as drafts. Tests stay drafts unless publication was explicitly requested and checks
+passed. Every tool reply identifies the configured RigorUp environment. Review drafts in Teacher
+before publishing.
 
 ## Use
 
@@ -122,6 +162,36 @@ the regular nested inputs. For example, `payload_json` should contain
 The official syllabus and source identity still need academic verification. Text matching and
 AI review cannot establish factual correctness, originality or appropriate difficulty. Review
 the draft in Teacher before publishing.
+
+## QA audits
+
+Use the `qa_course` prompt or ask the assistant to audit a course. You can provide the course's
+official syllabus PDF, an optional official paper mark-scheme PDF and an optional sub-module.
+
+Examples
+
+- *Audit all questions in Cambridge IGCSE Biology (0610), using C:\Specs\0610_syllabus.pdf.*
+- *Audit the whole AQA AS Mathematics course. Use C:\Specs\AQA-7356-SP-2017.pdf and C:\Papers\7356-ms.pdf.*
+- *Audit the Speed and Velocity sub-module of Cambridge IGCSE Physics (0625).*
+
+The audit processes the whole course in batches. First, it records a concise independent answer for
+every question while hiding saved answers and explanations. Once all blind answers are in, the
+assistant may read the optional mark-scheme PDF and then checks every question in full, including the
+explanation saved in RigorUp. The mark scheme is an answer source only for a matching question.
+
+The result is one local Excel workbook with one `Error Questions` sheet and these columns:
+
+1. Sr No.
+2. Question ID
+3. Question (no options)
+4. Tags
+5. Module & Sub-module
+6. Reason of Error
+
+The workbook includes one row for each question with one or more evidence-backed findings. Clean
+questions are omitted. QA tools do not edit questions or tests in RigorUp. The workbook is written
+locally, by default to `Documents/Rigorup QA/<course>/`. The final reply reports the path, question
+count and error-row count. The audit cannot guarantee perfect academic accuracy.
 
 ## Tags
 
@@ -179,17 +249,29 @@ Unreadable questions or sections are never invented: the AI reports them, and th
 
 ## Picture questions
 
+For adapted photos, photomicrographs, specimen images or realistic apparatus, the plugin can use
+Google Gemini to make an original, visibly different image. It preserves the relevant subject and
+assessed feature, and never substitutes a schematic for a photo. The AI must show and compare the
+source and generated previews. A generated image still needs a person's scientific accuracy check.
+
+Before the first generation, ask the assistant to **configure image generation**. A local browser
+form accepts the Google Gemini API key and stores it in the operating system credential store. The
+key is not sent through chat or to Rigorup. Each generation sends the selected PDF crop to Google
+and may incur charges, so the assistant asks for your approval before sending it. Setup is optional
+and does not affect the plugin's other tools. You can reopen the setup page to remove the saved key.
+
 **New MCQs** (from a topic PDF): at least 3 of every 50 are picture questions, or as many as the
 exam questions PDF has when that is more (the AI gives that count to `start_job`).
 Each one is based on a picture question of the reference material (the exam questions PDF first):
 the AI redraws its graph or diagram so it is conceptually similar, with small changes, and rewords
-the question; never an identical copy. A picture the plugin cannot draw accurately is not faked: the
-AI says so and asks. Ask for a different number in your message if you want one. The plugin draws
-the pictures itself:
+the question; never an identical copy. If a visual cannot be created accurately, the AI reports it
+instead of substituting an unrelated image. Ask for a different number in your message if you want one. The plugin draws
+these types of pictures itself:
 
 - line graphs and bar charts from numbers, and simple line diagrams (Punnett squares, food webs,
   circuits, ray and force diagrams, apparatus outlines);
-- never realistic drawings of cells, organs or organisms, and never photos.
+- it does not draw realistic cells, organs or organisms, or photos. Use the approved Google image
+  tool for adapted photographic references.
 
 Two forms:
 
@@ -267,11 +349,19 @@ table count, or the 60% rule is refused, and every question needs a difficulty. 
 until the job is complete. Jobs are kept on this computer in `.rigorup-mcp/jobs.json`.
 
 **Explanations** (every MCQ, copied MCQs included; open-ended parts get a mark scheme instead). Each
-one teaches a student who knows nothing about the topic, in this order: `Concept:` (the basic
-idea), `Key terms:` (definitions, principles, formulas), `How to approach:`, `Given:` (values from
-the question), `To find:`, then `Step 1:`, `Step 2:` … each on its own line, with the reason for
-each step and none skipped, and exactly the last line *Therefore, The correct answer is A.* (with
-the key's letter). There is no "Why other options are incorrect" section.
+one teaches a student who knows nothing about the topic. Put each heading on its own line, start its
+content on the next line, and leave a blank line between sections. Use `Concept:`, `Key terms:`,
+`How to approach:`, `Given:`, `To find:`, then numbered steps on separate lines, followed by a blank
+line and exactly *Therefore, The correct answer is A.* (with the key's letter). There is no "Why
+other options are incorrect" section.
+
+**Mathematical formatting** is checked in every course, including science and humanities. Enclose
+each complete mathematical expression in one pair of single `$...$` delimiters. Use curly braces for
+exponents and subscripts, and KaTeX-compatible commands such as `\frac{}{}`, `\sqrt{}` and
+`\times`. The plugin parses each expression with KaTeX and refuses common raw forms such as `5^2`,
+`x^3` and `sqrt(25)`, malformed commands, unmatched delimiters and unbalanced braces. It checks
+questions, options, explanations, marking schemes, tables and nested parts. Currency such as `$5`
+remains plain text.
 
 **Checks in code before saving and test creation.** The same explanation checks cover single MCQs,
 MCQ roots and nested MCQ parts in question trees, edits, and saved questions loaded for tests. A

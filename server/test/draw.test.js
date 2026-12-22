@@ -158,7 +158,7 @@ test("fix_question can swap in a drawn picture, but not a link from outside Rigo
 
     const outside = await fix("https://example.com/graph.png");
     assert.equal(outside.isError, true);
-    assert.match(text(outside), /crop_pdf_picture or draw_picture/);
+    assert.match(text(outside), /crop_pdf_picture, draw_picture or generate_similar_picture/);
     assert.equal(sent.length, 0);
 
     const drawn = await fix(`${STORAGE}/public/question-images/u1/drawn-9.png`);

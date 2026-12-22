@@ -6,6 +6,7 @@ import { SignedOutError, UserFacingError } from "./errors.js";
 import { createQuestionsPrompt, diagnosticPrompt, fixQuestionPrompt, importExamPrompt, SERVER_INSTRUCTIONS } from "./guidance.js";
 import { cropPdf, MAX_PAGES_TEXT_ONLY, MAX_PAGES_WITH_IMAGES, readPdf } from "./pdf/reader.js";
 import { drawPicture, MAX_SVG_LENGTH } from "./pictures/draw.js";
+import { generateSimilarPicture } from "./pictures/generate.js";
 import { explanationSheet, findReview, judge, picturePreview, pictureLinks, questionVersion, recordReview, reopenExplanationReview, REVIEW_PAGE, REVIEW_TYPES, reviewSheet, reviewState, reviewSummary, syllabusCount, voidReviews, writtenParts, writtenSheet } from "./questions/review.js";
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
 import { addTests, findSets, recordSet, setKind, setsForJob } from "./questions/sets.js";
@@ -17,7 +18,9 @@ import { compactNumbers, inventoryProblems, labelTokens, paperTypeProblems, ques
 import { courseCodeCheck, courseCodes } from "./questions/syllabus.js";
 import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questions/tags.js";
 import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, nextPracticeNumber, pastPaperName, pickProblem, practiceName, testRow, topicNode } from "./questions/tests.js";
-export const VERSION = "0.9.2";
+import { registerQaTools } from "./qa/tools.js";
+import { SERVER_INSTRUCTIONS as QA_SERVER_INSTRUCTIONS } from "./qa/guidance.js";
+export const VERSION = "0.11.0";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -64,7 +67,7 @@ const rowSchema = z
     sub_module_id: z.string().optional(),
     micro_module_id: z.string().optional(),
     tags_jsonb: z.array(z.string()).optional().describe("Leave out: the server sets every question's tags."),
-    image_url: z.string().optional().describe("A link returned by crop_pdf_picture or draw_picture."),
+    image_url: z.string().optional().describe("A link returned by crop_pdf_picture, draw_picture or generate_similar_picture."),
     passage_key: z.string().optional().describe("Key of the passage in passages that this question uses."),
     syllabus_point: z.string().max(600).optional().describe('New questions (source ai_generated) only, and required there: the syllabus statement the question tests, quoted from the syllabus PDF with its section number when you have it, e.g. "1.1 Experiments: laboratory experiments". Kept for the review; not saved in Rigorup.'),
     reference: z
@@ -624,10 +627,11 @@ function keyReuseProblems(job, rows, keys) {
     });
 }
 export function createServer(getContext, updates) {
-    const server = new McpServer({ name: "rigorup", version: VERSION }, { instructions: SERVER_INSTRUCTIONS });
+    const server = new McpServer({ name: "rigorup", version: VERSION }, { instructions: `${SERVER_INSTRUCTIONS}\n\n${QA_SERVER_INSTRUCTIONS}` });
     /** Every tool reply; the first one after a newer release is found also carries the update notice. */
     const runTool = (work) => run(getContext, work, () => updates?.takeNotice() ?? null);
     let activeLogin = null;
+    let activeGeminiSetup = null;
     server.registerTool("sign_in", {
         title: "Sign in to Rigorup",
         description: "Opens a Rigorup sign-in page in the reviewer's browser. The reviewer types their password there, never in chat. Returns at once; call whoami after the reviewer says they have signed in.",
@@ -664,6 +668,22 @@ export function createServer(getContext, updates) {
         activeLogin = null;
         await ctx.session.signOut();
         return "Signed out. The saved sign-in was removed from this computer.";
+    }));
+    server.registerTool("configure_image_generation", {
+        title: "Configure Google image generation",
+        description: "Opens a local browser form for entering or removing a Google Gemini API key. The key is entered outside chat and stored only in the operating system credential store. It is sent to Google only when an approved image-generation request is made. This setup is optional and does not affect other Rigorup tools.",
+        annotations: { openWorldHint: true },
+    }, () => runTool(async (ctx) => {
+        if (!activeGeminiSetup) {
+            if (typeof ctx.startGeminiKeySetup !== "function")
+                throw new UserFacingError("Secure Google key setup is unavailable in this host. Set GEMINI_API_KEY in the MCP server environment instead.");
+            activeGeminiSetup = await ctx.startGeminiKeySetup();
+            void activeGeminiSetup.done.then(() => {
+                activeGeminiSetup = null;
+            });
+        }
+        ctx.openBrowser(activeGeminiSetup.url);
+        return `A secure Google image-generation setup page is open on this computer. Enter or remove the key there. The key is never shown in chat. Google image generation remains optional.`;
     }));
     server.registerTool("get_course_tree", {
         title: "Get course topics",
@@ -883,6 +903,39 @@ export function createServer(getContext, updates) {
             ? 'Use it as image_url, with the options exactly "Image 1", "Image 2", "Image 3", "Image 4" in that order.\nNow check the preview below yourself: exactly one image answers the question; each other image is wrong for a reason you can name; every label, number and unit is readable and right.'
             : "Use it as image_url.\nNow check the preview below yourself: it shows what the question needs, the correct option follows from it, and every label, number and unit is readable and right.";
         return { text: `Drew ${head}\nLink: ${url}\n${use} If anything is wrong, draw again and use only the new link.`, images: preview };
+    }));
+    server.registerTool("generate_similar_picture", {
+        title: "Generate a similar educational image",
+        description: "Generates a realistic, original image from a crop of a local PDF using Google's Gemini image-generation API. Use for photographic figures, photomicrographs, specimens and realistic apparatus in adapted questions. Never use it for exact copies, graphs or simple diagrams. The selected crop is sent to Google and API charges may apply. Ask the reviewer for explicit approval before calling, then set confirmed_google_processing to true. Check both previews. Do not save the question if the generated image changes or obscures an assessed feature.",
+        inputSchema: {
+            path: pdfPath.describe("The local source question-paper PDF. A crop from this page will be sent to Google Gemini after approval."),
+            page: z.number().int().min(1),
+            box: z.object({ left: z.number().min(0).max(1), top: z.number().min(0).max(1), right: z.number().min(0).max(1), bottom: z.number().min(0).max(1) }).describe("The visual crop in fractions of the page, from the top-left corner."),
+            visual_brief: z.string().min(20).max(1500).describe("Describe the original but visibly different educational image needed, including the subject and the assessed feature to preserve."),
+            confirmed_google_processing: z.boolean().describe("Set true only after the reviewer explicitly approves sending this source crop to Google Gemini. Google charges may apply."),
+            upload: z.boolean().default(true).describe("false: show source and generated previews without uploading the generated image to Rigorup. The Google generation call still occurs and may incur charges."),
+        },
+        annotations: { openWorldHint: true },
+    }, (args) => runTool(async (ctx) => {
+        if (!args.confirmed_google_processing)
+            throw new UserFacingError("Before image generation, ask the reviewer to explicitly confirm sending this PDF crop to Google Gemini. No image was sent or uploaded.");
+        const apiKey = ctx.config.geminiApiKey || await ctx.geminiKeyStore?.load();
+        if (!apiKey)
+            throw new UserFacingError("Realistic image generation is not configured. Call configure_image_generation to save a Google key securely, or set GEMINI_API_KEY in the MCP server environment. No image was sent or uploaded.");
+        const source = await cropPdf(args.path, args.page, args.box);
+        const generated = await generateSimilarPicture({
+            sourcePng: source.png,
+            visualBrief: args.visual_brief,
+            apiKey,
+            model: ctx.config.geminiImageModel,
+            fetchImpl: ctx.googleFetch ?? fetch,
+        });
+        const preview = [{ data: source.preview, mimeType: "image/png" }, { data: generated.preview, mimeType: "image/png" }];
+        const head = `Generated a distinct ${generated.width}×${generated.height} px image from the PDF crop. Preview 1 is the source crop. Preview 2 is the generated image. Compare the scientific features before saving.`;
+        if (!args.upload)
+            return { text: `${head}\nNothing uploaded to Rigorup. Google processing may still incur charges.`, images: preview };
+        const url = await ctx.api.uploadPicture(generated.png);
+        return { text: `${head}\nLink: ${url}\nThe generated image is not a verified scientific answer. If a relevant feature is wrong or unclear, do not save the question and report it for human review.`, images: preview };
     }));
     server.registerTool("start_diagnostic_job", {
         title: "Start a diagnostic test",
@@ -2429,6 +2482,7 @@ export function createServer(getContext, updates) {
             fix: z.string().optional().describe("What is wrong, or what to change (or say it in chat)"),
         },
     }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: fixQuestionPrompt(args) } }] }));
+    registerQaTools(server, { runTool, resolveCourse, signedInOrg, idIn });
     return server;
 }
 //# sourceMappingURL=server.js.map
