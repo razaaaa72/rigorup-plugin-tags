@@ -49,7 +49,7 @@ const sorted = (list) => [...list].sort((a, b) => a - b);
 /** Numeric question labels at the start of lines that also begin a question prompt. */
 function questionNumbersAtLineStart(text) {
     return String(text ?? "").split(/\r?\n/).flatMap((line) => {
-        const match = /^[ \t]*(\d{1,3}(?:[ \t]+\d{1,3})?)(?=[ \t]*[A-Z(])/i.exec(line);
+        const match = /^[ \t]*(\d{1,3}(?:[ \t]+\d{1,3})?)(?=[ \t]*["'\u2018\u201C]?[A-Z(])/i.exec(line);
         return match ? [questionNumber(match[1])] : [];
     });
 }

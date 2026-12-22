@@ -109,7 +109,7 @@ export function referenceAssociation(text, question, quote) {
     let path = [];
     for (let i = 0; i < lines.length; i++) {
         let line = lines[i].trim();
-        const root = /^(\d{1,3}(?:[ \t]+\d{1,3})?)(?:[.)]\s*|\s+)(?=\(?[A-Za-z])/u.exec(line);
+        const root = /^(\d{1,3}(?:[ \t]+\d{1,3})?)(?:[.)]\s*|\s+)(?=["'\u2018\u201C]?\(?[A-Za-z])/u.exec(line);
         if (root) {
             number = questionNumber(root[1]);
             path = [];

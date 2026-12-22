@@ -205,6 +205,26 @@ test("question-number spacing and leading zeroes are normalized against the PDF"
     assert.equal(questionNumberFromText("01(b)"), "1");
 });
 
+test("a question whose text opens with a quotation mark is still found by its number", () => {
+    const source = { page_count: 2, pages: [1, 2] };
+    for (const [open, close] of [["\u2018", "\u2019"], ["\u201C", "\u201D"], ["'", "'"], ['"', '"']]) {
+        const page = [
+            "1 State one role of the heart. [1]",
+            `2 ${open}Heart block${close} is a disease which can lower the heart rate. [1]`,
+            "4.2 1.7",
+            "15 16 17 18",
+        ].join("\n");
+        const texts = new Map([[1, "The total mark for this paper is 2."], [2, page]]);
+        const both = [{ number: "1", page: 2, marks: 1 }, { number: "2", page: 2, marks: 1 }];
+        assert.deepEqual(inventoryProblems({ questions: both, total_marks: 2 }, source, texts).problems, [], `opening ${open}`);
+        const missing = inventoryProblems({ questions: both.slice(0, 1), total_marks: 1 }, source, texts).problems;
+        assert.ok(missing.some((p) => /question 2 is on page 2 but not in the inventory/.test(p)), `left out, opening ${open}`);
+        const quote = "is a disease which can lower the heart rate";
+        assert.equal(referenceAssociation(page, "2", quote), true, `reference, opening ${open}`);
+        assert.equal(referenceAssociation(page, "1", quote), false, `not question 1, opening ${open}`);
+    }
+});
+
 test("a normalized inventory number remains the key when its paper question is saved", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
