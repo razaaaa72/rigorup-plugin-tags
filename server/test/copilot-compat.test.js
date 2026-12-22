@@ -13,7 +13,7 @@ test("the shared plugin manifest targets Agent Plugins 1.0", () => {
   const manifest = readJson("plugin.json");
   assert.equal(manifest.$schema, "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json");
   assert.equal(manifest.name, "rigorup");
-  assert.equal(manifest.version, "0.11.1");
+  assert.equal(manifest.version, "0.11.2");
   assert.equal(manifest.repository, "https://github.com/razaaaa72/rigorup-plugin-tags");
 });
 
@@ -21,7 +21,7 @@ test("Antigravity keeps its native manifest while Copilot uses the shared manife
   const manifest = readJson(".antigravity-plugin/plugin.json");
   assert.equal(manifest.$schema, "https://antigravity.google/schemas/v1/plugin.json");
   assert.equal(manifest.name, "rigorup");
-  assert.equal(manifest.version, "0.11.1");
+  assert.equal(manifest.version, "0.11.2");
 });
 
 test("the Copilot MCP manifest launches the bundled Rigorup server", () => {
@@ -41,7 +41,7 @@ test("the Copilot marketplace exposes this repository's plugin root", () => {
   assert.equal(marketplace.plugins.length, 1);
   const plugin = marketplace.plugins[0];
   assert.equal(plugin.name, "rigorup");
-  assert.equal(plugin.version, "0.11.1");
+  assert.equal(plugin.version, "0.11.2");
   assert.equal(plugin.source, ".");
 });
 

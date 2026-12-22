@@ -4,7 +4,7 @@ Create and review questions, import past papers, build diagnostic drafts and aud
 with your own AI, then make Focused and Comprehensive tests.
 Works on Windows and Mac.
 
-This is the combined Rigorup plugin 0.11.1. One installation includes question authoring, paper imports,
+This is the combined Rigorup plugin 0.11.2. One installation includes question authoring, paper imports,
 diagnostic tests and read-only course QA.
 
 - **The plugin tags every question by the academic team's rules** (see [Tags](#tags)).
@@ -220,17 +220,22 @@ A past paper keeps its own format. It is **never** turned into 50 multiple-choic
 MCQ paper stays MCQ unless you agree to another format.
 
 1. The AI reads every page and starts a paper job (`start_job` kind `paper`).
-2. It records the paper's **inventory**: every question with its page and marks, every part with
-   its label, marks and whether it uses a diagram, and the total. The plugin checks it against the
-   PDF's own text, page by page: every page read, each question number on its page, each page's
-   printed `[n]` marks matched one for one, the total on the cover, and every *Fig.* belonging to a
-   part. A gap (for example a missing part or a wrong total) is refused. A scanned page cannot be
-   checked in code: it is listed, and the paper's test is left as a draft.
+2. It records the paper's **inventory**: every printed question with its page and marks, every part
+   with its label, marks and whether it uses a diagram, and the candidate's total. For an either/or
+   section, the inventory lists every alternative and records its rule in `choice_groups`, for
+   example `[{"choose":1,"questions":["4","5"]}]`. The plugin checks every printed `[n]` mark
+   against all alternatives, then checks that each permitted choice matches the cover total. A
+   question number such as `01`, `0 1` or `1` is treated as the same number. A gap (for example a
+   missing part or a wrong total) is refused. A scanned page cannot be checked in code: it is listed,
+   and the paper's test is left as a draft.
 3. It saves every question under its number. The plugin refuses a question whose parts or marks
    differ from the inventory. After a timeout, the plugin reconciles by content and stops if the
    outcome is uncertain.
-4. The review (see [Review after saving](#review-after-saving)), then one Comprehensive test in the
-   paper's order, made only when every question of the inventory is saved.
+4. The review (see [Review after saving](#review-after-saving)), then Comprehensive draft tests in
+   paper order, made only when every printed question in the inventory is saved and reviewed. A
+   paper with either/or groups gets one test per permitted selection, up to 32 variants. Each test
+   includes every compulsory question and only its selected alternative(s), so its total matches the
+   paper. Larger choice spaces are refused before any test is made.
 
 **Adapted paper** (the default, with or without the mark scheme): every question and part in the
 same order with the same marks, concepts, command words and difficulty, but new wording, values and
@@ -238,7 +243,8 @@ context; pictures redrawn by the plugin; each question mirrors its own paper que
 the PDF). Every mark scheme is AI-drafted (`ai_drafted`) and must add up to the part's marks; with
 the official scheme given, the AI keeps its marking logic and recalculates it for the new values.
 An adapted MCQ paper test is named *Practice Paper N (Px)*. An open-ended paper test uses the
-source details, such as *May/June 2025 Paper 4 0610/42*. It is saved as a draft for a person to
+source details, such as *May/June 2025 Paper 4 0610/42*. Choice variants append the selected
+question, such as *October/November 2024 Paper 1 9699/11 (Option Q4)*. It is saved as a draft for a person to
 check because its scheme is AI-drafted. An adapted paper or scheme is never presented as the official one.
 
 **Exact copy** (only when you ask for one): the questions exactly as printed, the official mark
@@ -440,7 +446,7 @@ review or paper checks keep tests as drafts even when publication is requested:
 |---|---|
 | New MCQs from a topic PDF | For each sub-module of the questions, four Focused tests picked from the course's whole question bank, like the dashboard's Create New Test (MCQ, 100% on the sub-module): **Easy** (10 easy, 5 min), **Medium** (10 medium, 10 min), **Hard** (10 hard, 20 min), **Mixed** (4 easy + 6 medium + 10 hard, 35 min), named e.g. *Easy - Opportunity Cost - Sub Module* |
 | An adapted MCQ paper | One Comprehensive test of all its questions in the paper's order, 60 min, named *Practice Paper N (Px)*: N follows the highest Practice Paper number in the course, x is the paper number (Paper 2 → P2) |
-| An open-ended paper, adapted or exact | One Comprehensive test of all its questions in the paper's order, 60 min, named by its details, e.g. *May/June 2025 Paper 4 0610/42* |
+| An open-ended paper, adapted or exact | One Comprehensive test of all compulsory questions plus the selected choice(s), in paper order, 60 min, named by its details, e.g. *May/June 2025 Paper 4 0610/42*. An either/or paper gets one draft per permitted selection, up to 32, with an option suffix in the name. |
 | An exact MCQ paper | One Comprehensive test of all its questions in the paper's order, 60 min, named by its details, e.g. *May/June 2025 Paper 2 0610/22* |
 
 Safety checks:

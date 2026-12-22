@@ -1,5 +1,6 @@
 import { hasMarkdownTable, IMAGE_BASED_TAG, IMAGE_TAG, TABLE_BASED_TAG, TABLE_TAG } from "./tags.js";
-import { comparable, referenceAssociation } from "./sources.js";
+import { comparable, questionNumber, referenceAssociation } from "./sources.js";
+export { questionNumber } from "./sources.js";
 /**
  * Past papers keep their format (a paper job, start_job kind "paper"). This module holds the checks made in code:
  * - inventoryProblems: the AI's list of every question and part of the paper, with page, marks and diagram, checked
@@ -43,9 +44,83 @@ export function treeLeaves(tree) {
 }
 /** The answerable items of one inventory question: its parts, or the question itself. */
 export const inventoryLeaves = (q) => (Array.isArray(q.parts) && q.parts.length ? q.parts.map((p) => ({ tokens: labelTokens(p.label), marks: Number(p.marks), page: Number(p.page ?? q.page), diagram: Boolean(p.diagram) })) : [{ tokens: [], marks: Number(q.marks), page: Number(q.page), diagram: Boolean(q.diagram) }]);
-export const questionNumber = (value) => String(value ?? "").trim().replace(/^q(uestion)?\s*/i, "").toLowerCase();
 const marksList = (list) => list.map((m) => `[${m}]`).join(", ");
 const sorted = (list) => [...list].sort((a, b) => a - b);
+/** Numeric question labels at the start of lines that also begin a question prompt. */
+function questionNumbersAtLineStart(text) {
+    return String(text ?? "").split(/\r?\n/).flatMap((line) => {
+        const match = /^[ \t]*(\d{1,3}(?:[ \t]+\d{1,3})?)(?=[ \t]*[A-Z(])/i.exec(line);
+        return match ? [questionNumber(match[1])] : [];
+    });
+}
+/** Validate choice groups and calculate the marks a candidate actually answers. */
+function choiceInventory({ questions, choice_groups = [] }, sum) {
+    const problems = [];
+    const byNumber = new Map(questions.map((q) => [questionNumber(q.number), q]));
+    const membership = new Map();
+    const normalized = [];
+    let valid = true;
+    if (!Array.isArray(choice_groups))
+        return { problems: ["choice_groups must be a list of choice groups."], candidateTotal: null, normalized: [] };
+    for (const [index, group] of choice_groups.entries()) {
+        const label = `choice group ${index + 1}`;
+        const numbers = Array.isArray(group?.questions) ? group.questions.map(questionNumber) : [];
+        const choose = Number(group?.choose);
+        if (numbers.length < 2 || new Set(numbers).size !== numbers.length) {
+            problems.push(`${label} must list at least two different question numbers.`);
+            valid = false;
+            continue;
+        }
+        if (!Number.isInteger(choose) || choose < 1 || choose >= numbers.length) {
+            problems.push(`${label} must choose at least one, but fewer than all, of its listed questions.`);
+            valid = false;
+        }
+        for (const number of numbers) {
+            if (!byNumber.has(number)) {
+                problems.push(`${label} refers to question ${number}, which is not in the inventory.`);
+                valid = false;
+                continue;
+            }
+            if (membership.has(number)) {
+                problems.push(`Question ${number} appears in more than one choice group.`);
+                valid = false;
+            }
+            else membership.set(number, index);
+        }
+        normalized.push({ choose, questions: numbers });
+    }
+    if (!choice_groups.length)
+        return { problems, candidateTotal: sum, normalized };
+    if (!valid)
+        return { problems, candidateTotal: null, normalized };
+
+    const compulsory = questions.filter((q) => !membership.has(questionNumber(q.number))).reduce((total, q) => total + Number(q.marks), 0);
+    let totals = new Set([compulsory]);
+    for (const [index, group] of normalized.entries()) {
+        const ways = Array.from({ length: group.choose + 1 }, () => new Set());
+        ways[0].add(0);
+        let seen = 0;
+        for (const number of group.questions) {
+            const marks = Number(byNumber.get(number).marks);
+            seen += 1;
+            for (let count = Math.min(group.choose, seen); count >= 1; count -= 1)
+                for (const prior of ways[count - 1]) ways[count].add(prior + marks);
+        }
+        const options = ways[group.choose];
+        if (!options.size) {
+            problems.push(`choice group ${index + 1} has no valid selection of ${group.choose} question(s).`);
+            return { problems, candidateTotal: null, normalized };
+        }
+        const combined = new Set();
+        for (const total of totals) for (const option of options) combined.add(total + option);
+        totals = combined;
+    }
+    if (totals.size !== 1) {
+        problems.push(`the choice groups allow different candidate mark totals (${[...totals].sort((a, b) => a - b).join(", ")}); each permitted choice must have the same total.`);
+        return { problems, candidateTotal: null, normalized };
+    }
+    return { problems, candidateTotal: totals.values().next().value, normalized };
+}
 /** The printed total on the paper's first pages, e.g. "The total mark for this paper is 40." or "[Total: 40]". */
 export function printedTotal(pages) {
     for (const text of pages) {
@@ -66,7 +141,7 @@ export function compactNumbers(numbers) {
  * The problems of an inventory, checked against the paper: source is what read_pdf recorded (page_count, pages read),
  * texts maps page number -> its text, read again now. Returns {problems, unverified (pages with no text), leaves}.
  */
-export function inventoryProblems({ questions, total_marks }, source, texts) {
+export function inventoryProblems({ questions, total_marks, choice_groups = [] }, source, texts) {
     const problems = [];
     const unread = [];
     for (let p = 1; p <= source.page_count; p++)
@@ -94,8 +169,14 @@ export function inventoryProblems({ questions, total_marks }, source, texts) {
                 problems.push(`Question ${q.number}: part ${dup[0]} is listed more than once.`);
         }
     }
-    if (sum !== total_marks)
-        problems.push(`total_marks is ${total_marks}, but the questions add up to ${sum}.`);
+    const choice = choiceInventory({ questions, choice_groups }, sum);
+    problems.push(...choice.problems);
+    const candidateTotal = choice.candidateTotal;
+    if (candidateTotal !== null && candidateTotal !== total_marks) {
+        problems.push(choice_groups.length
+            ? `total_marks is ${total_marks}, but the choice rules give candidates ${candidateTotal} marks.`
+            : `total_marks is ${total_marks}, but the questions add up to ${sum}.`);
+    }
     const unverified = [];
     const leavesOnPage = new Map();
     const itemsOnPage = new Map();
@@ -114,8 +195,10 @@ export function inventoryProblems({ questions, total_marks }, source, texts) {
         }
     }
     const printed = printedTotal([1, 2].map((p) => texts.get(p) ?? ""));
-    if (printed !== null && printed !== sum)
-        problems.push(`the paper's total is ${printed}; the inventory adds up to ${sum}. A question or part is missing, or a mark is wrong.`);
+    if (printed !== null && candidateTotal !== null && printed !== candidateTotal)
+        problems.push(choice_groups.length
+            ? `the paper's total is ${printed}; the choice rules give candidates ${candidateTotal} marks, while all printed questions add up to ${sum}.`
+            : `the paper's total is ${printed}; the inventory adds up to ${sum}. A question or part is missing, or a mark is wrong.`);
     const maxNumber = Math.max(0, ...numbers.map(Number).filter(Number.isFinite));
     for (let p = 1; p <= source.page_count; p++) {
         if (unread.includes(p))
@@ -131,11 +214,11 @@ export function inventoryProblems({ questions, total_marks }, source, texts) {
         if (onPage.length && onPage.join() !== listed.join())
             problems.push(`page ${p} shows the marks ${marksList(onPage)}; the inventory has ${listed.length ? marksList(listed) : "none"} there: a question or part is missing, or a mark or page is wrong.`);
         // Each question's number at the start of a line of its page, and no numbered question left out.
+        const starts = questionNumbersAtLineStart(text);
         for (const q of questions.filter((x) => Number(x.page) === p))
-            if (!new RegExp(`(^|\\n)\\s*${questionNumber(q.number).replace(/[^0-9a-z]/g, "")}(?![\\d.])`, "i").test(text))
+            if (!starts.includes(questionNumber(q.number)))
                 problems.push(`Question ${q.number} is not at the start of a line on page ${p}: check its page.`);
-        for (const m of text.matchAll(/(?:^|\r?\n)[ \t]*(\d{1,3})[ \t]+(?=[A-Z(])/g)) {
-            const n = m[1];
+        for (const n of starts) {
             if (!numbers.includes(n) && Number(n) >= 1 && Number(n) <= maxNumber + 5)
                 problems.push(`question ${n} is on page ${p} but not in the inventory.`);
         }
@@ -149,7 +232,7 @@ export function inventoryProblems({ questions, total_marks }, source, texts) {
         }
     }
     const leaves = questions.reduce((n, q) => n + inventoryLeaves(q).length, 0);
-    return { problems: [...new Set(problems)], unverified, leaves, sum };
+    return { problems: [...new Set(problems)], unverified, leaves, sum, candidate_total: candidateTotal, choice_groups: choice.normalized };
 }
 /** A saved question keeps the paper question's answerable parts and marks, in order. */
 export function structureProblems(inventoryQuestion, tree, who) {

@@ -22,6 +22,55 @@ export function practiceName(n, paperNumber) {
 }
 /** "May/June 2025 Paper 2 0610/22" from the paper's details [month, year, paper number, paper code]. */
 export const pastPaperName = (details) => details.slice(0, 4).map((d) => String(d).trim()).join(" ");
+/**
+ * Build the paper-order question lists for the choices a candidate may make. Current RigorUp test players display
+ * every id in questionOrder, so a choice paper is represented by separate, clearly named draft variants.
+ */
+export function paperChoiceVariants(questions, choiceGroups = [], limit = 32) {
+    const all = questions.map((q) => String(q.number));
+    if (new Set(all).size !== all.length)
+        throw new Error("the paper inventory contains duplicate question numbers");
+    if (!Array.isArray(choiceGroups))
+        throw new Error("the paper inventory's choice_groups must be a list");
+    if (!choiceGroups.length)
+        return [{ questionNumbers: all, optionLabel: null }];
+    let variants = [{ selected: new Set(), labels: [] }];
+    const grouped = new Set();
+    for (const [index, group] of choiceGroups.entries()) {
+        const options = Array.isArray(group?.questions) ? group.questions.map(String) : [];
+        const choose = Number(group?.choose);
+        if (options.length < 2 || new Set(options).size !== options.length || !Number.isInteger(choose) || choose < 1 || choose >= options.length || options.some((n) => !all.includes(n)))
+            throw new Error(`choice group ${index + 1} is invalid or no longer matches the paper inventory`);
+        if (options.some((number) => grouped.has(number)))
+            throw new Error(`choice group ${index + 1} overlaps another choice group`);
+        for (const number of options) grouped.add(number);
+        const steps = Math.min(choose, options.length - choose);
+        let combinationCount = 1;
+        for (let i = 1; i <= steps; i += 1) {
+            combinationCount = combinationCount * (options.length - steps + i) / i;
+            if (combinationCount * variants.length > limit)
+                throw new Error(`the paper has more than ${limit} possible choice variants; split the choices into separate jobs or make the tests on the Teacher dashboard`);
+        }
+        const combinations = [];
+        const collect = (at, picked) => {
+            if (picked.length === choose) {
+                combinations.push([...picked]);
+                return;
+            }
+            for (let i = at; i <= options.length - (choose - picked.length); i++)
+                collect(i + 1, [...picked, options[i]]);
+        };
+        collect(0, []);
+        variants = variants.flatMap((variant) => combinations.map((selected) => ({
+            selected: new Set([...variant.selected, ...selected]),
+            labels: [...variant.labels, ...selected.map((n) => `Q${n}`)],
+        })));
+    }
+    return variants.map((variant) => ({
+        questionNumbers: all.filter((number) => !grouped.has(number) || variant.selected.has(number)),
+        optionLabel: variant.labels.join(" + "),
+    }));
+}
 /** One more than the highest "Practice Paper N" already in the course (any status), so numbers never repeat. */
 export function nextPracticeNumber(names) {
     let highest = 0;

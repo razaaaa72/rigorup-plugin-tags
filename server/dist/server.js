@@ -13,14 +13,14 @@ import { addTests, findSets, recordSet, setKind, setsForJob } from "./questions/
 import { diagnosticEvidence, diagnosticPlan, diagnosticProblems, diagnosticSetProblems, DIAGNOSTIC_MINUTES } from "./questions/diagnostics.js";
 import { contentSimilarity, courseMap, distributionLine, duplicateProblems, explanationProblems, fingerprint, hasPicture, hasTable, literalNewlineProblems, mappingProblems, mathsProblems, questionExplanation, rowTextProblems, treeExplanationProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
 import { capacityProblems, findJob, jobLine, jobOfQuestion, jobPlan, jobState, paperLine, paperState, planText, saveJob, startJob } from "./questions/jobs.js";
-import { checkReference, comparable, examImageEstimate, pageText, pdfKey, recordRead, findSource } from "./questions/sources.js";
+import { checkReference, comparable, examImageEstimate, pageText, pdfKey, questionNumberFromText, recordRead, findSource } from "./questions/sources.js";
 import { compactNumbers, inventoryProblems, labelTokens, paperTypeProblems, questionNumber, sameTreeIdentity, schemeProblems, schemeTextVerified, showLabel, structureProblems, visualTags } from "./questions/papers.js";
 import { courseCodeCheck, courseCodes } from "./questions/syllabus.js";
 import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questions/tags.js";
-import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, nextPracticeNumber, pastPaperName, pickProblem, practiceName, testRow, topicNode } from "./questions/tests.js";
+import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, nextPracticeNumber, paperChoiceVariants, pastPaperName, pickProblem, practiceName, testRow, topicNode } from "./questions/tests.js";
 import { registerQaTools } from "./qa/tools.js";
 import { SERVER_INSTRUCTIONS as QA_SERVER_INSTRUCTIONS } from "./qa/guidance.js";
-export const VERSION = "0.11.1";
+export const VERSION = "0.11.2";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -1182,7 +1182,7 @@ export function createServer(getContext, updates) {
     }));
     server.registerTool("record_inventory", {
         title: "Record a paper's inventory",
-        description: "Records every question of a paper job's paper, so none is left out: each question's number, page and marks, and its answerable parts (label, page, marks, and diagram true when the part uses a figure, graph or photo), with the paper's total marks. Read every page of the paper with read_pdf first and list it page by page. The server checks it against the PDF's text: every page read, each question's number on its page, each page's printed [n] marks matched one for one, the total, and every Fig. belonging to a part marked diagram. Pages with no text (scans) are listed for a person to check.",
+        description: "Records every printed question of a paper job, including every alternative in an either/or section. Give each question's number, page and marks, plus its answerable parts (label, page, marks, and diagram true when a part uses a figure, graph or photo), and the candidate's total marks from the cover. For an either/or section, use choice_groups such as [{choose:1,questions:[\"4\",\"5\"]}]. The server checks all printed [n] marks, every question number and the candidate total after applying the choices. Every permitted choice must have the same total marks. Read every page first. Pages with no text (scans) are listed for a person to check.",
         inputSchema: {
             job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).describe("The paper job's code from start_job."),
             questions: z
@@ -1206,6 +1206,10 @@ export function createServer(getContext, updates) {
             }))
                 .min(1)
                 .max(200),
+            choice_groups: z.array(z.object({
+                choose: z.number().int().min(1).max(200).describe("How many of these listed alternatives a candidate must answer."),
+                questions: z.array(z.string().min(1).max(10)).min(2).max(200).describe("Every top-level paper question in this either/or choice group."),
+            })).max(20).optional().describe('Optional either/or groups. Include every alternative. Example: [{"choose":1,"questions":["4","5"]}] means answer either question 4 or question 5.'),
             total_marks: z.number().int().min(1).max(1000).describe("The paper's total marks as printed on its cover."),
         },
         annotations: { destructiveHint: false },
@@ -1224,12 +1228,21 @@ export function createServer(getContext, updates) {
         const result = inventoryProblems(args, source, texts);
         if (result.problems.length)
             throw new UserFacingError(`Not recorded. The inventory does not match the paper; fix these, reading the pages again, and send the whole inventory:\n${result.problems.slice(0, 60).map((p) => `- ${p}`).join("\n")}`);
-        job.inventory = { questions: args.questions.map((q) => ({ ...q, number: questionNumber(q.number) })), total_marks: args.total_marks, unverified_pages: result.unverified };
+        job.inventory = {
+            questions: args.questions.map((q) => ({ ...q, number: questionNumber(q.number) })),
+            total_marks: args.total_marks,
+            candidate_total: result.candidate_total,
+            choice_groups: (result.choice_groups ?? []).map((group) => ({ ...group, questions: group.questions.map(questionNumber) })),
+            unverified_pages: result.unverified,
+        };
         await saveJob(ctx.config.stateDir, job);
+        const markSummary = result.choice_groups.length
+            ? `${result.sum} printed marks, ${result.candidate_total} candidate marks across ${result.choice_groups.length} choice group${result.choice_groups.length === 1 ? "" : "s"}`
+            : `${result.sum} marks`;
         return [
-            `Inventory of job ${job.code} recorded: ${args.questions.length} questions, ${result.leaves} answerable parts, ${result.sum} marks.`,
+            `Inventory of job ${job.code} recorded: ${args.questions.length} questions, ${result.leaves} answerable parts, ${markSummary}.`,
             ...(result.unverified.length ? [`Pages with no text (scans), not checked in code: ${result.unverified.join(", ")}. Check them by eye against the inventory; the paper's test stays a draft for a person.`] : []),
-            `Save every question under its number as key (job_code "${job.code}"): ${compactNumbers(job.inventory.questions.map((q) => q.number))}.`,
+            `Save every printed question, including every choice-group alternative, under its canonical number as key (job_code "${job.code}"): ${compactNumbers(job.inventory.questions.map((q) => q.number))}.`,
         ].join("\n");
     }));
     server.registerTool("save_questions", {
@@ -1353,7 +1366,7 @@ export function createServer(getContext, updates) {
                         problems.push(`- Question ${keys[i]}: give reference {pdf, page, question, quote}: the paper question it adapts.`);
                         continue;
                     }
-                    const number = questionNumber(/^\s*\d+/.exec(String(row.reference.question))?.[0] ?? row.reference.question);
+                    const number = questionNumberFromText(row.reference.question);
                     if (number !== keys[i]) {
                         problems.push(`- Question ${keys[i]}: its reference is question ${row.reference.question}; an adapted question mirrors its own paper question (${keys[i]}).`);
                         continue;
@@ -1563,7 +1576,7 @@ export function createServer(getContext, updates) {
                 const given = item.reference;
                 if (!given)
                     before.push(`- ${who}: give reference {page, question, quote}: the paper question it adapts, with at least 6 of its words as printed.`);
-                else if (questionNumber(/^\s*\d+/.exec(given.question)?.[0] ?? given.question) !== key)
+                else if (questionNumberFromText(given.question) !== key)
                     before.push(`- ${who}: its reference is question ${given.question}; an adapted question mirrors its own paper question (${key}).`);
                 else {
                     const checked = await checkReference(ctx.config.stateDir, { ...given, pdf: given.pdf ?? job.paper_pdf }, job.reference_pdfs);
@@ -2161,7 +2174,7 @@ export function createServer(getContext, updates) {
         description: "Makes the tests of questions saved in this chat as drafts by default, by the academic team's rules, from the question set codes the save tools gave. Set publish to true only when publication is explicitly intended. Tests with unresolved review or paper issues remain drafts even when publish is true. " +
             "Topic PDF questions: the four Focused tests of each of their sub-modules, picked from the course's whole question bank like the Teacher dashboard's Create New Test (MCQ, 100% on the sub-module): " +
             "Easy (10 easy, 5 min), Medium (10 medium, 10 min), Hard (10 hard, 20 min), Mixed (4 easy, 6 medium, 10 hard, 35 min), named \"Easy - <sub-module> - Sub Module\"; a test the bank cannot fill exactly is not made, and one whose name exists is skipped. " +
-            "An adapted multiple-choice paper: one Comprehensive test of all its questions in paper order, 60 minutes, \"Practice Paper N (Px)\". An open-ended paper, adapted or exact: one Comprehensive test of all its questions in paper order, 60 minutes, named \"<month> <year> <paper number> <code>\". " +
+            "An adapted multiple-choice paper: one Comprehensive test of all its questions in paper order, 60 minutes, \"Practice Paper N (Px)\". An open-ended paper, adapted or exact: one Comprehensive test named \"<month> <year> <paper number> <code>\". Papers with either/or groups are saved as one 60-minute draft per permitted choice, with the selected question numbers in each test name. Up to 32 choice variants are supported; larger choice spaces are refused before any test is made. " +
             "An exact multiple-choice paper: one Comprehensive test of all its questions in paper order, 60 minutes, named \"<month> <year> <paper number> <code>\". " +
             "Call it once the job is complete and its review finished. Focused tests need a complete job and a review with nothing flagged; a paper's test needs every question of its inventory saved; a comprehensive test with a flag left, an unreviewed question, an AI-drafted mark scheme or unchecked pages is saved as a draft for a person to publish.",
         inputSchema: {
@@ -2199,8 +2212,6 @@ export function createServer(getContext, updates) {
         if (kind === "topic" && unreviewed.length)
             throw new UserFacingError(`Nothing made. The questions of ${unreviewed.join(", ")} were not reviewed, so their focused tests are left to the Teacher dashboard.`);
         const before = sets.flatMap((s) => s.tests ?? []);
-        if (kind !== "topic" && before.length)
-            throw new UserFacingError(`Nothing made. Tests were already made from these question sets: ${before.map((t) => t.name).join("; ")}. A set makes its test once.`);
         // A paper's test accounts for every question of its inventory, in the paper's order.
         const paperJobs = [];
         if (kind !== "topic" && sets.some((s) => !s.job_code || !s.inventory))
@@ -2390,8 +2401,31 @@ export function createServer(getContext, updates) {
                     : kind === "practice"
                         ? practiceName(nextPracticeNumber(existing.map((t) => t.description)), sets[0].paper?.[2])
                         : pastPaperName(sets[0].paper);
-                if (taken.has(norm(name)))
-                    throw new UserFacingError(`Nothing made. The test "${name}" already exists in this course: a paper's test is made once. If it is wrong, a person fixes it on the Teacher dashboard.`);
+                let variants;
+                try {
+                    const inventory = paperJobs[0]?.inventory;
+                    variants = paperChoiceVariants(inventory?.questions ?? [], inventory?.choice_groups ?? []);
+                }
+                catch (error) {
+                    throw new UserFacingError(`Nothing made. ${error instanceof Error ? error.message : "The paper's choice groups could not be checked."}.`);
+                }
+                const namedVariants = variants.map((variant) => ({
+                    ...variant,
+                    name: variant.optionLabel ? `${name} (Option ${variant.optionLabel})` : name,
+                }));
+                const variantNames = new Set(namedVariants.map((variant) => norm(variant.name)));
+                const tracked = new Set(before.map((item) => norm(item.name)));
+                if (before.length && !namedVariants.some((variant) => variant.optionLabel))
+                    throw new UserFacingError(`Nothing made. Tests were already made from these question sets: ${before.map((item) => item.name).join("; ")}. A set makes its test once.`);
+                const unexpectedTracked = [...tracked].filter((existingName) => !variantNames.has(existingName));
+                if (unexpectedTracked.length)
+                    throw new UserFacingError("Nothing made. A test with a different name was already recorded for this paper job. Check the course Tests tab before retrying.");
+                const alreadyTaken = namedVariants.filter((variant) => taken.has(norm(variant.name)) && !tracked.has(norm(variant.name))).map((variant) => variant.name);
+                if (alreadyTaken.length)
+                    throw new UserFacingError(`Nothing made. ${alreadyTaken.length === 1 ? "Test name already exists" : "Test names already exist"} in this course: ${alreadyTaken.join("; ")}. Check the course Tests tab before retrying.`);
+                const pendingVariants = namedVariants.filter((variant) => !tracked.has(norm(variant.name)) && !taken.has(norm(variant.name)));
+                for (const variant of namedVariants.filter((item) => tracked.has(norm(item.name))))
+                    lines.push(`- Already recorded: ${variant.name}. No duplicate was made.`);
                 // A paper job's questions follow the paper's inventory, whatever order they were saved in.
                 const order = paperJobs.flatMap((job) => job.inventory.questions.map((q) => job.saved[q.number].id));
                 const ids = [...new Set(sets.flatMap((s) => s.ids))];
@@ -2400,6 +2434,7 @@ export function createServer(getContext, updates) {
                 const loaded = await loadTrees(ordered, { passagesAllowed: true });
                 if (loaded.problem)
                     throw new UserFacingError(`Nothing made: ${loaded.problem}.`);
+                const loadedById = new Map(loaded.trees.map((tree) => [tree.id, tree]));
                 const reasons = [];
                 if (uncovered.length)
                     reasons.push(`${uncovered.length} question(s) have no complete, current review.`);
@@ -2423,7 +2458,13 @@ export function createServer(getContext, updates) {
                     .flatMap((j) => Object.entries(j.saved).filter(([, q]) => q.reference_verified !== true).map(([n]) => n));
                 if (unverifiedRefs.length)
                     reasons.push(`source associations for questions ${unverifiedRefs.join(", ")} need visual confirmation.`);
-                await make({ name, type: "comprehensive", minutes: COMPREHENSIVE_MINUTES, trees: loaded.trees, draftReasons: reasons });
+                for (const variant of pendingVariants) {
+                    const ids = variant.questionNumbers.map((number) => paperJobs[0].saved[number]?.id);
+                    const trees = ids.map((id) => loadedById.get(id));
+                    if (trees.some((tree) => !tree))
+                        throw new UserFacingError(`Nothing made. Choice variant ${variant.name} does not match the saved paper inventory.`);
+                    await make({ name: variant.name, type: "comprehensive", minutes: COMPREHENSIVE_MINUTES, trees, draftReasons: reasons });
+                }
             }
         }
         finally {

@@ -286,6 +286,17 @@ test("a test's data lists its questions by topic with their marks, as the Teache
     assert.deepEqual(courseNodes({ nodes: [{ id: "n" }] }), [{ id: "n" }]);
 });
 
+test("paper choice groups produce paper-ordered, mutually exclusive test variants", async () => {
+    const { paperChoiceVariants } = await import("../dist/questions/tests.js");
+    const questions = ["1", "2", "3", "4", "5"].map((number) => ({ number }));
+    assert.deepEqual(paperChoiceVariants(questions, [{ choose: 1, questions: ["4", "5"] }]), [
+        { questionNumbers: ["1", "2", "3", "4"], optionLabel: "Q4" },
+        { questionNumbers: ["1", "2", "3", "5"], optionLabel: "Q5" },
+    ]);
+    assert.throws(() => paperChoiceVariants(questions, [{ choose: 1, questions: ["4", "5"] }], 1), /more than 1 possible choice variants/);
+    assert.throws(() => paperChoiceVariants(questions, null), /choice_groups must be a list/);
+});
+
 // ── Topic PDF: four focused tests ─────────────────────────────────────────────────────────────
 
 test("create_tests leaves the four Focused tests as drafts unless publication is explicitly requested", async () => {

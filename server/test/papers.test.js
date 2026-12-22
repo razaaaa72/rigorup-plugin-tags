@@ -19,7 +19,7 @@ import { explained } from "./helpers/explained.js";
 import { writePdf } from "./helpers/pdf.js";
 import { startPaperFixture } from "./helpers/paper.js";
 import { findReview, letterAt, optionOrder, reviewState } from "../dist/questions/review.js";
-import { referenceAssociation } from "../dist/questions/sources.js";
+import { questionNumberFromText, referenceAssociation } from "../dist/questions/sources.js";
 import { inventoryProblems, schemeTextVerified } from "../dist/questions/papers.js";
 
 const COURSE = "11111111-1111-4111-8111-111111111111";
@@ -56,7 +56,7 @@ const derivedId = (uploadId, key) => {
 function fakeContext({ passages = [] } = {}) {
     const stored = new Map();
     const sent = { trees: [], imports: [], inserts: [], publishes: [] };
-    const hooks = { failAfterTree: 0 };
+    const hooks = { failAfterTree: 0, failInsertAfter: 0 };
     let next = 0;
     const ctx = {
         config: { env: "test", apiHost: "api.example.test", apiUrl: "https://api.example.test", supabaseUrl: "https://sb.example.test", supabaseAnonKey: "anon", stateDir: mkdtempSync(join(tmpdir(), "rigorup-papers-")) },
@@ -92,6 +92,10 @@ function fakeContext({ passages = [] } = {}) {
             getCourseForTests: async () => ({ id: COURSE, subject: "Biology", marking_schema: null, marking_schema_id: null, course_structure: { modules: MODULES } }),
             listTests: async () => [],
             insertTest: async (row) => {
+                if (hooks.failInsertAfter > 0 && sent.inserts.length === hooks.failInsertAfter) {
+                    hooks.failInsertAfter = 0;
+                    throw new UserFacingError("Test insert failed before Rigorup accepted it.");
+                }
                 sent.inserts.push(row);
                 return { id: `test-${sent.inserts.length}` };
             },
@@ -182,6 +186,167 @@ test("standalone printed page numbers are not mistaken for question numbers", ()
     const source = { page_count: 26, pages: Array.from({ length: 26 }, (_, i) => i + 1) };
     const result = inventoryProblems({ questions, total_marks: 21 }, source, texts);
     assert.deepEqual(result.problems.filter((p) => /not in the inventory/.test(p)), []);
+});
+
+test("question-number spacing and leading zeroes are normalized against the PDF", () => {
+    const source = { page_count: 2, pages: [1, 2] };
+    for (const printed of ["1", "01", "0 1"]) {
+        const texts = new Map([
+            [1, "The total mark for this paper is 1."],
+            [2, `${printed} State one reason for the result. [1]`],
+        ]);
+        const result = inventoryProblems({
+            questions: [{ number: "0 1", page: 2, marks: 1 }],
+            total_marks: 1,
+        }, source, texts);
+        assert.deepEqual(result.problems, [], `printed question number ${printed}`);
+    }
+    assert.equal(questionNumberFromText("0 1(b)"), "1");
+    assert.equal(questionNumberFromText("01(b)"), "1");
+});
+
+test("a normalized inventory number remains the key when its paper question is saved", async () => {
+    const { ctx, sent } = fakeContext();
+    const client = await connect(ctx);
+    const pdf = writePdf("0610_spaced_number.pdf", [
+        ["Cambridge IGCSE Biology 0610/42", "The total mark for this paper is 1."],
+        ["1 State one reason for the result. [1]"],
+    ]);
+    assert.ok((await read(client, pdf)).ok);
+    const started = await call(client, "start_job", {
+        course: COURSE, kind: "paper", paper_pdf: pdf, paper: THEORY, mode: "exact",
+        exact_reason: "Regression fixture for normalized question numbers.",
+    });
+    assert.ok(started.ok, started.text);
+    const job = jobOf(started.text);
+    const recorded = await call(client, "record_inventory", {
+        job_code: job, questions: [{ number: "0 1", page: 2, marks: 1 }], total_marks: 1,
+    });
+    assert.ok(recorded.ok, recorded.text);
+    const saved = await call(client, "save_question_trees", {
+        course: COURSE, paper: THEORY, job_code: job,
+        questions: [{ key: "01", tree: { type: "open_ended", title: "Reason", content: "State one reason.", points: 1, rubric: scheme(1) } }],
+    });
+    assert.ok(saved.ok, saved.text);
+    assert.equal(sent.trees.length, 1);
+    assert.match(saved.text, /Question 1: Reason/);
+});
+
+test("an either-or paper inventory accounts for all printed marks and the candidate total", () => {
+    const source = { page_count: 2, pages: [1, 2] };
+    const texts = new Map([
+        [1, "The total mark for this paper is 60."],
+        [2, [
+            "1 State one concept. [4]",
+            "2 (a) Explain one idea. [8]",
+            "(b) Explain another idea. [6]",
+            "3 (a) Discuss one view. [10]",
+            "(b) Discuss another view. [6]",
+            "4 Write an essay about the first topic. [26]",
+            "5 Write an essay about the second topic. [26]",
+        ].join("\n")],
+    ]);
+    const questions = [
+        { number: "1", page: 2, marks: 4 },
+        { number: "2", page: 2, marks: 14, parts: [{ label: "a", page: 2, marks: 8 }, { label: "b", page: 2, marks: 6 }] },
+        { number: "3", page: 2, marks: 16, parts: [{ label: "a", page: 2, marks: 10 }, { label: "b", page: 2, marks: 6 }] },
+        { number: "4", page: 2, marks: 26 },
+        { number: "5", page: 2, marks: 26 },
+    ];
+    const result = inventoryProblems({
+        questions,
+        total_marks: 60,
+        choice_groups: [{ choose: 1, questions: ["4", "5"] }],
+    }, source, texts);
+    assert.deepEqual(result.problems, []);
+    assert.equal(result.sum, 86, "all marks printed across both alternatives are accounted for");
+    assert.equal(result.candidate_total, 60, "the cover total includes exactly one alternative");
+});
+
+test("choice groups that overlap, point outside the inventory, or yield different totals are refused", () => {
+    const source = { page_count: 2, pages: [1, 2] };
+    const texts = new Map([[1, "The total mark for this paper is 2."], [2, "1 First option. [1]\n2 Second option. [2]\n3 Required question. [1]"]]);
+    const questions = [{ number: "1", page: 2, marks: 1 }, { number: "2", page: 2, marks: 2 }, { number: "3", page: 2, marks: 1 }];
+    const overlap = inventoryProblems({ questions, total_marks: 2, choice_groups: [
+        { choose: 1, questions: ["1", "2"] }, { choose: 1, questions: ["2", "3"] },
+    ] }, source, texts);
+    assert.match(overlap.problems.join("\n"), /Question 2 appears in more than one choice group/);
+    const missing = inventoryProblems({ questions, total_marks: 2, choice_groups: [
+        { choose: 1, questions: ["1", "4"] },
+    ] }, source, texts);
+    assert.match(missing.problems.join("\n"), /refers to question 4, which is not in the inventory/);
+    const unequal = inventoryProblems({ questions, total_marks: 2, choice_groups: [
+        { choose: 1, questions: ["1", "2"] },
+    ] }, source, texts);
+    assert.match(unequal.problems.join("\n"), /allow different candidate mark totals/);
+});
+
+test("a paper with an either-or section is reviewed in full and creates one draft per valid choice", async () => {
+    const { ctx, sent, stored, hooks } = fakeContext();
+    const client = await connect(ctx);
+    const pdf = writePdf("0610_choice.pdf", [
+        ["Cambridge IGCSE Biology 0610/42", "The total mark for this paper is 60."],
+        [
+            "Answer four questions in total. Section A: answer all questions. Section B: answer either Question 4 or Question 5.",
+            "1 State one concept. [4]",
+            "2 (a) Explain one idea. [8]",
+            "(b) Explain another idea. [6]",
+            "3 (a) Discuss one view. [10]",
+            "(b) Discuss another view. [6]",
+            "4 Write an essay about the first topic. [26]",
+            "5 Write an essay about the second topic. [26]",
+        ],
+    ]);
+    assert.ok((await read(client, pdf)).ok);
+    const paper = { kind: "open_ended", month: "October/November", year: "2024", paper_number: "Paper 4", paper_code: "0610/42" };
+    const started = await call(client, "start_job", {
+        course: COURSE, kind: "paper", paper_pdf: pdf, paper, mode: "exact",
+        exact_reason: "Regression fixture for the supported either-or format.",
+    });
+    assert.ok(started.ok, started.text);
+    const job = jobOf(started.text);
+    const inventory = [
+        { number: "1", page: 2, marks: 4 },
+        { number: "2", page: 2, marks: 14, parts: [{ label: "a", page: 2, marks: 8 }, { label: "b", page: 2, marks: 6 }] },
+        { number: "3", page: 2, marks: 16, parts: [{ label: "a", page: 2, marks: 10 }, { label: "b", page: 2, marks: 6 }] },
+        { number: "4", page: 2, marks: 26 },
+        { number: "5", page: 2, marks: 26 },
+    ];
+    const recorded = await call(client, "record_inventory", {
+        job_code: job, questions: inventory, total_marks: 60,
+        choice_groups: [{ choose: 1, questions: ["4", "5"] }],
+    });
+    assert.ok(recorded.ok, recorded.text);
+    assert.match(recorded.text, /86 printed marks.*60 candidate marks/i);
+
+    const makePart = (label, points) => part(label, points, `Give a creditworthy response for ${label}.`);
+    const rows = [
+        { key: "1", tree: { type: "open_ended", title: "Question 1", content: "State one concept.", points: 4, rubric: scheme(4) } },
+        { key: "2", tree: { type: "composite", title: "Question 2", content: "Explain the ideas.", parts: [makePart("a", 8), makePart("b", 6)] } },
+        { key: "3", tree: { type: "composite", title: "Question 3", content: "Discuss both views.", parts: [makePart("a", 10), makePart("b", 6)] } },
+        { key: "4", tree: { type: "open_ended", title: "Question 4", content: "Write about the first topic.", points: 26, rubric: scheme(26) } },
+        { key: "5", tree: { type: "open_ended", title: "Question 5", content: "Write about the second topic.", points: 26, rubric: scheme(26) } },
+    ];
+    const saved = await call(client, "save_question_trees", { course: COURSE, paper, job_code: job, questions: rows });
+    assert.ok(saved.ok, saved.text);
+    assert.match(saved.text, /5 of 5 questions of the paper saved/);
+    const reviewCode = /review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1];
+    const setCode = /"(qs-[0-9a-f]{6})"/.exec(saved.text)[1];
+    await reviewPaper(client, reviewCode);
+
+    hooks.failInsertAfter = 1;
+    const interrupted = await call(client, "create_tests", { course: COURSE, set_codes: [setCode] });
+    assert.equal(interrupted.ok, false);
+    assert.equal(sent.inserts.length, 1, "the first choice draft saved before the simulated failure");
+    const made = await call(client, "create_tests", { course: COURSE, set_codes: [setCode] });
+    assert.ok(made.ok, made.text);
+    assert.equal(sent.inserts.length, 2);
+    assert.match(sent.inserts[0].description, /October\/November 2024 Paper 4 0610\/42.*Q4/i);
+    assert.match(sent.inserts[1].description, /October\/November 2024 Paper 4 0610\/42.*Q5/i);
+    assert.deepEqual(sent.inserts.map((row) => row.test_data.totalMarks), [60, 60]);
+    assert.deepEqual(sent.inserts.map((row) => row.test_data.questionOrder.length), [4, 4]);
+    assert.equal(stored.size, 5, "both alternatives remain saved and reviewed");
+    assert.equal(sent.publishes.length, 0, "both tests remain drafts");
 });
 
 // ── Starting a paper job and its inventory ─────────────────────────────────────────────────────────
@@ -404,6 +569,9 @@ test("paper imports without a job are refused and scheme quotes cannot be borrow
     const page = "1 (a) Identify the cell structure that contains genetic material.\n2 (a) Explain how water moves across a partially permeable membrane.";
     assert.equal(referenceAssociation(page, "1(a)", "Explain how water moves across a partially permeable membrane"), false);
     assert.equal(referenceAssociation(page, "2(a)", "Explain how water moves across a partially permeable membrane"), true);
+    const spacedNumberPage = "0 1 (a) State the function of the nucleus in a cell.";
+    assert.equal(referenceAssociation(spacedNumberPage, "01(a)", "State the function of the nucleus in a cell"), true);
+    assert.equal(referenceAssociation(spacedNumberPage, "0 1 (a)", "State the function of the nucleus in a cell"), true);
     const tree = { type: "open_ended", points: 1, rubric: { rubric_source: "uploaded", marking_scheme: [{ description: "Explain how water moves across a partially permeable membrane", marks: 1 }] } };
     assert.equal(schemeTextVerified(tree, "1(a)", new Map([[1, page]])), false);
     const keyed = "1 (a) Explain how water moves across a partially permeable membrane [1]";

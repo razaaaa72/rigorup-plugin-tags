@@ -10,6 +10,17 @@ import { readPdf } from "../pdf/reader.js";
  * Whether the new question really mirrors the reference is judged in the review (check_explanations), not here.
  */
 const FILE = "sources.json";
+/** Canonical question identifiers: "Q 0 1", "01" and "1" all identify question 1. */
+export const questionNumber = (value) => {
+    const compact = String(value ?? "").trim().replace(/^q(uestion)?\s*/i, "").replace(/\s+/g, "").toLowerCase();
+    return /^\d+$/.test(compact) ? compact.replace(/^0+(?=\d)/, "") : compact;
+};
+/** The top-level question number at the start of a reference label, optionally followed by a part label. */
+export function questionNumberFromText(value) {
+    const text = String(value ?? "").trim().replace(/^q(uestion)?\s*/i, "");
+    const match = /^(\d{1,3}(?:[ \t]+\d{1,3})?)/.exec(text);
+    return questionNumber(match?.[1] ?? text);
+}
 const KEEP = 100;
 export const MIN_QUOTE_WORDS = 6;
 async function readAll(stateDir) {
@@ -88,7 +99,8 @@ export async function examImageEstimate(stateDir, path) {
 
 /** Locate a quote inside a uniquely identified question/part. Unrecognised PDF layouts need human review. */
 export function referenceAssociation(text, question, quote) {
-    const label = /^\s*(\d+)((?:\([a-z]+\))*)\s*$/i.exec(String(question));
+    const rawLabel = String(question).trim().replace(/^q(uestion)?\s*/i, "").replace(/[ \t]+(?=\()/g, "");
+    const label = /^(\d{1,3}(?:[ \t]+\d{1,3})?)((?:\([a-z]+\))*)$/i.exec(rawLabel);
     if (!label) return false;
     const parts = [...label[2].matchAll(/\(([a-z]+)\)/gi)].map((m) => m[1].toLowerCase());
     const lines = String(text).split(/\r?\n/);
@@ -97,9 +109,9 @@ export function referenceAssociation(text, question, quote) {
     let path = [];
     for (let i = 0; i < lines.length; i++) {
         let line = lines[i].trim();
-        const root = /^(\d{1,3})(?:[.)]\s*|\s+)(?=\(?[A-Za-z])/u.exec(line);
+        const root = /^(\d{1,3}(?:[ \t]+\d{1,3})?)(?:[.)]\s*|\s+)(?=\(?[A-Za-z])/u.exec(line);
         if (root) {
-            number = root[1];
+            number = questionNumber(root[1]);
             path = [];
             line = line.slice(root[0].length);
             starts.push({ i, number, path: [] });
@@ -113,7 +125,7 @@ export function referenceAssociation(text, question, quote) {
             starts.push({ i, number, path: [...path] });
         }
     }
-    const matches = starts.filter((s) => s.number === label[1] && s.path.join('.') === parts.join('.'));
+    const matches = starts.filter((s) => s.number === questionNumber(label[1]) && s.path.join('.') === parts.join('.'));
     if (matches.length !== 1) return false;
     const start = matches[0];
     const end = starts.find((s) => s.i > start.i && (s.number !== start.number || s.path.length <= start.path.length));
