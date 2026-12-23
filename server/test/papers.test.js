@@ -225,6 +225,39 @@ test("a question whose text opens with a quotation mark is still found by its nu
     }
 });
 
+/** A paper of n one-mark questions on page 2, with the given text on its other pages. */
+function paperOf(n, extra) {
+    const questions = Array.from({ length: n }, (_, i) => ({ number: String(i + 1), page: 2, marks: 1 }));
+    const texts = new Map([[1, "Cover"], [2, questions.map((q) => `${q.number} State one reason. [1]`).join("\n")], ...extra]);
+    const page_count = Math.max(...texts.keys());
+    const source = { page_count, pages: Array.from({ length: page_count }, (_, i) => i + 1) };
+    return { questions, problems: (listed) => inventoryProblems({ questions: listed, total_marks: listed.length }, source, texts).problems };
+}
+
+test("the duration on the cover is not mistaken for a question left out", () => {
+    const paper = paperOf(40, [[1, "Paper 1 Multiple Choice (Core)\n45 minutes\nThe total mark for this paper is 40."]]);
+    assert.deepEqual(paper.problems(paper.questions), []);
+});
+
+test("measurements on a diagram are not mistaken for questions left out", () => {
+    const paper = paperOf(10, [[3, "15 m\n12 m\nNOT TO SCALE"], [4, "15 cm\n11 cm B"]]);
+    assert.deepEqual(paper.problems(paper.questions), []);
+});
+
+test("a number that does not continue the paper's numbering is not a question left out", () => {
+    const paper = paperOf(10, [[3, "13 X"]]);
+    assert.deepEqual(paper.problems(paper.questions), []);
+});
+
+test("questions really left out are still reported, in the middle and at the end of the paper", () => {
+    const paper = paperOf(10, [[3, "15 m\n12 m"]]);
+    const leftOut = (numbers) => paper.problems(paper.questions.filter((q) => !numbers.includes(q.number)))
+        .filter((p) => /not in the inventory/.test(p));
+    const reported = (numbers) => numbers.map((n) => `question ${n} is on page 2 but not in the inventory.`);
+    for (const numbers of [["1"], ["5"], ["10"], ["9", "10"], ["7", "8", "9", "10"]])
+        assert.deepEqual(leftOut(numbers), reported(numbers));
+});
+
 test("a normalized inventory number remains the key when its paper question is saved", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);

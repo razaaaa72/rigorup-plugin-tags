@@ -53,6 +53,9 @@ function questionNumbersAtLineStart(text) {
         return match ? [questionNumber(match[1])] : [];
     });
 }
+/** A line opening with a quantity, not a question: "45 minutes", "15 m", "8 cm B", or "12 N" alone (a lone capital can also start a prompt). */
+const MEASUREMENT = /^[ \t]*\d{1,3}[ \t]*(?:(?:mm|cm|m|km|mg|g|kg|ml|ms|s|kJ|kW|kPa|Pa|Hz|kHz|mins?|minutes?|hours?|seconds?|marks?)\b|[NJWVAC][ \t]*$)/;
+const withoutMeasurements = (text) => String(text ?? "").split(/\r?\n/).filter((line) => !MEASUREMENT.test(line)).join("\n");
 /** Validate choice groups and calculate the marks a candidate actually answers. */
 function choiceInventory({ questions, choice_groups = [] }, sum) {
     const problems = [];
@@ -199,7 +202,13 @@ export function inventoryProblems({ questions, total_marks, choice_groups = [] }
         problems.push(choice_groups.length
             ? `the paper's total is ${printed}; the choice rules give candidates ${candidateTotal} marks, while all printed questions add up to ${sum}.`
             : `the paper's total is ${printed}; the inventory adds up to ${sum}. A question or part is missing, or a mark is wrong.`);
-    const maxNumber = Math.max(0, ...numbers.map(Number).filter(Number.isFinite));
+    // Numbers that may be questions left out. Past the last listed question, only an unbroken run counts (11, 12, ...):
+    // a lone 15 after question 10 is a label in a diagram or a table, not a question.
+    const candidates = new Map([...texts].map(([p, text]) => [p, questionNumbersAtLineStart(withoutMeasurements(text))]));
+    const found = new Set([...candidates.values()].flat());
+    let lastNumber = Math.max(0, ...numbers.map(Number).filter(Number.isFinite));
+    while (found.has(String(lastNumber + 1)))
+        lastNumber += 1;
     for (let p = 1; p <= source.page_count; p++) {
         if (unread.includes(p))
             continue;
@@ -218,8 +227,8 @@ export function inventoryProblems({ questions, total_marks, choice_groups = [] }
         for (const q of questions.filter((x) => Number(x.page) === p))
             if (!starts.includes(questionNumber(q.number)))
                 problems.push(`Question ${q.number} is not at the start of a line on page ${p}: check its page.`);
-        for (const n of starts) {
-            if (!numbers.includes(n) && Number(n) >= 1 && Number(n) <= maxNumber + 5)
+        for (const n of candidates.get(p) ?? []) {
+            if (!numbers.includes(n) && Number(n) >= 1 && Number(n) <= lastNumber)
                 problems.push(`question ${n} is on page ${p} but not in the inventory.`);
         }
         // A figure on the page belongs to a question or part marked diagram.
