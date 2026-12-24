@@ -4,7 +4,7 @@ Create and review questions, make open-ended questions from past papers, build d
 with your own AI, then make Focused and Comprehensive tests.
 Works on Windows and Mac.
 
-This is the combined Rigorup plugin 0.13.1. One installation includes question authoring, paper imports,
+This is the combined Rigorup plugin 0.13.2. One installation includes question authoring, paper imports,
 diagnostic tests and read-only course QA.
 
 - **The plugin tags every question by the academic team's rules** (see [Tags](#tags)).
@@ -19,10 +19,10 @@ diagnostic tests and read-only course QA.
   | Diagnostic test | the past paper |
   | QA audit of a course | the specification and the course structure |
 
-- **No MCQs or Practice Paper tests from past papers** (0.13.0): a multiple-choice paper is refused, and so is a past
-  paper given as the exam questions or revision notes of new MCQs.
-- **A multiple-choice paper is spotted on its cover** (0.13.1): the AI stops there and offers the written paper of
-  the same session instead (see [Which paper to use](#which-paper-to-use)).
+- **A multiple-choice paper can be used for open-ended questions** (0.13.2): give it with its mark scheme like any
+  other past paper. Its questions stay multiple choice (see [Which paper to use](#which-paper-to-use)).
+- **No sets of new MCQs from past papers** (0.13.0): a past paper is refused as the exam questions or revision notes
+  of new MCQs, and no Practice Paper tests are made.
 - **A paper interrupted by a crash is continued, not made twice** (0.13.1): see [If a chat stops](#if-a-chat-stops-with-an-error).
 - **A past paper keeps its own format** (0.9.0): every question and part is accounted for, and by
   default the paper is adapted with new wording, values and an AI-drafted mark scheme. Its test uses the
@@ -285,21 +285,19 @@ Tags go on the whole question; parts get none.
 ## Past papers
 
 Open-ended questions are made from a past paper **and its mark scheme**; both PDFs are needed. A paper keeps its own
-format. A multiple-choice paper is refused, and no multiple-choice questions are made from a past paper. The
-one exception is a multiple-choice question printed inside a written paper: it is kept, so the marks still add up.
+format, so multiple-choice questions stay multiple choice, in a multiple-choice paper or inside a written one.
 
 ### Which paper to use
 
-Look at the **cover**, not the paper number: Paper 1 is multiple choice in some subjects and written in others.
+Any past paper with its mark scheme, whatever its cover says:
 
-| The cover says | Open-ended questions? |
+| The paper | What you get |
 |---|---|
-| *Multiple Choice* | No. Use the written (theory) paper of the same session and tier |
-| *Theory*, *Structured Questions*, or answers written on the paper | Yes, with its mark scheme |
+| *Multiple Choice* (e.g. IGCSE Physics 0972/11) | every question in order as multiple choice, 1 mark each, with an explanation; the mark scheme's letters are the answer key |
+| *Theory*, *Structured Questions*, or answers written on the paper | every question and part in order, with a mark scheme |
 
-For example, in Cambridge IGCSE Physics (0625 and 0972) use Paper 3 for Core and Paper 4 for Extended; Papers 1 and 2
-are multiple choice. In Cambridge IGCSE Mathematics (0580) Paper 1 is written, so it can be used.
-A multiple-choice paper can still be the reference paper of a diagnostic test.
+Both are tagged `openendedquestion` and make one test named by the paper's details, for example
+*May/June 2023 Paper 1 0972/11*.
 
 ### If a chat stops with an error
 

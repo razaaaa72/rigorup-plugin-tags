@@ -20,7 +20,7 @@ import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questio
 import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, paperChoiceVariants, pastPaperName, chooseFocused, testRow, topicNode } from "./questions/tests.js";
 import { registerQaTools } from "./qa/tools.js";
 import { SERVER_INSTRUCTIONS as QA_SERVER_INSTRUCTIONS } from "./qa/guidance.js";
-export const VERSION = "0.13.1";
+export const VERSION = "0.13.2";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -88,7 +88,7 @@ const treeNode = z.record(z.string(), z.unknown());
 /** A past paper's details. They become every saved question's tags (questions/tags.js). */
 const paperSchema = z
     .object({
-    kind: z.enum(["mcq", "open_ended"]).describe('"open_ended": a paper of written answers with a mark scheme. "mcq" (a multiple-choice paper) is refused: the plugin makes no multiple-choice questions from past papers.'),
+    kind: z.enum(["mcq", "open_ended"]).describe('"open_ended": any past paper open-ended questions are asked for, a multiple-choice paper included. "mcq" is also accepted for a multiple-choice paper: it is handled and tagged the same way.'),
     month: z.string().min(1).max(40).describe('The exam session as printed on the cover, e.g. "May/June", or "Specimen" for a specimen paper.'),
     year: z.union([z.string().min(1).max(10), z.number().int()]).describe('Four digits, e.g. "2025".'),
     paper_number: z.string().min(1).max(20).describe('e.g. "Paper 2".'),
@@ -574,16 +574,8 @@ async function partsOf(ctx, review, n) {
     return { tree, parts: writtenParts(tree).map((p) => p.label) };
 }
 const partLabel = (label) => showLabel(labelTokens(label));
-/** start_job kind "paper": the paper (and its scheme) read, the details checked against the course, the mode clear. */
-/** Multiple-choice papers are no longer imported or adapted, and make no Practice Paper tests (2026-12-24). */
-function refuseMcqPaper(kind, start) {
-    if (kind === "mcq")
-        throw new UserFacingError(`${start} The plugin makes no multiple-choice questions or Practice Paper tests from a past paper. ${WRITTEN_INSTEAD}`);
-}
-/** What to do with a multiple-choice paper when open-ended questions were asked for: one next step, not a menu. */
-const WRITTEN_INSTEAD = 'Open-ended questions come from the written (theory) paper of the same session and tier, with its mark scheme. Look for both in the same folder and ask the reviewer one yes/no question, e.g. "This is a multiple-choice paper. Shall I use <the written paper you found> and its mark scheme instead?" If they are not there, ask for them. Do not list other jobs, and do not ask "adapted or exact": it is adapted unless the reviewer asks for an exact copy.';
-/** Shown above the cover of a multiple-choice paper, so nobody reads on for nothing. */
-const MCQ_PAPER_NOTICE = `This is a multiple-choice paper. For open-ended questions, stop here: do not read its other pages, its mark scheme or a specification. ${WRITTEN_INSTEAD}\n(As the reference paper of a Diagnostic Test it is fine: carry on.)`;
+/** Shown above the cover of a multiple-choice paper, so nobody stops at it or looks for another paper. */
+const MCQ_PAPER_NOTICE = 'This is a multiple-choice paper. When open-ended questions are asked for, use it as it is, with its mark scheme (the answer key): start_job kind "paper", and keep every question multiple choice (question_type "multiple_choice"). Its test is made like any other open-ended paper\'s. Do not refuse it, and do not ask for another paper.';
 const reviewCodesOf = (set) => [...new Set((Array.isArray(set.review_codes) && set.review_codes.length ? set.review_codes : [set.review_code]).filter(Boolean))];
 /**
  * A paper this computer already has a job for is continued, never saved a second time: a chat that ended early (a
@@ -613,10 +605,10 @@ async function refuseSecondPaperJob(ctx, courseId, tags, mode) {
         ].join("\n"));
     }
 }
+/** start_job kind "paper": the paper (and its scheme) read, the details checked against the course, the mode clear. */
 async function startPaperJob(ctx, args) {
     if (!args.paper_pdf || !args.paper)
         throw new UserFacingError("Not started. A paper job needs paper_pdf (the question paper, read with read_pdf) and paper (its details from the cover page).");
-    refuseMcqPaper(args.paper.kind, "Not started.");
     if (!args.mark_scheme_pdf)
         throw new UserFacingError("Not started. Open-ended questions are made from a past paper and its mark scheme: send mark_scheme_pdf too (ask the reviewer for it, and read it with read_pdf).");
     if (args.mode === "exact" && !args.exact_reason?.trim())
@@ -637,13 +629,15 @@ async function startPaperJob(ctx, args) {
     const codeLine = courseCodeCheck(courseTree.course_name, tags[3]);
     if (!args.again_reason?.trim())
         await refuseSecondPaperJob(ctx, courseId, tags, args.mode);
+    // On a multiple-choice paper every question is multiple choice, unless the inventory says otherwise.
+    const paperKind = await isMcqPaper(paperPdf) ? "mcq" : args.paper.kind;
     const job = await startJob(ctx.config.stateDir, {
         courseId,
         courseName: courseTree.course_name,
         kind: "paper",
         plan: null,
         referencePdfs: [paperPdf],
-        extra: { mode: args.mode, paper_pdf: paperPdf, mark_scheme_pdf: schemePdf, paper: tags, paper_kind: args.paper.kind, exact_reason: args.exact_reason?.trim() || null, inventory: null, uncertain: {} },
+        extra: { mode: args.mode, paper_pdf: paperPdf, mark_scheme_pdf: schemePdf, paper: tags, paper_kind: paperKind, exact_reason: args.exact_reason?.trim() || null, inventory: null, uncertain: {} },
     });
     const what = args.mode === "exact"
         ? `an exact copy of ${tags.join(" ")} (the reviewer asked: "${job.exact_reason}"), named "${tags.slice(0, 4).join(" ")}", with its official mark scheme`
@@ -651,6 +645,7 @@ async function startPaperJob(ctx, args) {
     return [
         `Job ${job.code} started: ${what}. Send job_code "${job.code}" with every save of this paper.`,
         codeLine,
+        ...(paperKind === "mcq" ? ['This is a multiple-choice paper: every question stays multiple choice, with its four options, one correct answer and an explanation (see "Explanations") instead of a mark scheme.'] : []),
         `Next: call record_inventory with job_code "${job.code}": every question of the paper with its page, marks and parts (label, page, marks, diagram), and the paper's total marks. The server checks it page by page against the PDF. Then save every question under its number as key; the paper's test waits until every question is saved and reviewed.`,
     ].join("\n");
 }
@@ -1129,7 +1124,7 @@ export function createServer(getContext, updates) {
         title: "Start a job",
         description: "Starts a job and returns its job_code, which every save of the job sends. " +
             'kind "new_mcqs" (default): new multiple-choice questions written from a topic\'s exam questions PDF and revision notes PDF (both needed; never from a past paper), 50 by default. Its plan is checked across all of its saves: the difficulty split (14 easy, 16 medium, 20 hard of 50), at least 3 picture and 3 table questions (as many pictures as the exam questions PDF has, when that is more), and at least 60% of the questions mirroring a verified reference question of the reference PDFs. Change the standard plan only when the reviewer asks, with plan_reason. ' +
-            'kind "paper": a past paper, kept in its own format. It needs the paper and its mark scheme, and only a paper of written answers: a multiple-choice paper is refused. mode "adapted" (default): an equivalent paper with every question and part in order, the same marks, concepts and difficulty, new wording, values and context, redrawn pictures and an AI-drafted mark scheme. Its test uses the source paper details (month, year, paper number and code). mode "exact": an exact copy, only when the reviewer asked for one (exact_reason). Next, record_inventory lists every question of the paper. ' +
+            'kind "paper": a past paper, kept in its own format. It needs the paper and its mark scheme. A multiple-choice paper is fine: its questions stay multiple choice. mode "adapted" (default): an equivalent paper with every question and part in order, the same marks, concepts and difficulty, new wording, values and context, redrawn pictures and an AI-drafted mark scheme. Its test uses the source paper details (month, year, paper number and code). mode "exact": an exact copy, only when the reviewer asked for one (exact_reason). Next, record_inventory lists every question of the paper. ' +
             "Read every PDF named here with read_pdf first.",
         inputSchema: {
             course,
@@ -1273,8 +1268,6 @@ export function createServer(getContext, updates) {
             throw new UserFacingError(`Job ${job.code} is not a paper job: start one with start_job kind "paper".`);
         if (Object.keys(job.saved).length)
             throw new UserFacingError(`Job ${job.code} already has saved questions: its inventory cannot change now. Start a new paper job if the inventory was wrong.`);
-        if (args.questions.every((q) => ["multiple_choice", "multi_select"].includes(q.question_type)))
-            refuseMcqPaper("mcq", "Not recorded.");
         const source = await findSource(ctx.config.stateDir, job.paper_pdf);
         if (!source)
             throw new UserFacingError(`${job.paper_pdf} was not read on this computer: read every page with read_pdf first.`);
@@ -1329,7 +1322,6 @@ export function createServer(getContext, updates) {
             throw new UserFacingError("Passages can only be saved with source pdf_mapping.");
         if (args.source === "pdf_mapping" && !paper)
             throw new UserFacingError('Nothing saved. Questions from a past paper need paper: {kind, month, year, paper_number, paper_code} from its cover page, e.g. {"kind": "open_ended", "month": "May/June", "year": "2025", "paper_number": "Paper 4", "paper_code": "0610/42"}. They become the questions\' tags.');
-        refuseMcqPaper(paper?.kind, "Nothing saved.");
         // Copied questions get the paper's details; adapted ones get them after their sub-module tags.
         const copied = args.source === "pdf_mapping";
         if (copied && !args.job_code)
@@ -1339,7 +1331,6 @@ export function createServer(getContext, updates) {
         const job = args.job_code ? await findJob(ctx.config.stateDir, args.job_code) : null;
         if (paper && job?.kind !== "paper")
             throw new UserFacingError('Paper imports require a paper job and inventory. Call start_job with kind "paper" and record_inventory first.');
-        refuseMcqPaper(job?.paper_kind, "Nothing saved.");
         const diagnostic = job?.kind === "diagnostic";
         const planned = job && (job.kind === "new_mcqs" || diagnostic);
         if (diagnostic && (copied || paper))
@@ -1553,7 +1544,7 @@ export function createServer(getContext, updates) {
     }));
     server.registerTool("save_question_trees", {
         title: "Save questions with parts as drafts",
-        description: `Saves exam questions with parts ((a), (b)(i)…), mark schemes, pictures and drawing parts to the course as drafts. Up to ${MAX_TREES} questions per call; each question is saved on its own, so one refusal does not stop the others. Every call creates new drafts: after a partial save, send only the refused questions. The server tags every question with the paper's details (and "openendedquestion" for an open-ended paper); parts get no tags.`,
+        description: `Saves exam questions with parts ((a), (b)(i)…), mark schemes, pictures and drawing parts to the course as drafts. Up to ${MAX_TREES} questions per call; each question is saved on its own, so one refusal does not stop the others. Every call creates new drafts: after a partial save, send only the refused questions. The server tags every question with the paper's details (and "openendedquestion"); parts get no tags.`,
         inputSchema: {
             course,
             paper: paperSchema,
@@ -1579,7 +1570,6 @@ export function createServer(getContext, updates) {
         annotations: { destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
         const name = (tree, i) => typeof tree.title === "string" && tree.title.trim() ? tree.title.trim().slice(0, 80) : `question ${i + 1}`;
-        refuseMcqPaper(args.paper.kind, "Nothing saved.");
         if (!args.job_code)
             throw new UserFacingError('Paper imports require a paper job and inventory. Call start_job with kind "paper" and record_inventory first.');
         const tags = paperTags(args.paper);
@@ -1590,7 +1580,6 @@ export function createServer(getContext, updates) {
             throw new UserFacingError(`Nothing saved. Record the paper's inventory first: record_inventory with job_code "${job.code}", every question with its page, marks and parts.`);
         if (job && JSON.stringify(tags.slice(0, 4)) !== JSON.stringify(job.paper.slice(0, 4)))
             throw new UserFacingError(`Nothing saved. These paper details (${tags.slice(0, 4).join(" ")}) are not job ${job.code}'s paper (${job.paper.slice(0, 4).join(" ")}).`);
-        refuseMcqPaper(job?.paper_kind, "Nothing saved.");
         const adapted = job?.mode === "adapted";
         const numbers = job ? job.inventory.questions.map((q) => q.number) : [];
         const registered = await registeredIds(ctx, job.code);
@@ -2255,7 +2244,6 @@ export function createServer(getContext, updates) {
             const job = await findJob(ctx.config.stateDir, code);
             if (job.kind === "diagnostic")
                 throw new UserFacingError(`Job ${code} is diagnostic. Use create_diagnostic_test after its review.`);
-            refuseMcqPaper(job.paper_kind, "Nothing made.");
         }
         if (sets.some((s) => s.course_id !== courseId))
             throw new UserFacingError("Nothing made. These question sets were saved to another course: send the course they were saved to.");
@@ -2527,7 +2515,7 @@ export function createServer(getContext, updates) {
             if (made.length)
                 await addTests(ctx.config.stateDir, codes, made).catch(() => { });
         }
-        const heading = { topic: "Focused tests", practice: "Comprehensive test (new MCQs from a past paper)", past_paper: "Comprehensive test (copied past paper)" }[kind];
+        const heading = { topic: "Focused tests", practice: "Comprehensive test (adapted past paper)", past_paper: "Comprehensive test (copied past paper)" }[kind];
         const out = [`${heading}: ${made.length} made.`, ...lines];
         if (lines.some((line) => line.startsWith("- Published:")))
             out.push("", "Tests marked Published are live: teachers can assign them now.");

@@ -152,7 +152,7 @@ test("picture questions redraw a reference picture with small changes, never an 
 
 test("a past paper gives open-ended questions only: an adapted paper keeps every question, part and mark", async () => {
     for (const text of [await prompt("import_exam_questions"), await prompt("import_exam_questions", { mark_scheme: "/ms.pdf" }), skillMarkdown()]) {
-        assert.match(text, /Open-ended questions are made from a past paper and its mark scheme[^\n]*A multiple-choice paper is not used at all/);
+        assert.match(text, /Open-ended questions are made from a past paper and its mark scheme[^\n]*A multiple-choice paper is used like any other/);
         assert.match(text, /Every question and part in the same order, with the same marks/);
         assert.match(text, /Never present an adapted paper or its scheme as the official one/);
         assert.match(text, /never invented/);

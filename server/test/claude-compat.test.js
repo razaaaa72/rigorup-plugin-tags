@@ -12,7 +12,7 @@ const readJson = (relativePath) => JSON.parse(readFileSync(join(ROOT, relativePa
 test("the root plugin manifest names this repository", () => {
   const manifest = readJson("plugin.json");
   assert.equal(manifest.name, "rigorup");
-  assert.equal(manifest.version, "0.13.1");
+  assert.equal(manifest.version, "0.13.2");
   assert.equal(manifest.repository, "https://github.com/razaaaa72/rigorup-plugin-tags");
 });
 
@@ -20,7 +20,7 @@ test("Antigravity keeps its native manifest alongside the Claude manifest", () =
   const manifest = readJson(".antigravity-plugin/plugin.json");
   assert.equal(manifest.$schema, "https://antigravity.google/schemas/v1/plugin.json");
   assert.equal(manifest.name, "rigorup");
-  assert.equal(manifest.version, "0.13.1");
+  assert.equal(manifest.version, "0.13.2");
 });
 
 test("the Claude plugin manifest launches the bundled Rigorup server", () => {
@@ -40,7 +40,7 @@ test("the Claude marketplace exposes this repository's plugin root", () => {
   assert.equal(marketplace.plugins.length, 1);
   const plugin = marketplace.plugins[0];
   assert.equal(plugin.name, "rigorup");
-  assert.equal(plugin.version, "0.13.1");
+  assert.equal(plugin.version, "0.13.2");
   assert.equal(plugin.source, "./");
 });
 

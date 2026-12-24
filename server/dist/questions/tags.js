@@ -9,7 +9,7 @@ import { UserFacingError } from "../errors.js";
  * - Past papers: month, year, paper number, paper code, e.g.
  *   "May/June", "2025", "Paper 2", "0610/22". A specimen paper is a past paper with the month "Specimen",
  *   e.g. "Specimen", "2027", "Paper 2", "0266/02".
- *   Their last tag is "openendedquestion" (paper.kind "open_ended"; the tools refuse a "mcq" paper).
+ *   Their last tag is "openendedquestion", for a multiple-choice paper too (2026-12-24).
  * - Questions adapted from a past paper: the sub-module tags above, then the paper's tags.
  */
 export const OPEN_ENDED_TAG = "openendedquestion";
@@ -85,10 +85,7 @@ export function paperTags(paper) {
     }
     if (problems.length)
         throw new UserFacingError(`Nothing saved. Fix the paper details first:\n${problems.map((p) => `- ${p}`).join("\n")}`);
-    const tags = [m, year, number, code];
-    if (paper.kind === "open_ended")
-        tags.push(OPEN_ENDED_TAG);
-    return tags;
+    return [m, year, number, code, OPEN_ENDED_TAG];
 }
 /** "Air Pollution" -> ["air pollution", "airpollution"]; "Photosynthesis" -> ["photosynthesis"]. */
 export function subModuleTags(title) {

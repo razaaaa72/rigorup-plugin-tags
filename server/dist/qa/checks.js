@@ -90,9 +90,11 @@ export function pathOf(row, index) {
 }
 /** A past paper's code tag, e.g. "0610/22" or "0266/02". */
 export const PAPER_CODE = /^\d{4}\/\d{1,2}$/;
+/** "openendedquestion" on a multiple-choice question is wrong only when the question is not from a past paper. */
+const strayOpenEnded = (row) => isChoice(kindOf(row)) && !tagsOf(row).some((t) => PAPER_CODE.test(t.trim()));
 /**
  * True for a question copied from a past paper: by the team's rules it is tagged with the paper's details only
- * (month, year, paper number, code, and "openendedquestion" for a written paper), never with a sub-module.
+ * (month, year, paper number, code, and "openendedquestion"), never with a sub-module.
  */
 export function isPaperCopy(row, index) {
     const lower = tagsOf(row).map((t) => t.trim().toLowerCase());
@@ -111,7 +113,7 @@ export function teamTags(row, index, fresh = false) {
             .map((t) => t.trim())
             .filter((t) => {
             const lower = t.toLowerCase();
-            if (!t || seen.has(lower) || (lower === OPEN_ENDED_TAG && isChoice(kindOf(row))))
+            if (!t || seen.has(lower) || (lower === OPEN_ENDED_TAG && strayOpenEnded(row)))
                 return false;
             seen.add(lower);
             return true;
@@ -131,7 +133,7 @@ export function teamTags(row, index, fresh = false) {
         const lower = tag.trim().toLowerCase();
         if (!lower || seen.has(lower) || technical.has(lower) || index.allSubTags.has(lower))
             continue;
-        if (lower === OPEN_ENDED_TAG && isChoice(kindOf(row)))
+        if (lower === OPEN_ENDED_TAG && strayOpenEnded(row))
             continue;
         seen.add(lower);
         tags.push(tag.trim());
@@ -148,8 +150,6 @@ export function tagProblems(row, index) {
         problems.push("it has no tags");
     if (isPaperCopy(row, index)) {
         // A question copied from a past paper: its paper's details only.
-        if (lower.includes(OPEN_ENDED_TAG) && isChoice(kindOf(row)))
-            problems.push(`a multiple-choice question has the tag "${OPEN_ENDED_TAG}"`);
         if (new Set(lower).size !== lower.length)
             problems.push("a tag is repeated");
         return problems;
@@ -175,7 +175,7 @@ export function tagProblems(row, index) {
         problems.push(`it has a picture but not both tags "${IMAGE_TAG}" and "${IMAGE_BASED_TAG}"`);
     if (!image && (has(IMAGE_TAG) || has(IMAGE_BASED_TAG)) && !row.has_parts)
         problems.push(`it is tagged as a picture question but has no picture`);
-    if (has(OPEN_ENDED_TAG) && isChoice(kindOf(row)))
+    if (has(OPEN_ENDED_TAG) && strayOpenEnded(row))
         problems.push(`a multiple-choice question has the tag "${OPEN_ENDED_TAG}"`);
     if (new Set(lower).size !== lower.length)
         problems.push("a tag is repeated");

@@ -8,7 +8,7 @@
     {
       "name": "rigorup",
       "description": "Create, review and audit RigorUp questions, papers and tests.",
-      "version": "0.13.1",
+      "version": "0.13.2",
       "source": "./"
     }
   ]

@@ -21,7 +21,7 @@ async function prompt(name, args = {}) {
 test("each job uses its own PDFs: exam questions and revision notes, or a past paper and its mark scheme", () => {
     assert.match(SERVER_INSTRUCTIONS, /exam questions PDF and revision notes PDF \(both needed\)[^\n]*never from a past paper \(prompt create_questions\)/);
     assert.match(SERVER_INSTRUCTIONS, /Open-ended questions from a past paper and its mark scheme \(both needed\)[^\n]*\(prompt import_exam_questions\)/);
-    assert.match(SERVER_INSTRUCTIONS, /A multiple-choice paper is not used: the server refuses it/);
+    assert.match(SERVER_INSTRUCTIONS, /A multiple-choice paper is used the same way[^\n]*its questions stay multiple choice/);
     assert.match(SERVER_INSTRUCTIONS, /read the past paper \(the only PDF needed\) -> start_diagnostic_job/);
     assert.match(SERVER_INSTRUCTIONS, /specification \(official syllabus\) PDF is optional for all of these[^\n]*never stop to ask for it/);
     for (const text of [SERVER_INSTRUCTIONS, skillMarkdown()])
@@ -42,11 +42,12 @@ test("import_exam_questions adapts the paper by default, asks for a missing mark
     }
 });
 
-test("a multiple-choice paper leads to one yes/no question about the written paper, not a list of other jobs", async () => {
+test("a multiple-choice paper is used for open-ended questions, without asking for a written paper", async () => {
     for (const text of [await prompt("import_exam_questions"), skillMarkdown()]) {
-        assert.match(text, /A multiple-choice paper is not used at all: stop at its cover[^\n]*one yes\/no question/);
-        assert.match(text, /Tell a multiple-choice paper by its cover, never by its number/);
-        assert.doesNotMatch(text, /suggest the topic's exam questions and revision notes instead/);
+        assert.match(text, /A multiple-choice paper is used like any other/);
+        assert.match(text, /question_type "multiple_choice"/);
+        assert.match(text, /never refuse it, and never ask for a written paper instead/);
+        assert.doesNotMatch(text, /multiple-choice paper is not used|stop at its cover|yes\/no question/);
     }
 });
 

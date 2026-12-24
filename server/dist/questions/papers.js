@@ -404,12 +404,12 @@ export function schemeTextVerified(tree, number, pages) {
     const leaves = treeLeaves(tree);
     const written = leaves.filter((l) => WRITTEN.has(l.node.type ?? l.node.question_type));
     if (!written.length) {
-        // Only accept an unambiguous standalone answer-key row, such as "12 B".
+        // Only accept an unambiguous standalone answer-key row, such as "12 B", or "12 B 1" with its mark.
         const type = tree?.type ?? tree?.question_type;
         const answers = tree?.correct_answers;
         if (type !== "multiple_choice" || !/^\d{1,3}$/.test(String(number)) ||
             !Array.isArray(answers) || answers.length !== 1 || !Number.isInteger(answers[0])) return false;
-        const row = new RegExp(`^\\s*(?:Q(?:uestion)?\\s*)?${Number(number)}[.)]?\\s+([A-D])\\s*$`, "i");
+        const row = new RegExp(`^\\s*(?:Q(?:uestion)?\\s*)?${Number(number)}[.)]?\\s+([A-D])(?:\\s+\\[?1\\]?)?\\s*$`, "i");
         const matches = [...pages.values()].flatMap((text) => String(text).split(/\r?\n/))
             .map((line) => row.exec(line)?.[1]?.toUpperCase()).filter(Boolean);
         return matches.length === 1 && "ABCD"[answers[0]] === matches[0];

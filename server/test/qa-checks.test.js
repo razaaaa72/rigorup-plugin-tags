@@ -54,7 +54,11 @@ test("a question copied from a past paper keeps its paper's details only; a new 
     const copied = row({ tags_jsonb: ["May/June", "2024", "Paper 2", "0610/22"] });
     assert.deepEqual(tagProblems(copied, index), []);
     assert.deepEqual(teamTags(copied, index), ["May/June", "2024", "Paper 2", "0610/22"]);
-    assert.deepEqual(tagProblems({ ...copied, tags_jsonb: [...copied.tags_jsonb, "openendedquestion"] }, index), ['a multiple-choice question has the tag "openendedquestion"']);
+    assert.deepEqual(tagProblems({ ...copied, tags_jsonb: [...copied.tags_jsonb, "openendedquestion"] }, index), [], "a multiple-choice question of an open-ended paper");
+    assert.deepEqual(teamTags({ ...copied, tags_jsonb: [...copied.tags_jsonb, "openendedquestion"] }, index), ["May/June", "2024", "Paper 2", "0610/22", "openendedquestion"]);
+    const adapted = row({ tags_jsonb: ["air pollution", "airpollution", "May/June", "2024", "Paper 2", "0610/22", "openendedquestion"] });
+    assert.deepEqual(tagProblems(adapted, index), []);
+    assert.deepEqual(teamTags(adapted, index), adapted.tags_jsonb);
     assert.deepEqual(teamTags(copied, index, true), ["air pollution", "airpollution", "May/June", "2024", "Paper 2", "0610/22"]);
     assert.match(tagProblems(row({ tags_jsonb: ["air pollution"] }), index).join(), /lacks its sub-module tag \("airpollution"\)/);
 });

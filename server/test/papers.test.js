@@ -30,7 +30,7 @@ const BIOLOGY = "British Cambridge IGCSE Biology Extended (0610)";
 const STORAGE = "https://sb.example.test/storage/v1/object";
 const MODULES = [{ id: MODULE, title: "Cells", sub_modules: [{ id: SUB, title: "Cell Structure", micro_modules: [{ id: MICRO, title: "Cell Structure basics" }] }] }];
 const THEORY = { kind: "open_ended", month: "May/June", year: "2025", paper_number: "Paper 4", paper_code: "0610/42" };
-/** A written paper that also has multiple-choice questions: a wholly multiple-choice paper is refused. */
+/** A written paper that also has multiple-choice questions. */
 const MIXED_PAPER = { kind: "open_ended", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0610/22" };
 
 /** A written paper of 2 questions, 5 answerable parts and 9 marks; page 2 has Fig. 1.1. */
@@ -175,6 +175,10 @@ test("an official MCQ key is verified only for a unique matching row", () => {
     assert.equal(schemeTextVerified(tree, "1", pages), false);
     assert.equal(schemeTextVerified(tree, "2", new Map([...pages, [2, "2 B"]])), false);
     assert.equal(schemeTextVerified(tree, "2", new Map([[1, "unreadable scan"]])), false);
+    // Cambridge prints the mark after the letter.
+    const marked = new Map([[1, "Question Answer Marks\n1 A 1\n2 B 1\n3 C 1"]]);
+    assert.equal(schemeTextVerified(tree, "2", marked), true);
+    assert.equal(schemeTextVerified(tree, "3", marked), false);
     const mixed = { type: "composite", parts: [
         { type: "multiple_choice", part_label: "a", correct_answers: [1] },
         { type: "open_ended", part_label: "b", rubric: scheme(1, "uploaded") },
@@ -949,6 +953,58 @@ test("a 40-question mixed paper is accounted for question by question, and an ad
     assert.equal(wrong.ok, false);
     assert.match(wrong.text, /Question 3: its reference is question 4/);
 });
+
+/** A wholly multiple-choice paper of 4 questions, its answer key as Cambridge prints it, and its inventory. */
+const MCQ_PAPER = { kind: "open_ended", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0610/22" };
+const mcqPdf = () => writePdf("0610_22_mcq.pdf", [["BIOLOGY 0610/22", "Paper 2 Multiple Choice (Extended) May/June 2025", "The total mark for this paper is 4."],
+    [1, 2, 3, 4].map((n) => `${n} Which structure in cell number ${n} controls the activities of the cell?`)]);
+const mcqKeyPdf = () => writePdf("0610_22_ms.pdf", [["0610/22 Mark Scheme May/June 2025", "Question Answer Marks", "1 A 1", "2 B 1", "3 C 1", "4 D 1"]]);
+
+for (const mode of ["adapted", "exact"])
+    test(`a wholly multiple-choice paper becomes one open-ended paper test, its questions still multiple choice (${mode})`, async () => {
+        const { ctx, sent } = fakeContext();
+        const client = await connect(ctx);
+        const pdf = mcqPdf();
+        const mark_scheme_pdf = mcqKeyPdf();
+        await read(client, mark_scheme_pdf);
+        const { job } = await paperJob(client, { pdf, paper: MCQ_PAPER, mode, extra: { mark_scheme_pdf, ...(mode === "exact" ? { exact_reason: "Copy the paper exactly, as the reviewer asked." } : {}) } });
+        // No question_type is given: on a multiple-choice paper every question is one unless the inventory says otherwise.
+        const inventory = await call(client, "record_inventory", { job_code: job, questions: [1, 2, 3, 4].map((n) => ({ number: String(n), page: 2, marks: 1 })), total_marks: 4 });
+        assert.ok(inventory.ok, inventory.text);
+        const themes = ["nucleus of an onion", "membrane around yeast", "chloroplast inside moss", "vacuole within a beetroot"];
+        const questions = [1, 2, 3, 4].map((n) => {
+            const options = ["Nucleus", "Cell wall", "Vacuole", "Chloroplast"].map((o) => `${o} ${n}`);
+            return { key: String(n), title: `Cell control ${n}`, sub_module_id: SUB, micro_module_id: MICRO, difficulty: "easy", question_type: "multiple_choice",
+                content: mode === "exact" ? `Which structure in cell number ${n} controls the activities of the cell?` : `A student looks at the ${themes[n - 1]}. What does part ${n} do?`,
+                answer_options: options.map((t) => ({ text: t })), correct_answers: [n - 1], explanation: explained(options, [n - 1]),
+                ...(mode === "exact" ? {} : { syllabus_point: "2.1 Cell structure", reference: { pdf, page: 2, question: String(n), quote: `Which structure in cell number ${n} controls` } }) };
+        });
+        const saved = await call(client, "save_questions", { course: COURSE, source: mode === "exact" ? "pdf_mapping" : "ai_generated", paper: MCQ_PAPER, job_code: job, questions });
+        assert.ok(saved.ok, saved.text);
+        for (const q of sent.imports[0].questions) {
+            assert.equal(q.question_type, "multiple_choice");
+            assert.ok(q.tags_jsonb.includes("openendedquestion"));
+        }
+        const rv = /review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1];
+        const set = /"(qs-[0-9a-f]{6})"/.exec(saved.text)[1];
+        const review = await findReview(ctx.config.stateDir, rv);
+        const answers = [];
+        for (const [i, id] of review.ids.entries()) {
+            const q = await ctx.api.getQuestion(id);
+            answers.push({ number: i + 1, choice: letterAt(optionOrder(id, 4).indexOf(q.correct_answers[0])), syllabus: "in" });
+        }
+        await call(client, "review_questions", { review_code: rv });
+        const checked = await call(client, "check_review_answers", { review_code: rv, answers });
+        assert.ok(checked.ok, checked.text);
+        await call(client, "review_questions", { review_code: rv });
+        const explanations = await call(client, "check_explanations", { review_code: rv, checks: answers.map(({ number }) => ({ number, explanation: "consistent", reference: mode === "exact" ? "none" : "similar" })) });
+        assert.ok(explanations.ok, explanations.text);
+        const made = await call(client, "create_tests", { course: COURSE, set_codes: [set], publish: true });
+        assert.ok(made.ok, made.text);
+        // Nothing holds it back as a draft: the answer key was matched to the mark scheme's own rows.
+        assert.match(made.text, /Published: May\/June 2025 Paper 2 0610\/22 \(4 questions/);
+        assert.equal(sent.inserts.length, 1);
+    });
 
 test("a 55-question paper saved one question per call still gets its one test", async () => {
     const { ctx } = fakeContext();

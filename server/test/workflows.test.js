@@ -1,5 +1,5 @@
-// Which PDFs each job needs, and what is no longer made: multiple-choice questions or Practice Paper tests from a
-// past paper. Runs offline. Run from the repository root: node --test server/test/
+// Which PDFs each job needs, and what is no longer made: a set of new multiple-choice questions from a past paper. A
+// multiple-choice paper is used like any other past paper when open-ended questions are asked for. Runs offline. Run from the repository root: node --test server/test/
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,12 +9,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { diagnosticPrompt, createQuestionsPrompt, importExamPrompt } from "../dist/guidance.js";
 import { AUDIT_RULES, qaCoursePrompt } from "../dist/qa/guidance.js";
-import { findJob, saveJob } from "../dist/questions/jobs.js";
-import { recordSet } from "../dist/questions/sets.js";
+import { findJob } from "../dist/questions/jobs.js";
 import { isMcqPaper, isPastPaper } from "../dist/questions/sources.js";
 import { createServer } from "../dist/server.js";
 import { notesPdf, referencePdf } from "./helpers/job.js";
-import { startPaperFixture } from "./helpers/paper.js";
 import { writePdf } from "./helpers/pdf.js";
 import * as qa from "./qa/fake.js";
 
@@ -22,7 +20,6 @@ const COURSE = "11111111-1111-4111-8111-111111111111";
 const TREE = { course_id: COURSE, course_name: "British Cambridge IGCSE Biology Extended (0610)", modules: [] };
 const WRITTEN = { kind: "open_ended", month: "May/June", year: "2025", paper_number: "Paper 4", paper_code: "0610/42" };
 const MCQ = { ...WRITTEN, kind: "mcq", paper_number: "Paper 2", paper_code: "0610/22" };
-const NO_MCQ = /makes no multiple-choice questions or Practice Paper tests from a past paper/;
 
 /** The write calls all fail the test: nothing here may reach Rigorup. */
 async function setup() {
@@ -80,17 +77,6 @@ test("a past paper is told from exam questions, notes and a specification by its
     assert.equal(await isPastPaper("/no/such/file.pdf"), false);
 });
 
-test("a multiple-choice paper starts no job, and one labelled as written is stopped at its inventory", async () => {
-    const { call, read } = await setup();
-    const paper = paperPdf();
-    const scheme = writePdf("ms.pdf", [["Mark scheme"]]);
-    await read(paper, scheme);
-    const start = (extra) => call("start_job", { course: COURSE, kind: "paper", paper_pdf: paper, mark_scheme_pdf: scheme, ...extra });
-    refused(await start({ paper: MCQ }), NO_MCQ);
-    const job = /job_code "(jb-[0-9a-f]{6})"/.exec((await start({ paper: { ...MCQ, kind: "open_ended" } })).text)[1];
-    refused(await call("record_inventory", { job_code: job, total_marks: 40, questions: [{ number: "1", page: 2, marks: 40, question_type: "multiple_choice" }] }), NO_MCQ);
-});
-
 /** A Cambridge multiple-choice cover, as printed on 0972/11. */
 const MCQ_COVER = ["Cambridge IGCSE (9-1)", "PHYSICS 0972/11", "Paper 1 Multiple Choice (Core) May/June 2023", "You must answer on the multiple choice answer sheet.", "The total mark for this paper is 40."];
 
@@ -104,31 +90,35 @@ test("a multiple-choice paper is told from a written one by its cover, never by 
     assert.equal(await isMcqPaper("/no/such/file.pdf"), false);
 });
 
-test("reading a multiple-choice paper's cover says at once to use the written paper instead", async () => {
+test("a multiple-choice paper starts an open-ended job and records its inventory, whichever kind is sent", async () => {
+    for (const kind of ["open_ended", "mcq"]) {
+        const { ctx, call, read } = await setup();
+        const paper = writePdf("0610_22.pdf", [["BIOLOGY 0610/22", "Paper 2 Multiple Choice (Extended)", "The total mark for this paper is 2."], ["1 Which gas do plants take in?", "2 Which gas do plants give out?"]]);
+        const scheme = writePdf("ms.pdf", [["Question Answer Marks", "1 B 1", "2 A 1"]]);
+        await read(paper, scheme);
+        const started = await call("start_job", { course: COURSE, kind: "paper", paper_pdf: paper, mark_scheme_pdf: scheme, paper: { ...MCQ, kind } });
+        assert.ok(started.ok, started.text);
+        assert.match(started.text, /May\/June 2025 Paper 2 0610\/22/);
+        const job = /job_code "(jb-[0-9a-f]{6})"/.exec(started.text)[1];
+        const recorded = await call("record_inventory", { job_code: job, total_marks: 2, questions: ["1", "2"].map((number) => ({ number, page: 2, marks: 1, question_type: "multiple_choice" })) });
+        assert.ok(recorded.ok, recorded.text);
+        assert.equal((await findJob(ctx.config.stateDir, job)).paper.at(-1), "openendedquestion");
+    }
+});
+
+test("reading a multiple-choice paper's cover says to use it as it is, not to look for another paper", async () => {
     const { call } = await setup();
     const mcq = writePdf("0972_11.pdf", [MCQ_COVER, ["1 Which quantity is a vector?"]]);
     const first = await call("read_pdf", { path: mcq, images: false });
     assert.ok(first.ok, first.text);
     const [notice] = first.text.split("--- Page 1 ---");
-    assert.match(notice, /This is a multiple-choice paper/);
-    assert.match(notice, /stop here: do not read its other pages, its mark scheme or a specification/);
-    assert.match(notice, /written \(theory\) paper of the same session and tier, with its mark scheme/);
-    assert.match(notice, /one yes\/no question/);
-    assert.match(notice, /Diagnostic Test[^\n]*carry on/);
-    // The rest of the paper, and any written paper, are read as before.
+    assert.match(notice, /multiple-choice paper/);
+    assert.match(notice, /open-ended questions[^\n]*use it/i);
+    assert.match(notice, /do not ask for another paper/);
+    assert.doesNotMatch(notice, /stop here|yes\/no/);
     assert.doesNotMatch((await call("read_pdf", { path: mcq, from_page: 2, images: false })).text, /This is a multiple-choice paper/);
     const written = writePdf("0972_31.pdf", [["PHYSICS 0972/31", "Paper 3 Theory (Core)", "The total mark for this paper is 80."]]);
     assert.doesNotMatch((await call("read_pdf", { path: written, images: false })).text, /This is a multiple-choice paper/);
-});
-
-test("the refusal of a multiple-choice paper names the one thing to do next", async () => {
-    const { call, read } = await setup();
-    const paper = paperPdf();
-    const scheme = writePdf("ms.pdf", [["Mark scheme"]]);
-    await read(paper, scheme);
-    const out = await call("start_job", { course: COURSE, kind: "paper", paper_pdf: paper, mark_scheme_pdf: scheme, paper: MCQ });
-    refused(out, /written \(theory\) paper of the same session and tier, with its mark scheme/);
-    assert.doesNotMatch(out.text, /Diagnostic/);
 });
 
 test("open-ended questions need the past paper's mark scheme", async () => {
@@ -139,19 +129,6 @@ test("open-ended questions need the past paper's mark scheme", async () => {
     refused(await start(), /its mark scheme: send mark_scheme_pdf too/);
     refused(await start({ mark_scheme_pdf: paper }), /is the question paper itself/);
     refused(await start({ mark_scheme_pdf: writePdf("unread.pdf", [["Mark scheme"]]) }), /read_pdf/);
-});
-
-test("a multiple-choice paper job begun in an older version saves nothing and makes no test", async () => {
-    const { ctx, client, call } = await setup();
-    const { job } = await startPaperFixture(client, COURSE, WRITTEN, [{}]);
-    const stored = await findJob(ctx.config.stateDir, job);
-    await saveJob(ctx.config.stateDir, { ...stored, paper_kind: "mcq" });
-    const row = { key: "1", title: "Gas", content: "Which gas?", question_type: "multiple_choice", answer_options: [{ text: "Oxygen" }, { text: "Argon" }], correct_answers: [0] };
-    refused(await call("save_questions", { course: COURSE, source: "pdf_mapping", paper: WRITTEN, job_code: job, questions: [row] }), NO_MCQ);
-    refused(await call("save_questions", { course: COURSE, source: "pdf_mapping", paper: MCQ, questions: [row] }), NO_MCQ);
-    refused(await call("save_question_trees", { course: COURSE, paper: WRITTEN, job_code: job, questions: [{ key: "1", tree: { type: "multiple_choice", content: "Which gas?" } }] }), NO_MCQ);
-    const set = await recordSet(ctx.config.stateDir, { courseId: COURSE, kind: "practice", paper: ["May/June", "2025", "Paper 2", "0610/22"], ids: ["q1"], reviewCode: null, aiDrafted: [], subModules: [], jobCode: job });
-    refused(await call("create_tests", { course: COURSE, set_codes: [set] }), NO_MCQ);
 });
 
 test("a diagnostic test starts from the past paper alone, and does not wait for a specification", async () => {
