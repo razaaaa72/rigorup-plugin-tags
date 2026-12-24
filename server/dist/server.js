@@ -20,7 +20,7 @@ import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questio
 import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, nextPracticeNumber, paperChoiceVariants, pastPaperName, chooseFocused, practiceName, testRow, topicNode } from "./questions/tests.js";
 import { registerQaTools } from "./qa/tools.js";
 import { SERVER_INSTRUCTIONS as QA_SERVER_INSTRUCTIONS } from "./qa/guidance.js";
-export const VERSION = "0.12.4";
+export const VERSION = "0.12.6";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -2182,7 +2182,7 @@ export function createServer(getContext, updates) {
             set_codes: z
                 .array(z.string().regex(/^qs-[0-9a-f]{6}$/i))
                 .min(1)
-                .max(30)
+                .max(200)
                 .describe("The question set codes of this job's saves (one per save call), in the order saved."),
             publish: z.boolean().default(false).describe("Leave all eligible tests as drafts unless true. Set true only when publication is explicitly requested."),
         },

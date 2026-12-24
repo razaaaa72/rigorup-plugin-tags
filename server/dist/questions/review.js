@@ -34,7 +34,8 @@ export function questionVersion(tree) {
 /** Questions per review_questions call: each may carry a picture. */
 export const REVIEW_PAGE = 8;
 const FILE = "reviews.json";
-const KEEP = 50;
+/** As many as the question sets kept (sets.js): a paper saved one question per call makes a review for each. */
+const KEEP = 200;
 const LETTERS = ["P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"];
 const PICTURE_WIDTH = 900;
 export const letterAt = (position) => LETTERS[position] ?? `Z${position - LETTERS.length + 2}`;

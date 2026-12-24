@@ -1,6 +1,6 @@
 {
   "name": "rigorup",
-  "version": "0.12.4",
+  "version": "0.12.6",
   "description": "Create, review and audit RigorUp questions, import papers and build diagnostic tests with your own AI.",
   "repository": "https://github.com/razaaaa72/rigorup-plugin-tags"
 }

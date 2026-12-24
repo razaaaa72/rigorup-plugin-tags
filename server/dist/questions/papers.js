@@ -5,8 +5,8 @@ export { questionNumber } from "./sources.js";
  * Past papers keep their format (a paper job, start_job kind "paper"). This module holds the checks made in code:
  * - inventoryProblems: the AI's list of every question and part of the paper, with page, marks and diagram, checked
  *   page by page against the PDF's own text: every page read, each question's number at the start of a line on its
- *   page, the printed [n] marks of each page matched one for one, the question marks adding up to the printed total,
- *   and every "Fig." on a page belonging to a part marked diagram. A page with no text (a scan) cannot be checked in
+ *   page (alone above a picture, too, unless the question clearly starts on another page), the printed [n] marks of
+ *   each page matched one for one, the question marks adding up to the printed total, and every "Fig." on a page belonging to a part marked diagram. A page with no text (a scan) cannot be checked in
  *   code: it is listed, and the paper's test is left as a draft for a person.
  * - structureProblems: a saved question keeps the paper question's answerable parts and their marks.
  * - schemeProblems: every written part has a mark scheme whose marks add up to the part's; an adapted paper's scheme
@@ -55,7 +55,26 @@ function questionNumbersAtLineStart(text) {
 }
 /** A line opening with a quantity, not a question: "45 minutes", "15 m", "8 cm B", or "12 N" alone (a lone capital can also start a prompt). */
 const MEASUREMENT = /^[ \t]*\d{1,3}[ \t]*(?:(?:mm|cm|m|km|mg|g|kg|ml|ms|s|kJ|kW|kPa|Pa|Hz|kHz|mins?|minutes?|hours?|seconds?|marks?)\b|[NJWVAC][ \t]*$)/;
-const withoutMeasurements = (text) => String(text ?? "").split(/\r?\n/).filter((line) => !MEASUREMENT.test(line)).join("\n");
+/** A line opening with a range or an open class of a table, not a question: "11 to 20", "11 or more", "11 and over". */
+const RANGE = /^[ \t]*\d{1,3}[ \t]+(?:to[ \t]+\d|(?:and|or)[ \t]+(?:over|under|above|below|more|less|fewer|older|younger)\b)/i;
+const withoutMeasurements = (text) => String(text ?? "").split(/\r?\n/).filter((line) => !MEASUREMENT.test(line) && !RANGE.test(line)).join("\n");
+/**
+ * The number a line may open with as a question's label, whatever follows it: "2" alone above a picture or a formula,
+ * "2.", "2)", "Question 2". Not a decimal, a fraction, a ratio or a percentage. Weaker than questionNumbersAtLineStart
+ * (an axis label looks the same), so it only confirms a question the inventory lists; it never reports one left out.
+ */
+function looseNumber(line) {
+    const match = /^[ \t]*(?:q(?:uestion)?[ \t]*\.?[ \t]*)?(0[ \t]+\d{1,2}|\d{1,3})(?!\d|[.,:/]\d|[ \t]*%)/i.exec(line);
+    return match ? questionNumber(match[1]) : null;
+}
+/** A line with a word or a part label in it, unlike a page footer ("2 P76408A") or a term ("2b 20"). */
+const PROMPT = /[a-z]{2}|\([a-z]/;
+/** True when most pages after the cover print their own page number on a line of its own. */
+function printsPageNumbers(texts) {
+    const pages = [...texts].filter(([p, text]) => p > 1 && String(text ?? "").trim());
+    const numbered = pages.filter(([p, text]) => text.split(/\r?\n/).some((line) => line.trim() === String(p)));
+    return numbered.length * 2 > pages.length;
+}
 /** Validate choice groups and calculate the marks a candidate actually answers. */
 function choiceInventory({ questions, choice_groups = [] }, sum) {
     const problems = [];
@@ -202,11 +221,35 @@ export function inventoryProblems({ questions, total_marks, choice_groups = [] }
         problems.push(choice_groups.length
             ? `the paper's total is ${printed}; the choice rules give candidates ${candidateTotal} marks, while all printed questions add up to ${sum}.`
             : `the paper's total is ${printed}; the inventory adds up to ${sum}. A question or part is missing, or a mark is wrong.`);
+    const ordered = questions.filter((q) => Number.isFinite(Number(questionNumber(q.number)))).sort((a, b) => Number(questionNumber(a.number)) - Number(questionNumber(b.number)));
+    const footers = printsPageNumbers(texts);
+    /** The number stands alone or with other text at the start of a line of the page, besides the printed page number. */
+    const looselyOn = (number, p) => {
+        const lines = withoutMeasurements(texts.get(p)).split("\n");
+        const pageNumber = footers && number === String(p) && lines.some((line) => line.trim() === number) ? 1 : 0;
+        return lines.filter((line) => looseNumber(line) === number).length > pageNumber;
+    };
+    /** Another page, between those of the questions before and after it, where the question clearly starts. */
+    const clearlyElsewhere = (q) => {
+        const i = ordered.indexOf(q);
+        const from = Number(ordered[i - 1]?.page ?? 1);
+        const to = Number(ordered[i + 1]?.page ?? source.page_count);
+        return [...texts].some(([p, text]) => p !== Number(q.page) && p >= from && p <= to &&
+            questionNumbersAtLineStart(withoutMeasurements(text).split("\n").filter((line) => PROMPT.test(line)).join("\n")).includes(questionNumber(q.number)));
+    };
     // Numbers that may be questions left out. Past the last listed question, only an unbroken run counts (11, 12, ...):
-    // a lone 15 after question 10 is a label in a diagram or a table, not a question.
-    const candidates = new Map([...texts].map(([p, text]) => [p, questionNumbersAtLineStart(withoutMeasurements(text))]));
+    // a lone 15 after question 10 is a label in a diagram or a table, not a question. Questions are printed in order,
+    // so a number past the last question counts only where it is printed after that question.
+    const last = ordered.at(-1);
+    const lastListed = Number(questionNumber(last?.number ?? 0));
+    const candidates = new Map([...texts].map(([p, text]) => {
+        const lines = withoutMeasurements(text).split("\n");
+        const start = p < Number(last?.page) ? lines.length : p > Number(last?.page) ? -1
+            : lines.findIndex((line) => questionNumbersAtLineStart(line).includes(String(lastListed)) || looseNumber(line) === String(lastListed));
+        return [p, lines.flatMap((line, i) => questionNumbersAtLineStart(line).filter((n) => Number(n) <= lastListed || i > start))];
+    }));
     const found = new Set([...candidates.values()].flat());
-    let lastNumber = Math.max(0, ...numbers.map(Number).filter(Number.isFinite));
+    let lastNumber = lastListed;
     while (found.has(String(lastNumber + 1)))
         lastNumber += 1;
     for (let p = 1; p <= source.page_count; p++) {
@@ -225,7 +268,7 @@ export function inventoryProblems({ questions, total_marks, choice_groups = [] }
         // Each question's number at the start of a line of its page, and no numbered question left out.
         const starts = questionNumbersAtLineStart(text);
         for (const q of questions.filter((x) => Number(x.page) === p))
-            if (!starts.includes(questionNumber(q.number)))
+            if (!starts.includes(questionNumber(q.number)) && (!looselyOn(questionNumber(q.number), p) || clearlyElsewhere(q)))
                 problems.push(`Question ${q.number} is not at the start of a line on page ${p}: check its page.`);
         for (const n of candidates.get(p) ?? []) {
             if (!numbers.includes(n) && Number(n) >= 1 && Number(n) <= lastNumber)

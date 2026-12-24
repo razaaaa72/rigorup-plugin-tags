@@ -258,6 +258,71 @@ test("questions really left out are still reported, in the middle and at the end
         assert.deepEqual(leftOut(numbers), reported(numbers));
 });
 
+/** Problems of a paper given as page number -> text; questions as [number, page]. Every question is worth one mark. */
+function problemsOf(pages, listed) {
+    const texts = new Map(Object.entries(pages).map(([p, text]) => [Number(p), text]));
+    const page_count = Math.max(...texts.keys());
+    const source = { page_count, pages: Array.from({ length: page_count }, (_, i) => i + 1) };
+    return inventoryProblems({ questions: listed.map(([number, page]) => ({ number, page, marks: 1 })), total_marks: listed.length }, source, texts).problems;
+}
+
+test("a question number printed alone, above a picture or a formula, is found on its page", () => {
+    // 0580/33 June 2021 question 2 (a net above the text), 0580/32 question 7 (a graph), 0606/11 question 1 (a formula).
+    const pages = {
+        1: "Paper 3 (Core)\n2 hours",
+        2: "2\n1 George has a cafe.",
+        3: "3\n2\nMei and Jian each make a four-faced dice.",
+        4: "4\n3\n8\n7\n6\n5\nThe grid shows a triangle.",
+    };
+    const listed = [["1", 2], ["2", 3], ["3", 4]];
+    assert.deepEqual(problemsOf(pages, listed), []);
+    // On a page without a printed page number, the number may equal the page's own.
+    assert.deepEqual(problemsOf({ 1: "Cover", 2: "1 Name a gas.\n2\nThe diagram shows a net.", 3: "3 Name a metal." }, listed.map(([n]) => [n, n === "3" ? 3 : 2])), []);
+});
+
+test("a page footer or an algebra term on a nearby page does not move a question printed alone", () => {
+    // WDM11 June 2025 prints "2 P76408A" at the foot of page 2; 0580/41 November 2024 has the term "2b 20" there.
+    for (const stray of ["2 P76408A", "2b 20"])
+        assert.deepEqual(problemsOf({ 1: "Cover", 2: `1 Name a gas.\n${stray}`, 3: "2.\nThe network is shown.", 4: "3 Name a metal." }, [["1", 2], ["2", 3], ["3", 4]]), [], stray);
+});
+
+test("question numbers written 1. or Question 1 are found", () => {
+    assert.deepEqual(problemsOf({ 1: "Cover", 2: "1. The HCF of two numbers is 4.\n2.When did the movement start?\n3) Name a gas." }, [["1", 2], ["2", 2], ["3", 2]]), []);
+    assert.deepEqual(problemsOf({ 1: "Cover", 2: "Question 1\n(a) How have humans felt about flight?", 3: "Question 2\n(a) Identify a word." }, [["1", 2], ["2", 3]]), []);
+});
+
+test("a question given the wrong page is still refused, whatever else is printed there", () => {
+    const pages = {
+        1: "Cover\n2 hours",
+        2: "2\n1 Name a gas.",
+        3: "3\n2 (a) Name a metal.",
+        4: "4\n3\nThe net of a solid is shown.\n2",
+        5: "5\n4 Work out.\n3.5 + 2",
+    };
+    assert.deepEqual(problemsOf(pages, [["1", 2], ["2", 3], ["3", 4], ["4", 5]]), []);
+    const wrong = (listed, n, p) => assert.ok(problemsOf(pages, listed).some((x) => x.startsWith(`Question ${n} is not at the start of a line on page ${p}`)), `question ${n} on page ${p}`);
+    wrong([["1", 2], ["2", 4], ["3", 4], ["4", 5]], 2, 4); // a stray 2 on page 4, but question 2 opens page 3
+    wrong([["1", 2], ["2", 3], ["3", 3], ["4", 5]], 3, 3); // only the printed page number is 3
+    wrong([["1", 2], ["2", 3], ["3", 5], ["4", 5]], 3, 5); // 3.5 is a decimal, not question 3
+});
+
+test("a table row such as 11 to 20 is not mistaken for question 11", () => {
+    const table = "Number of texts Frequency\n1 to 10 4\n11 to 20 7\n21 to 30 9";
+    const paper = paperOf(10, [[3, table]]);
+    assert.deepEqual(paper.problems(paper.questions), []);
+    const open = paperOf(10, [[3, "11 or more\n11 and over"]]);
+    assert.deepEqual(open.problems(open.questions), []);
+});
+
+test("a number printed before the last question cannot be a question left out after it", () => {
+    const pages = { 1: "Cover", 2: "1 Read the table.\n4 Monday\n5 Tuesday", 3: "2 Name a gas.", 4: "4 Friday\n3 Name a metal." };
+    const listed = [["1", 2], ["2", 3], ["3", 4]];
+    assert.deepEqual(problemsOf(pages, listed), []);
+    // One that follows the last listed question is still reported, on its page or a later one.
+    assert.ok(problemsOf({ ...pages, 4: `${pages[4]}\n4 Name a salt.` }, listed).includes("question 4 is on page 4 but not in the inventory."));
+    assert.ok(problemsOf({ ...pages, 5: "4 Name a salt." }, listed).includes("question 4 is on page 5 but not in the inventory."));
+});
+
 test("a normalized inventory number remains the key when its paper question is saved", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
@@ -854,6 +919,28 @@ test("a 40-question multiple-choice paper is accounted for question by question,
     const wrong = await call(client, "save_questions", { course: COURSE, paper: MCQ_PAPER, job_code: adapted.job, questions: [{ ...row(3), sub_module_id: SUB, syllabus_point: "2.1 Cell structure", reference: { pdf, page: 2, question: "4", quote: "Which structure in cell number 4 controls" } }] });
     assert.equal(wrong.ok, false);
     assert.match(wrong.text, /Question 3: its reference is question 4/);
+});
+
+test("a 55-question paper saved one question per call still gets its one test", async () => {
+    const { ctx } = fakeContext();
+    const client = await connect(ctx);
+    const items = Array.from({ length: 55 }, () => ({ tree: { type: "open_ended", title: "Reason", content: "State one reason.", points: 1, rubric: scheme(1) } }));
+    const fixture = await startPaperFixture(client, COURSE, THEORY, items);
+    assert.ok(fixture.job, fixture.error?.content?.[0]?.text);
+    const codes = [];
+    const reviews = [];
+    for (let n = 1; n <= 55; n++) {
+        const saved = await call(client, "save_question_trees", { course: COURSE, paper: THEORY, job_code: fixture.job,
+            questions: [{ key: String(n), tree: { ...items[n - 1].tree, title: `Reason ${n}`, content: `State reason ${n}.` } }] });
+        assert.ok(saved.ok, saved.text);
+        codes.push(/"(qs-[0-9a-f]{6})"/.exec(saved.text)[1]);
+        reviews.push(/review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1]);
+    }
+    for (const review of reviews)
+        await reviewPaper(client, review);
+    const made = await call(client, "create_tests", { course: COURSE, set_codes: codes });
+    assert.ok(made.ok, made.text);
+    assert.match(made.text, /May\/June 2025 Paper 4 0610\/42.*55 questions/);
 });
 
 test("copied questions get picture and table tags too, after the paper's details", async () => {
