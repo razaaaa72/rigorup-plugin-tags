@@ -258,7 +258,8 @@ export class ApiClient {
     /** Every top-level, non-archived course question, with the fields needed by the read-only QA audit. */
     async listCourseQuestions(courseId, subModuleId = null) {
         const out = [];
-        for (let offset = 0; ; offset += 1000) {
+        // The database may cap a page below the limit asked for, so only an empty page is the end.
+        for (;;) {
             const params = new URLSearchParams({
                 select: QA_QUESTION_COLUMNS,
                 course_id: `eq.${courseId}`,
@@ -266,14 +267,14 @@ export class ApiClient {
                 status: "neq.archived",
                 order: "created_at.asc,id.asc",
                 limit: "1000",
-                offset: String(offset),
+                offset: String(out.length),
             });
             if (subModuleId)
                 params.set("sub_module_id", `eq.${subModuleId}`);
             const rows = await this.rest("questions", params, z.array(z.object({ id: z.string() }).loose()));
-            out.push(...rows);
-            if (rows.length < 1000)
+            if (!rows.length)
                 return out;
+            out.push(...rows);
             if (out.length > 50_000)
                 throw new UserFacingError("This course has more than 50,000 questions: audit it one sub-module at a time.");
         }
@@ -281,13 +282,14 @@ export class ApiClient {
     /** The ids of course questions that have parts, determined through read-only row access. */
     async listPartRoots(courseId) {
         const roots = new Set();
-        for (let offset = 0; ; offset += 1000) {
+        for (let offset = 0; ;) {
             const params = new URLSearchParams({ select: "root_id", course_id: `eq.${courseId}`, parent_id: "not.is.null", order: "id.asc", limit: "1000", offset: String(offset) });
             const rows = await this.rest("questions", params, z.array(z.object({ root_id: z.string().nullish() })));
             for (const row of rows)
                 if (row.root_id)
                     roots.add(row.root_id);
-            if (rows.length < 1000 || offset > 500_000)
+            offset += rows.length;
+            if (!rows.length || offset > 500_000)
                 return roots;
         }
     }

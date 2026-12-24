@@ -25,6 +25,8 @@ function clientFor(respond) {
 test("QA question listing, parts, passages and row refreshes use read-only GET requests", async () => {
     const { client, calls } = clientFor(async (url) => {
         const parsed = new URL(url);
+        if (Number(parsed.searchParams.get("offset")) > 0)
+            return [];
         if (parsed.pathname.endsWith("/questions") && parsed.searchParams.get("parent_id") === "is.null")
             return [{ id: "q1", course_id: COURSE, status: "published" }];
         if (parsed.pathname.endsWith("/questions") && parsed.searchParams.get("parent_id") === "not.is.null")
@@ -45,7 +47,7 @@ test("QA question listing, parts, passages and row refreshes use read-only GET r
     const row = await client.getQuestionRow("q1");
     assert.equal(row.content, "Question text.");
 
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 6);
     for (const { init } of calls) {
         assert.equal(init.method, "GET");
         assert.equal(init.body, undefined);
@@ -54,4 +56,14 @@ test("QA question listing, parts, passages and row refreshes use read-only GET r
     assert.equal(listQuery.get("course_id"), `eq.${COURSE}`);
     assert.equal(listQuery.get("parent_id"), "is.null");
     assert.equal(listQuery.get("sub_module_id"), "eq.sub1");
+});
+
+test("a course is read to its last question when the database caps a page below the size asked for", async () => {
+    const all = Array.from({ length: 1230 }, (_, i) => ({ id: `q${i}`, root_id: `r${i}` }));
+    const { client } = clientFor(async (url) => {
+        const offset = Number(new URL(url).searchParams.get("offset"));
+        return all.slice(offset, offset + 500);
+    });
+    assert.equal((await client.listCourseQuestions(COURSE)).length, 1230);
+    assert.equal((await client.listPartRoots(COURSE)).size, 1230);
 });
