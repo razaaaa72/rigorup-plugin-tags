@@ -18,21 +18,25 @@ async function prompt(name, args = {}) {
     return messages.map((m) => m.content.text).join("\n");
 }
 
-test("a past paper keeps its own format: create_questions is for resource PDFs, import_exam_questions for every past paper", () => {
-    assert.match(SERVER_INSTRUCTIONS, /resource PDF[^\n]*create_questions/);
-    assert.match(SERVER_INSTRUCTIONS, /past paper, kept in its own format \(prompt import_exam_questions\)/);
-    assert.match(SERVER_INSTRUCTIONS, /never turned into 50 multiple-choice questions/);
-    assert.match(SERVER_INSTRUCTIONS, /a multiple-choice paper stays multiple choice unless the reviewer agrees/);
+test("each job uses its own PDFs: exam questions and revision notes, or a past paper and its mark scheme", () => {
+    assert.match(SERVER_INSTRUCTIONS, /exam questions PDF and revision notes PDF \(both needed\)[^\n]*never from a past paper \(prompt create_questions\)/);
+    assert.match(SERVER_INSTRUCTIONS, /Open-ended questions from a past paper and its mark scheme \(both needed\)[^\n]*\(prompt import_exam_questions\)/);
+    assert.match(SERVER_INSTRUCTIONS, /A multiple-choice paper is not used: the server refuses it/);
+    assert.match(SERVER_INSTRUCTIONS, /read the past paper \(the only PDF needed\) -> start_diagnostic_job/);
+    assert.match(SERVER_INSTRUCTIONS, /specification \(official syllabus\) PDF is optional for all of these[^\n]*never stop to ask for it/);
+    for (const text of [SERVER_INSTRUCTIONS, skillMarkdown()])
+        assert.doesNotMatch(text, /Practice Paper N/);
 });
 
-test("import_exam_questions adapts the paper by default, with or without its mark scheme, and never writes 50 new MCQs", async () => {
+test("import_exam_questions adapts the paper by default, asks for a missing mark scheme, and never writes new MCQs", async () => {
     for (const text of [await prompt("import_exam_questions"), await prompt("import_exam_questions", { mark_scheme: "/papers/0610_s25_ms_22.pdf" })]) {
-        assert.match(text, /Make an adapted version of the past paper/);
+        assert.match(text, /Make open-ended questions by adapting the past paper/);
         assert.match(text, /start_job mode "adapted"/);
         assert.match(text, /record_inventory/);
-        assert.match(text, /Practice Paper N \(Px\)/);
+        assert.doesNotMatch(text, /Practice Paper|No mark scheme was given/);
+        assert.match(text, /if the mark scheme is missing, ask me for it before start_job/);
         assert.match(text, /rubric_source "ai_drafted"/);
-        assert.match(text, /never present it, or the adapted scheme, as official|write each scheme from the syllabus/);
+        assert.match(text, /never present the adapted scheme as official/);
         assert.doesNotMatch(text, /50 new multiple-choice questions/);
         assert.doesNotMatch(text, /## Solve first/);
     }
@@ -40,18 +44,16 @@ test("import_exam_questions adapts the paper by default, with or without its mar
 
 test("import_exam_questions makes an exact copy only when the reviewer asked for one", async () => {
     const text = await prompt("import_exam_questions", { mark_scheme: "/papers/0610_s25_ms_22.pdf", exact: "yes" });
-    assert.match(text, /Copy the past paper/);
+    assert.match(text, /Copy the open-ended questions of the past paper/);
     assert.match(text, /mode "exact", exact_reason: my request/);
     assert.match(text, /exactly as printed/);
     assert.match(text, /rubric_source "uploaded"/);
     assert.match(text, /crop_pdf_picture/);
 });
 
-test("create_questions is for a resource PDF: a past paper goes to import_exam_questions", async () => {
+test("create_questions stops at a past paper", async () => {
     const text = await prompt("create_questions");
-    assert.match(text, /If it is a past paper instead/);
-    assert.match(text, /do not write new multiple-choice questions from it/);
-    assert.match(text, /Use the import_exam_questions prompt instead/);
+    assert.match(text, /If one of them is a past paper instead[^\n]*stop and tell me/);
     assert.match(text, /Call start_job/);
     assert.match(text, /Generate exactly 50 unique questions/);
 });
@@ -143,7 +145,7 @@ test("every question must be inside the exact course's syllabus, checked against
     const all = [await prompt("create_questions"), await prompt("import_exam_questions"), await prompt("import_exam_questions", { mark_scheme: "/ms.pdf" }), skillMarkdown()];
     for (const text of all) {
         assert.match(text, /## Syllabus/);
-        assert.match(text, /syllabus PDF/);
+        assert.match(text, /specification \(syllabus\) PDF is optional/);
         assert.match(text, /another board/);
         assert.match(text, /stop and ask the reviewer/);
         assert.match(text, /syllabus_point/);
@@ -152,8 +154,8 @@ test("every question must be inside the exact course's syllabus, checked against
     for (const text of [await prompt("create_questions"), await prompt("import_exam_questions")])
         assert.match(text, /never from content beyond the syllabus/);
     assert.match(SERVER_INSTRUCTIONS, /syllabus/);
-    assert.match(await prompt("create_questions", { syllabus: "/specs/0266.pdf" }), /Syllabus PDF: \/specs\/0266\.pdf/);
-    assert.match(await prompt("import_exam_questions", { syllabus: "/specs/0266.pdf", mark_scheme: "/ms.pdf" }), /Syllabus PDF: \/specs\/0266\.pdf/);
+    assert.match(await prompt("create_questions", { syllabus: "/specs/0266.pdf" }), /Specification \(syllabus\) PDF: \/specs\/0266\.pdf/);
+    assert.match(await prompt("import_exam_questions", { syllabus: "/specs/0266.pdf", mark_scheme: "/ms.pdf" }), /Specification \(syllabus\) PDF: \/specs\/0266\.pdf/);
 });
 
 test("SKILL.md is in step with the guidance", () => {

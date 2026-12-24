@@ -1,21 +1,30 @@
 # Rigorup plugin for Antigravity and Claude (with team tags)
 
-Create and review questions, import past papers, build diagnostic drafts and audit existing courses
+Create and review questions, make open-ended questions from past papers, build diagnostic drafts and audit existing courses
 with your own AI, then make Focused and Comprehensive tests.
 Works on Windows and Mac.
 
-This is the combined Rigorup plugin 0.12.9. One installation includes question authoring, paper imports,
+This is the combined Rigorup plugin 0.13.0. One installation includes question authoring, paper imports,
 diagnostic tests and read-only course QA.
 
 - **The plugin tags every question by the academic team's rules** (see [Tags](#tags)).
 - **Read-only QA audits check every course question** and export a workbook containing only questions
   with supported errors (see [QA audits](#qa-audits)).
+- **What each job needs** (0.13.0; the specification is optional, except in a QA audit):
+
+  | Job | PDFs needed |
+  |---|---|
+  | Multiple-choice questions and their Focused tests | the topic's exam questions and revision notes |
+  | Open-ended questions | the past paper and its mark scheme |
+  | Diagnostic test | the past paper |
+  | QA audit of a course | the specification and the course structure |
+
+- **No MCQs or Practice Paper tests from past papers** (0.13.0): a multiple-choice paper is refused, and so is a past
+  paper given as the exam questions or revision notes of new MCQs.
 - **A past paper keeps its own format** (0.9.0): every question and part is accounted for, and by
-  default the paper is adapted with new wording, values and an AI-drafted mark scheme. Adapted MCQ
-  tests use "Practice Paper N (Px)"; open-ended paper tests use the source paper's details. An
-  exact copy is made only when you ask. It is never turned into 50 MCQs (see [Past papers](#past-papers)).
-- **New MCQs include picture questions** drawn by the plugin, and copied MCQ papers keep their
-  picture options (see [Picture questions](#picture-questions)).
+  default the paper is adapted with new wording, values and an AI-drafted mark scheme. Its test uses the
+  source paper's details. An exact copy is made only when you ask (see [Past papers](#past-papers)).
+- **New MCQs include picture questions** drawn by the plugin (see [Picture questions](#picture-questions)).
 - **Adapted photos and micrographs can be recreated with Google Gemini** as original, visibly
   different images. The source crop is sent to Google only after you approve it. The API key is
   entered through a local browser form and stored in the operating system credential store.
@@ -30,7 +39,7 @@ diagnostic tests and read-only course QA.
   and no test is made from saved questions that lack one. In a sub-module with no micro-modules, add one
   in Teacher first.
 - **A new test never reuses a name in a course with many tests** (0.12.8): every existing test is read before a
-  name or Practice Paper number is chosen, not only the first page the database returns.
+  name is chosen, not only the first page the database returns.
 - **QA audits load every question of a course** (0.12.7); they stopped at the first 500 when the database
   capped a page.
 - **Papers are no longer refused over how a question's number is printed** (0.12.6): a number alone above a
@@ -47,9 +56,8 @@ diagnostic tests and read-only course QA.
   is reported instead of stopping the test.
 - **Claude desktop app support** (0.12.0): install the same skills and Rigorup MCP server from this
   repository's Claude plugin marketplace. Antigravity keeps its existing installer and MCP configuration.
-- **The AI makes the job's tests after the review**: four Focused tests per sub-module for a topic
-  PDF, a "Practice Paper N (Px)" for an adapted MCQ paper, and a test named by the paper's details
-  for an open-ended paper or exact copy. Tests stay drafts unless publication is explicitly requested, and unresolved checks
+- **The AI makes the job's tests after the review**: four Focused tests per sub-module for new MCQs,
+  and a test named by the paper's details for a past paper. Tests stay drafts unless publication is explicitly requested, and unresolved checks
   always keep them as drafts (see [Tests](#tests)).
 - **Saved MCQ explanations can be safely re-reviewed**: Stage 2 checks can be reopened only after
   confirming the saved questions are unchanged (see [Review after saving](#review-after-saving)).
@@ -178,16 +186,14 @@ before publishing.
 
 ## Use
 
-- *Create 20 questions for Photosynthesis from C:\SME\photosynthesis.pdf in IGCSE Biology*
-- *Create questions for Photosynthesis from the notes C:\SME\photosynthesis.pdf and the exam questions C:\SME\photosynthesis-questions.pdf in IGCSE Biology, with the textbook C:\Books\biology.pdf* (50 new MCQs)
-- *Import the MCQ paper C:\Papers\p2.pdf into IGCSE Biology* (adapted MCQ test "Practice Paper N (P2)")
-- *Import the written paper C:\Papers\0610_s25_qp_42.pdf into IGCSE Biology* (test named from the paper's month, year, paper number and code)
-- *Import C:\Papers\0610_s25_qp_22.pdf into IGCSE Biology* (an adapted paper with an AI-drafted mark scheme)
-- *Copy C:\Papers\p2.pdf exactly, with its mark scheme C:\Papers\p2-ms.pdf, into IGCSE Biology* (an exact copy)
-- *Create questions from C:\SME\experiments.pdf in IGCSE Psychology (0266), with the syllabus C:\Specs\0266_syllabus.pdf*
+- *Create questions for Photosynthesis in IGCSE Biology from the exam questions C:\SME\photosynthesis-questions.pdf and the revision notes C:\SME\photosynthesis.pdf* (50 new MCQs; say "20 questions" for fewer)
+- *Create open-ended questions from C:\Papers\0610_s25_qp_42.pdf and its mark scheme C:\Papers\0610_s25_ms_42.pdf in IGCSE Biology* (an adapted paper; its test is named from the month, year, paper number and code)
+- *Copy C:\Papers\p4.pdf exactly, with its mark scheme C:\Papers\p4-ms.pdf, into IGCSE Biology* (an exact copy)
+- Add *with the specification C:\Specs\0610_syllabus.pdf* to any of these if you have it.
 - *Fix question "Falling ball": part (b) is worth 3 marks*
 - *Create diagnostic test "C:\Papers\biology.pdf" for "Cambridge IGCSE Biology (0610)"*
-  Optionally include the official syllabus and course-structure PDF paths.
+  The past paper is enough; you can add the specification.
+- *Audit all questions in Cambridge IGCSE Biology (0610), with the specification C:\Specs\0610_syllabus.pdf and the course structure C:\Courses\0610_structure.pdf*
 
 Questions and diagnostic tests are saved as **drafts**. Review them on the Teacher dashboard.
 Some Focused and Comprehensive tests can be published after validation.
@@ -202,7 +208,8 @@ and separate numbered steps. Correct positions occur five times each, with no co
 repeats. The final explanation line names the correct option letter exactly.
 
 The workflow reviews each saved question with its key hidden, checks the explanation, then
-reviews curriculum identity and coverage. Missing or uncertain syllabus evidence is reported.
+reviews curriculum identity and coverage. Without the specification the coverage
+is recorded as uncertain, and the draft is still made.
 An eligible Coaching or Publisher organisation gets one **draft** test with
 `is_diagnostic = true` and a 30-minute limit. The plugin never publishes diagnostics.
 Its test name is always exactly **Diagnostic Test**, even if the tool call includes a custom name.
@@ -223,16 +230,17 @@ the draft in Teacher before publishing.
 
 ## QA audits
 
-Use the `qa_course` prompt or ask the assistant to audit a course. You can provide the course's
-official syllabus PDF, an optional official paper mark-scheme PDF and an optional sub-module.
+Use the `qa_course` prompt or ask the assistant to audit a course. It needs the course's
+**specification PDF** and its **course structure PDF**, and does not start until every page of both has
+been read. An official paper mark-scheme PDF and a sub-module are optional.
 
 Examples
 
-- *Audit all questions in Cambridge IGCSE Biology (0610), using C:\Specs\0610_syllabus.pdf.*
-- *Audit the whole AQA AS Mathematics course. Use C:\Specs\AQA-7356-SP-2017.pdf and C:\Papers\7356-ms.pdf.*
-- *Audit the Speed and Velocity sub-module of Cambridge IGCSE Physics (0625).*
+- *Audit all questions in Cambridge IGCSE Biology (0610), using the specification C:\Specs\0610_syllabus.pdf and the course structure C:\Courses\0610_structure.pdf.*
+- *Audit the Speed and Velocity sub-module of Cambridge IGCSE Physics (0625), using C:\Specs\0625_syllabus.pdf and C:\Courses\0625_structure.pdf.*
 
-The audit processes the whole course in batches. First, it records a concise independent answer for
+The audit loads every question the course has on the platform and checks them in batches, each one against
+the specification and its module, sub-module and micro-module against the course structure. First, it records a concise independent answer for
 every question while hiding saved answers and explanations. Once all blind answers are in, the
 assistant may read the optional mark-scheme PDF and then checks every question in full, including the
 explanation saved in RigorUp. The mark scheme is an answer source only for a matching question.
@@ -257,11 +265,10 @@ The plugin sets every question's tags itself; tags the AI writes are replaced.
 
 | What you upload | Tags on every question |
 |---|---|
-| MCQs written from a topic PDF | the sub-module name in lowercase, and without spaces if it has several words (`air pollution`, `airpollution`); plus `table` and `tablebasedquestion` for a question with a table, and `image` and `imagebasedquestion` for a picture question |
-| Exact copy of an MCQ past paper | month, year, paper number, paper code: `May/June`, `2025`, `Paper 2`, `0610/22`; then `image`/`imagebasedquestion` and `table`/`tablebasedquestion` when the question has them |
-| Exact copy of an open-ended past paper | the same four, then `openendedquestion`, then the picture and table tags (a picture or table in any part counts) |
+| New MCQs | the sub-module name in lowercase, and without spaces if it has several words (`air pollution`, `airpollution`); plus `table` and `tablebasedquestion` for a question with a table, and `image` and `imagebasedquestion` for a picture question |
+| Exact copy of a past paper | month, year, paper number, paper code: `May/June`, `2025`, `Paper 4`, `0610/42`; then `openendedquestion`, then the picture and table tags (a picture or table in any part counts) |
 | Specimen paper | as for a past paper, with `Specimen` as the month and the year it is for: `Specimen`, `2027`, `Paper 2`, `0266/02` |
-| Adapted paper | the sub-module name (both forms), the picture and table tags (nested parts included), then the paper's month, year, paper number and paper code (and `openendedquestion` for an open-ended paper) |
+| Adapted paper | the sub-module name (both forms), the picture and table tags (nested parts included), then the paper's month, year, paper number, paper code and `openendedquestion` |
 
 For a past paper the AI reads the details from the cover page and asks you to confirm them before
 saving, unless you give them in your message:
@@ -274,8 +281,9 @@ Tags go on the whole question; parts get none.
 
 ## Past papers
 
-A past paper keeps its own format. It is **never** turned into 50 multiple-choice questions, and an
-MCQ paper stays MCQ unless you agree to another format.
+Open-ended questions are made from a past paper **and its mark scheme**; both PDFs are needed. A paper keeps its own
+format. A multiple-choice paper is refused, and no multiple-choice questions are made from a past paper. The
+one exception is a multiple-choice question printed inside a written paper: it is kept, so the marks still add up.
 
 1. The AI reads every page and starts a paper job (`start_job` kind `paper`).
 2. It records the paper's **inventory**: every printed question with its page and marks, every part
@@ -295,18 +303,17 @@ MCQ paper stays MCQ unless you agree to another format.
    includes every compulsory question and only its selected alternative(s), so its total matches the
    paper. Larger choice spaces are refused before any test is made.
 
-**Adapted paper** (the default, with or without the mark scheme): every question and part in the
+**Adapted paper** (the default): every question and part in the
 same order with the same marks, concepts, command words and difficulty, but new wording, values and
 context; pictures redrawn by the plugin; each question mirrors its own paper question (checked in
-the PDF). Every mark scheme is AI-drafted (`ai_drafted`) and must add up to the part's marks; with
-the official scheme given, the AI keeps its marking logic and recalculates it for the new values.
-An adapted MCQ paper test is named *Practice Paper N (Px)*. An open-ended paper test uses the
+the PDF). Every mark scheme is AI-drafted (`ai_drafted`) and must add up to the part's marks; the
+AI keeps the official scheme's marking logic and recalculates it for the new values. The test uses the
 source details, such as *May/June 2025 Paper 4 0610/42*. Choice variants append the selected
 question, such as *October/November 2024 Paper 1 9699/11 (Option Q4)*. It is saved as a draft for a person to
 check because its scheme is AI-drafted. An adapted paper or scheme is never presented as the official one.
 
 **Exact copy** (only when you ask for one): the questions exactly as printed, the official mark
-scheme marked `uploaded` (or `ai_drafted` when no scheme was given), pictures cropped from the
+scheme marked `uploaded` (or `ai_drafted` for a part it does not cover), pictures cropped from the
 paper. The test is named by the paper's details.
 
 Unreadable questions or sections are never invented: the AI reports them, and the test waits.
@@ -324,7 +331,7 @@ key is not sent through chat or to Rigorup. Each generation sends the selected P
 and may incur charges, so the assistant asks for your approval before sending it. Setup is optional
 and does not affect the plugin's other tools. You can reopen the setup page to remove the saved key.
 
-**New MCQs** (from a topic PDF): at least 3 of every 50 are picture questions, or as many as the
+**New MCQs**: at least 3 of every 50 are picture questions, or as many as the
 exam questions PDF has when that is more (the AI gives that count to `start_job`).
 Each one is based on a picture question of the reference material (the exam questions PDF first):
 the AI redraws its graph or diagram so it is conceptually similar, with small changes, and rewords
@@ -350,7 +357,7 @@ nothing is uploaded and the AI draws it again. The AI then looks at the picture 
 Picture questions are tagged `image` and `imagebasedquestion`, as well as their other tags. Since
 0.9.0 this holds for copied and adapted paper questions too, including a picture in a nested part.
 
-**Copied MCQ past papers** whose options A–D are pictures: the AI crops the four printed pictures
+**A copied paper's multiple-choice question** whose options A–D are pictures: the AI crops the four printed pictures
 as one picture, and the options are the printed letters "A", "B", "C", "D". Answer options are
 always text in Rigorup, so this is how picture options are stored.
 
@@ -371,7 +378,7 @@ and syllabus code, as the course name gives them (*British Cambridge IGCSE Psych
    the syllabus. A new question judged out is replaced; a copied one is left as printed and reported,
    so the reviewer does not publish it.
 
-**Add the official syllabus PDF** to your message for an exact check: the AI then uses its subject
+**Add the specification (official syllabus) PDF** to your message for an exact check: the AI then uses its subject
 content as the only scope and quotes its section numbers. Without it, the AI works from its own
 knowledge of the syllabus and says so in its report.
 
@@ -382,10 +389,8 @@ out-of-syllabus questions much rarer, not impossible. A person still checks ever
 
 The plugin follows the academic team's *Question Bank Quality Standards*.
 
-**Reference material.** For new MCQs from a topic, give the revision notes PDF and the topic's
-**exam questions PDF**, and optionally a **textbook** (the AI takes the topic's end-of-chapter
-exercises from it). Without an exam questions PDF the AI asks once; if there is none, the worked
-examples and practice questions in the PDFs are the reference.
+**Reference material.** New MCQs need the topic's **exam questions PDF** and its **revision notes PDF**. A past
+paper is refused here when its cover text shows it is one; a scanned cover, or one in another language, cannot be recognised in code.
 
 - **At least 60%** of the new questions (30 of 50) closely mirror one reference question each:
   same concept, structure, difficulty and assessment approach, with new values, context and
@@ -507,10 +512,8 @@ review or paper checks keep tests as drafts even when publication is requested:
 
 | The job | Tests made |
 |---|---|
-| New MCQs from a topic PDF | For each sub-module of the questions, four Focused tests picked only from the job's own questions, never from the rest of the course's bank: **Easy** (10 easy, 5 min), **Medium** (10 medium, 10 min), **Hard** (10 hard, 20 min), **Mixed** (4 easy + 6 medium + 10 hard, 35 min), named e.g. *Easy - Opportunity Cost - Sub Module* |
-| An adapted MCQ paper | One Comprehensive test of all its questions in the paper's order, 60 min, named *Practice Paper N (Px)*: N follows the highest Practice Paper number in the course, x is the paper number (Paper 2 → P2) |
-| An open-ended paper, adapted or exact | One Comprehensive test of all compulsory questions plus the selected choice(s), in paper order, 60 min, named by its details, e.g. *May/June 2025 Paper 4 0610/42*. An either/or paper gets one draft per permitted selection, up to 32, with an option suffix in the name. |
-| An exact MCQ paper | One Comprehensive test of all its questions in the paper's order, 60 min, named by its details, e.g. *May/June 2025 Paper 2 0610/22* |
+| New MCQs | For each sub-module of the questions, four Focused tests picked only from the job's own questions, never from the rest of the course's bank: **Easy** (10 easy, 5 min), **Medium** (10 medium, 10 min), **Hard** (10 hard, 20 min), **Mixed** (4 easy + 6 medium + 10 hard, 35 min), named e.g. *Easy - Opportunity Cost - Sub Module* |
+| A past paper, adapted or exact | One Comprehensive test of all compulsory questions plus the selected choice(s), in paper order, 60 min, named by its details, e.g. *May/June 2025 Paper 4 0610/42*. An either/or paper gets one draft per permitted selection, up to 32, with an option suffix in the name. |
 
 Safety checks:
 

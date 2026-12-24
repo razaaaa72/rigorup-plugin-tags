@@ -13,15 +13,19 @@ export async function startPaperFixture(client, course, paper, items, { mode = "
         const parts = leaves.filter((l) => l.tokens.length).map((l) => ({
             label: l.tokens.map((t) => `(${t})`).join(""), page: 2, marks: l.points,
         }));
-        return { number: n, page: 2, marks: leaves.length ? leaves.reduce((s, l) => s + l.points, 0) : Number(item.points ?? 1), ...(parts.length ? { parts } : {}) };
+        const type = item.question_type ?? item.tree?.type;
+        return { number: n, page: 2, ...(["multiple_choice", "multi_select"].includes(type) ? { question_type: type } : {}), marks: leaves.length ? leaves.reduce((s, l) => s + l.points, 0) : Number(item.points ?? 1), ...(parts.length ? { parts } : {}) };
     });
+    // Only a written paper is accepted: multiple-choice items sit beside one written question, as in a mixed paper.
+    if (inventory.every((q) => q.question_type))
+        inventory.push({ number: String(items.length + 1), page: 2, marks: 1 });
     const pdf = writePdf("paper.pdf", [
         [`Examination paper ${paper.paper_code}`, `The total mark for this paper is ${inventory.reduce((s, q) => s + q.marks, 0)}.`],
         inventory.map((q) => `${q.number} ${paperQuote(q.number)}.`),
     ]);
-    let schemePdf;
+    // Every paper job needs its mark scheme; without `scheme` the PDF has no usable points.
+    const lines = [`Mark scheme ${paper.paper_code}`];
     if (scheme) {
-        const lines = [`Mark scheme ${paper.paper_code}`];
         for (const [i, item] of items.entries()) {
             const leaves = item.tree ? treeLeaves(item.tree) : [];
             for (const leaf of leaves) {
@@ -33,15 +37,14 @@ export async function startPaperFixture(client, course, paper, items, { mode = "
                 }
             }
         }
-        schemePdf = writePdf("mark-scheme.pdf", [lines]);
     }
-    for (const path of [pdf, schemePdf].filter(Boolean)) {
+    const schemePdf = writePdf("mark-scheme.pdf", [lines]);
+    for (const path of [pdf, schemePdf]) {
         const read = await call(client, "read_pdf", { path, images: false });
         if (read.isError) return { error: read };
     }
-    const started = await call(client, "start_job", { course, kind: "paper", paper_pdf: pdf, paper, mode,
-        ...(mode === "exact" ? { exact_reason: "The reviewer requests an exact copy." } : {}),
-        ...(schemePdf ? { mark_scheme_pdf: schemePdf } : {}) });
+    const started = await call(client, "start_job", { course, kind: "paper", paper_pdf: pdf, mark_scheme_pdf: schemePdf, paper, mode,
+        ...(mode === "exact" ? { exact_reason: "The reviewer requests an exact copy." } : {}) });
     if (started.isError) return { error: started };
     const job = /job_code "(jb-[0-9a-f]{6})"/.exec(text(started))?.[1];
     const recorded = await call(client, "record_inventory", { job_code: job, questions: inventory, total_marks: inventory.reduce((s, q) => s + q.marks, 0) });

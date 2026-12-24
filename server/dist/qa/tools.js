@@ -2,6 +2,7 @@ import { z } from "zod";
 import { SignedOutError, UserFacingError } from "../errors.js";
 import { AUDIT_RULES, qaCoursePrompt } from "./guidance.js";
 import { normalisePdfPath } from "../pdf/reader.js";
+import { findSource } from "../questions/sources.js";
 import { blindSheet, fullSheet, PAGE, recordBlind, settle, stageOf, validateCheck } from "./audit.js";
 import { CATEGORIES, courseIndex } from "./checks.js";
 import { counts, writeReport } from "./report.js";
@@ -114,10 +115,11 @@ const MAX_PAGE_CHARS = 30_000;
     // The audit.
     server.registerTool("start_audit", {
         title: "Start a QA audit of a course",
-        description: "Loads every question of a course (or of one sub-module) that is not archived, checks each in code (structure, answer key, KaTeX rendering, tags, topic, exact duplicates), and gives an audit code. Then complete the blind-answer pass before any full review. Read the syllabus PDF first and any optional official mark-scheme PDF only after all blind answers are submitted. Changes nothing in Rigorup.",
+        description: "Loads every question of a course (or of one sub-module) that is not archived, checks each in code (structure, answer key, KaTeX rendering, tags, topic, exact duplicates), and gives an audit code. Then complete the blind-answer pass before any full review. Needs the course's specification (syllabus) PDF and course structure PDF, both read in full with read_pdf first. Read any optional official mark-scheme PDF only after all blind answers are submitted. Changes nothing in Rigorup.",
         inputSchema: {
             course,
-            syllabus_pdf: z.string().max(2000).optional().describe("Full path of the course's official syllabus PDF."),
+            syllabus_pdf: z.string().max(2000).optional().describe("Required: full path of the course's specification (official syllabus) PDF, every page read with read_pdf."),
+            course_structure_pdf: z.string().max(2000).optional().describe("Required: full path of the course structure PDF (its modules, sub-modules and micro-modules), every page read with read_pdf."),
             mark_scheme_pdf: z.string().max(2000).optional().describe("Optional full path of an official paper mark-scheme PDF. Read it only after all questions have blind answers. Use it as an answer source only for a matching question."),
             sub_module: z.string().max(300).optional().describe("Only this sub-module (its name or id)."),
             new_audit: z.boolean().default(false).describe("true: start again even though an unfinished audit of this course is on this computer."),
@@ -137,14 +139,27 @@ const MAX_PAGE_CHARS = 30_000;
                 throw new UserFacingError(`${matches.length ? "Several" : "No"} sub-modules of ${tree.course_name} match "${args.sub_module.trim()}". Send its id from get_course_tree.`);
             sub = matches[0];
         }
-        let syllabus = null;
-        if (args.syllabus_pdf?.trim()) {
+        if (!args.new_audit) {
+            const open = (await listAudits(ctx.config.stateDir)).filter((a) => a.course_id === courseId && !a.finished_at && (a.sub_module_id ?? null) === (sub?.id ?? null));
+            if (open.length)
+                throw new UserFacingError(`An unfinished audit of this course is already on this computer: ${open.map((a) => `${a.code} (started ${a.created_at.slice(0, 10)})`).join(", ")}. Continue it with audit_status and audit_questions, or call start_audit with new_audit true to start again.`);
+        }
+        const wanted = [["specification", args.syllabus_pdf], ["course structure", args.course_structure_pdf]];
+        const missing = wanted.filter(([, path]) => !path?.trim()).map(([what]) => what);
+        if (missing.length)
+            throw new UserFacingError(`Not started. A QA audit checks the course against its specification PDF and its course structure PDF: ask the reviewer for the ${missing.join(" and the ")} PDF.`);
+        const [syllabus, courseStructure] = wanted.map(([what, path]) => {
             try {
-                syllabus = normalisePdfPath(args.syllabus_pdf);
+                return normalisePdfPath(path);
             }
             catch (error) {
-                throw new UserFacingError(`The syllabus PDF path is not usable: ${error instanceof Error ? error.message : "check it"}.`);
+                throw new UserFacingError(`The ${what} PDF path is not usable: ${error instanceof Error ? error.message : "check it"}.`);
             }
+        });
+        for (const pdf of [syllabus, courseStructure]) {
+            const source = await findSource(ctx.config.stateDir, pdf);
+            if (!source || source.pages.length < source.page_count)
+                throw new UserFacingError(`Not started. Read every page of ${pdf} with read_pdf first.`);
         }
         let markScheme = null;
         if (args.mark_scheme_pdf?.trim()) {
@@ -155,17 +170,12 @@ const MAX_PAGE_CHARS = 30_000;
                 throw new UserFacingError(`The official mark-scheme PDF path is not usable: ${error instanceof Error ? error.message : "check it"}.`);
             }
         }
-        if (!args.new_audit) {
-            const open = (await listAudits(ctx.config.stateDir)).filter((a) => a.course_id === courseId && !a.finished_at && (a.sub_module_id ?? null) === (sub?.id ?? null));
-            if (open.length)
-                throw new UserFacingError(`An unfinished audit of this course is already on this computer: ${open.map((a) => `${a.code} (started ${a.created_at.slice(0, 10)})`).join(", ")}. Continue it with audit_status and audit_questions, or call start_audit with new_audit true to start again.`);
-        }
         const rows = await loadRows(ctx, courseId, sub?.id ?? null);
         if (!rows.length)
             return `${tree.course_name} has no questions${sub ? ` in ${sub.title}` : ""} that are not archived. Nothing to audit.`;
         const hasWritten = rows.some((row) => row.has_parts || ["open_ended", "drawing"].includes(row.question_type));
         const courseRubric = hasWritten ? await ctx.api.getCourseRubric(courseId) : null;
-        const audit = newAudit({ code: newCode(), courseTree: tree, rows, subModule: sub, syllabusPdf: syllabus, markSchemePdf: markScheme, courseRubric, env: ctx.config.env, apiHost: apiHost(ctx.config), who: profile.email ?? profile.userId });
+        const audit = newAudit({ code: newCode(), courseTree: tree, rows, subModule: sub, syllabusPdf: syllabus, courseStructurePdf: courseStructure, markSchemePdf: markScheme, courseRubric, env: ctx.config.env, apiHost: apiHost(ctx.config), who: profile.email ?? profile.userId });
         await saveAudit(ctx.config.stateDir, audit);
         const kinds = {};
         for (const it of audit.items)
@@ -175,7 +185,7 @@ const MAX_PAGE_CHARS = 30_000;
             `Audit ${audit.code} started: ${tree.course_name}${sub ? `, sub-module ${sub.title}` : ""}.`,
             `${plural(audit.items.length, "question")}: ${kinds.mcq ?? 0} multiple choice, ${kinds.multi ?? 0} multi-select, ${kinds.written ?? 0} written, ${kinds.tree ?? 0} with parts.`,
             `Initial code checks identified possible issues in ${found} question${found === 1 ? "" : "s"}. Every question still receives a blind solve and full review.`,
-            syllabus ? `Syllabus PDF: ${syllabus}. Read it with read_pdf now if you have not.` : "No syllabus PDF: judge the syllabus against the course's current official syllabus (board, qualification, tier and version), then state in the final reply that no PDF was provided.",
+            `Specification PDF: ${syllabus}. Course structure PDF: ${courseStructure}. Judge the syllabus by the first, and the module, sub-module and micro-module of every question by the second.`,
             markScheme ? `Official mark-scheme PDF: ${markScheme}. Read it after the blind answers are complete, once before the full review. Use it as an answer source only for matching questions.` : null,
             `The audit is kept on this computer: in a new chat, audit_status lists it.`,
             "",
@@ -207,7 +217,7 @@ const MAX_PAGE_CHARS = 30_000;
         annotations: { readOnlyHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => withAudit(ctx, args.code, async (audit, index) => {
         await signedInOrg(ctx);
-        const course = `Course: ${audit.course_name}. Syllabus: ${audit.syllabus_pdf ? `${audit.syllabus_pdf} (read it with read_pdf if you have not in this chat)` : "the course's current official syllabus"}.\n${courseDifficultyText(audit)}`;
+        const course = `Course: ${audit.course_name}. Syllabus: ${audit.syllabus_pdf ? `${audit.syllabus_pdf} (read it with read_pdf if you have not in this chat)` : "the course's current official syllabus"}.${audit.course_structure_pdf ? ` Course structure: ${audit.course_structure_pdf} (read it too).` : ""}\n${courseDifficultyText(audit)}`;
         const checking = audit.items.filter((it) => it.active && stageOf(it) === "check");
         const blind = audit.items.filter((it) => it.active && stageOf(it) === "blind");
         const images = [];
@@ -408,7 +418,8 @@ const MAX_PAGE_CHARS = 30_000;
         description: "Check every question in a Rigorup course and create one Excel sheet containing only the questions with errors.",
         argsSchema: {
             course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
-            syllabus: z.string().optional().describe("Full path of the course's official syllabus PDF"),
+            syllabus: z.string().optional().describe("Full path of the course's specification (official syllabus) PDF"),
+            course_structure: z.string().optional().describe("Full path of the course structure PDF"),
             mark_scheme_pdf: z.string().optional().describe("Optional full path of an official paper mark-scheme PDF. Read after the blind answers are complete."),
             sub_module: z.string().optional().describe("Only this sub-module (leave empty for the whole course)"),
             notes: z.string().optional().describe("Anything else for the AI"),

@@ -1,5 +1,6 @@
 // A fake Rigorup for the offline tests: questions, parts and tests kept in memory, with the same guards as the
 // real one (a change or delete only matches the row's updated_at; an import gives new ids). Nothing here goes online.
+import { writePdf } from "../helpers/pdf.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -133,4 +134,15 @@ export function letterFor(sheet, n, optionText) {
     if (!line)
         throw new Error(`option "${optionText}" is not shown for Q${n}`);
     return line[0];
+}
+
+/** Starts an audit the way the prompt says: the specification and the course structure PDFs read in full first. */
+export async function startAudit(call, args) {
+    const pdfs = {
+        syllabus_pdf: writePdf("specification.pdf", [["Cambridge IGCSE Biology 0610 syllabus", "Cell structures"]]),
+        course_structure_pdf: writePdf("course-structure.pdf", [["Organisms", "Cells", "Cell structures"]]),
+    };
+    for (const path of Object.values(pdfs))
+        await call("read_pdf", { path, images: false });
+    return call("start_audit", { ...pdfs, ...args });
 }

@@ -5,8 +5,8 @@ import { UserFacingError } from "../errors.js";
 /**
  * A question set: the questions one save call saved, kept on this computer (<stateDir>/sets.json) so create_tests
  * can make their tests. Its kind says which tests:
- * - "topic": new questions from a resource PDF -> four Focused tests per sub-module;
- * - "practice": new MCQs from a past paper on its own -> one "Practice Paper N (Px)";
+ * - "topic": new MCQs from exam questions and revision notes -> four Focused tests per sub-module;
+ * - "practice": questions adapted from a past paper -> one "Month Year Paper N Code";
  * - "past_paper": questions copied from a past paper with its mark scheme -> one "Month Year Paper N Code".
  */
 const FILE = "sets.json";

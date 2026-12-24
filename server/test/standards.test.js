@@ -14,7 +14,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { UserFacingError } from "../dist/errors.js";
 import { createServer } from "../dist/server.js";
 import { explained } from "./helpers/explained.js";
-import { referencePdf, referenceTo, referenceWords, startTestJob } from "./helpers/job.js";
+import { referencePdf, referenceTo, referenceWords, startTestJob, notesPdf } from "./helpers/job.js";
 import { writePdf } from "./helpers/pdf.js";
 import { letterAt, optionOrder } from "../dist/questions/review.js";
 
@@ -313,7 +313,7 @@ test("new questions need a job; start_job sets the standard plan of 50 (14/16/20
 
     const more = await startTestJob(client, COURSE, { exam_images: 5 });
     assert.match(more.text, /at least 5 picture questions \(the exam questions PDF has 5\)/);
-    const noPdf = await call(client, "start_job", { course: COURSE, reference_pdfs: [referencePdf(5, "unread.pdf")] });
+    const noPdf = await call(client, "start_job", { course: COURSE, exam_questions_pdf: referencePdf(5, "unread.pdf"), revision_notes_pdf: notesPdf() });
     assert.equal(noPdf.ok, false);
     assert.match(noPdf.text, /read it with read_pdf first/);
 });
@@ -592,8 +592,10 @@ test("exam picture references raise the image target and uncertain visual counts
         "1 Study Fig. 1 for the first experiment.", "2 Use Fig. 2 for the second experiment.",
         "3 Compare the graph with the data.", "4 Describe the diagram in Fig. 4.",
     ]]);
-    assert.ok((await call(client, "read_pdf", { path: pdf, images: false })).ok);
-    const started = await call(client, "start_job", { course: COURSE, reference_pdfs: [pdf], exam_questions_pdf: pdf,
+    const notes = notesPdf();
+    for (const path of [pdf, notes])
+        assert.ok((await call(client, "read_pdf", { path, images: false })).ok);
+    const started = await call(client, "start_job", { course: COURSE, exam_questions_pdf: pdf, revision_notes_pdf: notes,
         ...SMALL, exam_images: 1 });
     assert.ok(started.ok, started.text);
     assert.match(started.text, /at least 4 picture questions/);

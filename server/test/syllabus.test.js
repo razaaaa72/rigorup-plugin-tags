@@ -96,7 +96,7 @@ const mcq = (key, extra = {}) => withExplanation({
 });
 const tree = () => ({ type: "open_ended", title: "Laboratory experiments", micro_module_id: MICRO, content: "Explain one strength of a laboratory experiment.", points: 2 });
 
-const OWN = { kind: "mcq", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0266/22" };
+const OWN = { kind: "open_ended", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0266/22" };
 const OTHER = { ...OWN, paper_code: "0610/22" };
 
 /** The letter each review number shows for an option text, read from review_questions' text. */
@@ -126,7 +126,7 @@ test("a past paper for another syllabus than the course is refused before anythi
     const refusals = [
         await refusal(client, "save_questions", { course: COURSE, source: "pdf_mapping", paper: OTHER, questions: [mcq("q1")] }),
         await refusal(client, "save_questions", { course: COURSE, paper: OTHER, questions: [mcq("q1")] }),
-        await refusal(client, "save_question_trees", { course: COURSE, paper: { ...OTHER, kind: "open_ended" }, questions: [{ tree: tree() }] }),
+        await refusal(client, "save_question_trees", { course: COURSE, paper: OTHER, questions: [{ tree: tree() }] }),
     ];
     for (const message of refusals) {
         assert.ok(message, "the save is refused");

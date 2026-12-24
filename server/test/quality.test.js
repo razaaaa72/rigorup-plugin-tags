@@ -108,7 +108,7 @@ const mcq = (key, extra = {}) => ({
     syllabus_point: "Air pollution: sulfur dioxide and acid rain",
     ...extra,
 });
-const PAPER = { kind: "mcq", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0610/22" };
+const PAPER = { kind: "open_ended", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0610/22" };
 
 // ---------- Prompts ----------
 
@@ -126,19 +126,18 @@ test("new MCQs default to 50: 14 easy, 16 medium, 20 hard, with at least 3 pictu
     assert.match(twenty, /At least 12 of the 20 questions/);
 });
 
-test("new MCQs use the exam questions PDF, the revision notes and an optional textbook, with at least 60% mirroring a reference question", async () => {
-    const text = await prompt("create_questions", { pdf: "/notes/air.pdf", exam_questions: "/exam/air-questions.pdf", textbook: "/books/biology.pdf" });
+test("new MCQs use the exam questions PDF and the revision notes, with at least 60% mirroring a reference question", async () => {
+    const text = await prompt("create_questions", { pdf: "/notes/air.pdf", exam_questions: "/exam/air-questions.pdf" });
     assert.match(text, /Exam questions PDF: \/exam\/air-questions\.pdf/);
-    assert.match(text, /Textbook: \/books\/biology\.pdf/);
+    assert.match(text, /Revision notes PDF: \/notes\/air\.pdf/);
+    assert.doesNotMatch(text, /textbook/i);
     assert.match(text, /## Reference material/);
     assert.match(text, /At least 30 of the 50 questions \(60%\) closely mirror one reference question/);
     assert.match(text, /same concept, structure, difficulty and assessment approach/);
-    assert.match(text, /end-of-chapter exercises/);
-    assert.match(text, /The 60% holds when the reference questions come from the textbook/);
     assert.match(text, /"quote": "<at least 6 of its words, exactly as printed>"/);
     assert.match(text, /The server checks each reference in the PDF itself/);
-    const none = await prompt("create_questions");
-    assert.match(none, /If I gave no exam questions PDF, ask me once/);
+    assert.match(text, /both are needed\. If one is missing, ask me for it before start_job/);
+    assert.match(text, /Never use a past paper here/);
 });
 
 test("picture questions redraw a reference picture with small changes, never an identical copy", async () => {
@@ -151,9 +150,9 @@ test("picture questions redraw a reference picture with small changes, never an 
     }
 });
 
-test("a past paper is never turned into 50 new MCQs: an adapted paper keeps every question, part and mark", async () => {
+test("a past paper gives open-ended questions only: an adapted paper keeps every question, part and mark", async () => {
     for (const text of [await prompt("import_exam_questions"), await prompt("import_exam_questions", { mark_scheme: "/ms.pdf" }), skillMarkdown()]) {
-        assert.match(text, /It is never turned into 50 multiple-choice questions, and a multiple-choice paper stays multiple choice: ask me before changing a paper into another format/);
+        assert.match(text, /Open-ended questions are made from a past paper and its mark scheme[^\n]*A multiple-choice paper is not used at all/);
         assert.match(text, /Every question and part in the same order, with the same marks/);
         assert.match(text, /Never present an adapted paper or its scheme as the official one/);
         assert.match(text, /never invented/);
@@ -364,7 +363,7 @@ test("module and micro-module ids must match the sub-module's place in the cours
     assert.equal(sent.imports.length, 0);
 
     const tree = { type: "composite", title: "Pollution", content: "", sub_module_id: SUB, parts: [{ part_label: "a", type: "open_ended", content: "Name one gas.", points: 1, sub_module_id: SUB3, micro_module_id: MICRO, rubric: { marking_scheme: [{ description: "sulfur dioxide", marks: 1 }], rubric_source: "uploaded" } }] };
-    const treeMessage = await refusal(client, "save_question_trees", { course: COURSE, paper: { ...PAPER, kind: "open_ended" }, questions: [{ tree }] });
+    const treeMessage = await refusal(client, "save_question_trees", { course: COURSE, paper: PAPER, questions: [{ tree }] });
     assert.ok(treeMessage, "tree refused");
     assert.match(treeMessage, /Pollution part a: micro_module_id is not under its sub-module/);
     assert.equal(sent.trees.length, 0);

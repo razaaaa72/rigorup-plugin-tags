@@ -13,14 +13,14 @@ import { addTests, findSets, recordSet, setKind, setsForJob } from "./questions/
 import { diagnosticEvidence, diagnosticPlan, diagnosticProblems, diagnosticSetProblems, DIAGNOSTIC_MINUTES } from "./questions/diagnostics.js";
 import { contentSimilarity, courseMap, distributionLine, duplicateProblems, explanationProblems, fingerprint, hasPicture, hasTable, literalNewlineProblems, mappingProblems, microModuleProblems, mathsProblems, questionExplanation, rowTextProblems, treeExplanationProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
 import { capacityProblems, findJob, jobLine, jobOfQuestion, jobPlan, jobState, paperLine, paperState, planText, saveJob, startJob } from "./questions/jobs.js";
-import { checkReference, comparable, examImageEstimate, pageText, pdfKey, questionNumberFromText, recordRead, findSource } from "./questions/sources.js";
+import { checkReference, comparable, examImageEstimate, isPastPaper, pageText, pdfKey, questionNumberFromText, recordRead, findSource } from "./questions/sources.js";
 import { compactNumbers, inventoryProblems, labelTokens, paperTypeProblems, questionNumber, sameTreeIdentity, schemeProblems, schemeTextVerified, showLabel, structureProblems, visualTags } from "./questions/papers.js";
 import { courseCodeCheck, courseCodes } from "./questions/syllabus.js";
 import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questions/tags.js";
-import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, nextPracticeNumber, paperChoiceVariants, pastPaperName, chooseFocused, practiceName, testRow, topicNode } from "./questions/tests.js";
+import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, paperChoiceVariants, pastPaperName, chooseFocused, testRow, topicNode } from "./questions/tests.js";
 import { registerQaTools } from "./qa/tools.js";
 import { SERVER_INSTRUCTIONS as QA_SERVER_INSTRUCTIONS } from "./qa/guidance.js";
-export const VERSION = "0.12.9";
+export const VERSION = "0.13.0";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -88,7 +88,7 @@ const treeNode = z.record(z.string(), z.unknown());
 /** A past paper's details. They become every saved question's tags (questions/tags.js). */
 const paperSchema = z
     .object({
-    kind: z.enum(["mcq", "open_ended"]).describe('"mcq": a multiple-choice paper. "open_ended": a paper of written answers with a mark scheme.'),
+    kind: z.enum(["mcq", "open_ended"]).describe('"open_ended": a paper of written answers with a mark scheme. "mcq" (a multiple-choice paper) is refused: the plugin makes no multiple-choice questions from past papers.'),
     month: z.string().min(1).max(40).describe('The exam session as printed on the cover, e.g. "May/June", or "Specimen" for a specimen paper.'),
     year: z.union([z.string().min(1).max(10), z.number().int()]).describe('Four digits, e.g. "2025".'),
     paper_number: z.string().min(1).max(20).describe('e.g. "Paper 2".'),
@@ -194,7 +194,7 @@ const panelSchema = z
         .describe('diagram only: SVG with a viewBox, drawn in black lines, shapes and text (font-size large enough to read; the tool says if it is not). No <image>, scripts or links. Simple line diagrams only, e.g. a Punnett square, food web, circuit, ray or force diagram, apparatus outline.'),
 })
     .loose();
-/** Tags for questions written from a resource PDF or a past paper, from each question's sub-module in the course. */
+/** Tags for new and adapted questions, from each question's sub-module in the course. */
 function generatedTagger(tree, rows, paperDetails) {
     const titles = new Map(tree.modules.flatMap((m) => m.sub_modules).map((s) => [s.id.toLowerCase(), s.title?.trim() ?? ""]));
     const unknown = rows.map((row, i) => (titles.get(String(row.sub_module_id).toLowerCase()) ? null : keyOf(row, i))).filter(Boolean);
@@ -304,7 +304,7 @@ async function reviewLine(ctx, { courseId, courseName, source, ids, points, refs
 }
 const SET_NEXT = {
     topic: "it makes the four Focused tests of each sub-module of these questions",
-    practice: 'it makes the adapted paper\'s comprehensive test "Practice Paper N (Px)"',
+    practice: "it makes the adapted paper's comprehensive test, named by its month, year, paper number and code",
     past_paper: "it makes the paper's comprehensive test, named by its month, year, paper number and code",
 };
 /** True when a question or any of its parts has a mark scheme the AI wrote. */
@@ -326,7 +326,7 @@ function subModulesOf(node) {
  * Keeps the questions a save call saved as a question set for create_tests, and says how to make their tests.
  * saved: [{id, question}] in the order sent.
  */
-async function setLine(ctx, { courseId, source, paper, paperKind = null, saved, reviewCode, reviewCodes = null, jobCode = null, kind: chosen = null, inventory = false }) {
+async function setLine(ctx, { courseId, source, paper, saved, reviewCode, reviewCodes = null, jobCode = null, kind: chosen = null, inventory = false }) {
     if (!saved.length)
         return null;
     const kind = chosen ?? setKind(source, Boolean(paper));
@@ -345,10 +345,7 @@ async function setLine(ctx, { courseId, source, paper, paperKind = null, saved, 
         const when = kind !== "topic"
             ? "When every question of this paper is saved and reviewed, call create_tests with the set codes of all this paper's saves, in order"
             : "When the review is finished with nothing flagged, call create_tests with this set code (and those of any other saves of this job)";
-        const next = paperKind === "open_ended"
-            ? "it makes the open-ended paper's comprehensive test, named by its month, year, paper number and code"
-            : SET_NEXT[kind];
-        return `Question set: "${code}" (${saved.length} question${saved.length === 1 ? "" : "s"}). ${when}: ${next}.`;
+        return `Question set: "${code}" (${saved.length} question${saved.length === 1 ? "" : "s"}). ${when}: ${SET_NEXT[kind]}.`;
     }
     catch {
         return "Tests: the question set could not be kept on this computer, so tell the reviewer to make this job's tests on the Teacher dashboard.";
@@ -578,15 +575,25 @@ async function partsOf(ctx, review, n) {
 }
 const partLabel = (label) => showLabel(labelTokens(label));
 /** start_job kind "paper": the paper (and its scheme) read, the details checked against the course, the mode clear. */
+/** Multiple-choice papers are no longer imported or adapted, and make no Practice Paper tests (2026-12-24). */
+function refuseMcqPaper(kind, start) {
+    if (kind === "mcq")
+        throw new UserFacingError(`${start} The plugin makes no multiple-choice questions or Practice Paper tests from a past paper. Multiple-choice questions come from a topic's exam questions and revision notes (start_job kind "new_mcqs"); a past paper gives open-ended questions with its mark scheme (start_job kind "paper", paper kind "open_ended"), or is the reference paper of a Diagnostic Test (start_diagnostic_job).`);
+}
 async function startPaperJob(ctx, args) {
     if (!args.paper_pdf || !args.paper)
         throw new UserFacingError("Not started. A paper job needs paper_pdf (the question paper, read with read_pdf) and paper (its details from the cover page).");
+    refuseMcqPaper(args.paper.kind, "Not started.");
+    if (!args.mark_scheme_pdf)
+        throw new UserFacingError("Not started. Open-ended questions are made from a past paper and its mark scheme: send mark_scheme_pdf too (ask the reviewer for it, and read it with read_pdf).");
     if (args.mode === "exact" && !args.exact_reason?.trim())
         throw new UserFacingError('Not started. An exact copy is made only when the reviewer asks for one: send exact_reason with their request. Otherwise use mode "adapted", which keeps the paper\'s format with new wording, values and context.');
     const tags = paperTags(args.paper);
     const paperPdf = pdfKey(args.paper_pdf);
-    const schemePdf = args.mark_scheme_pdf ? pdfKey(args.mark_scheme_pdf) : null;
-    for (const pdf of [paperPdf, schemePdf].filter(Boolean)) {
+    const schemePdf = pdfKey(args.mark_scheme_pdf);
+    if (schemePdf === paperPdf)
+        throw new UserFacingError("Not started. mark_scheme_pdf is the question paper itself: send the paper's mark scheme PDF.");
+    for (const pdf of [paperPdf, schemePdf]) {
         const source = await findSource(ctx.config.stateDir, pdf);
         if (!source || (pdf === schemePdf && source.pages.length !== source.page_count))
             throw new UserFacingError(`Not started. Read every page of ${pdf} with read_pdf first.`);
@@ -595,7 +602,6 @@ async function startPaperJob(ctx, args) {
     const courseId = await resolveCourse(ctx, args.course);
     const courseTree = await ctx.api.getCourseTree(courseId);
     const codeLine = courseCodeCheck(courseTree.course_name, tags[3]);
-    const mcq = args.paper.kind === "mcq";
     const job = await startJob(ctx.config.stateDir, {
         courseId,
         courseName: courseTree.course_name,
@@ -605,10 +611,8 @@ async function startPaperJob(ctx, args) {
         extra: { mode: args.mode, paper_pdf: paperPdf, mark_scheme_pdf: schemePdf, paper: tags, paper_kind: args.paper.kind, exact_reason: args.exact_reason?.trim() || null, inventory: null, uncertain: {} },
     });
     const what = args.mode === "exact"
-        ? `an exact copy of ${tags.join(" ")} (the reviewer asked: "${job.exact_reason}"), named "${tags.slice(0, 4).join(" ")}"${schemePdf ? ", with its official mark scheme" : "; no mark scheme was given, so every scheme is AI-drafted for the reviewer to check"}`
-        : mcq
-            ? `an adapted multiple-choice paper of the same number of questions, in the same order: each one mirrors its paper question (same concept, objective and difficulty) with new wording, values, context and options, and is made into "Practice Paper N (${tags[2].replace(/^Paper\s*/i, "P")})". It stays multiple choice: ask the reviewer before changing it into another format`
-            : `an adapted open-ended paper: every question and part in order, with the same marks, concepts, difficulty and assessment objectives, new wording, values and context, redrawn pictures, and an AI-drafted mark scheme${schemePdf ? " that keeps the official scheme's marking logic, recalculated for the new values" : ""}. Its test is named "${tags.slice(0, 4).join(" ")}". The adapted scheme is never presented as the official one`;
+        ? `an exact copy of ${tags.join(" ")} (the reviewer asked: "${job.exact_reason}"), named "${tags.slice(0, 4).join(" ")}", with its official mark scheme`
+        : `an adapted open-ended paper: every question and part in order, with the same marks, concepts, difficulty and assessment objectives, new wording, values and context, redrawn pictures, and an AI-drafted mark scheme that keeps the official scheme's marking logic, recalculated for the new values. Its test is named "${tags.slice(0, 4).join(" ")}". The adapted scheme is never presented as the official one`;
     return [
         `Job ${job.code} started: ${what}. Send job_code "${job.code}" with every save of this paper.`,
         codeLine,
@@ -945,17 +949,16 @@ export function createServer(getContext, updates) {
     }));
     server.registerTool("start_diagnostic_job", {
         title: "Start a diagnostic test",
-        description: "Starts a text-only diagnostic job of 20 original MCQs across the course syllabus. Read the reference paper and any official syllabus first with read_pdf. Use the returned job_code with save_questions, review every question, then call create_diagnostic_test.",
+        description: "Starts a text-only diagnostic job of 20 original MCQs across the course syllabus. It needs only a past paper; the specification (official syllabus) PDF is optional. Read each one first with read_pdf. Use the returned job_code with save_questions, review every question, then call create_diagnostic_test.",
         inputSchema: {
             course,
-            paper_pdf: pdfPath.describe("Reference examination paper, used for style and difficulty only."),
-            syllabus_pdf: pdfPath.optional().describe("Official syllabus for the applicable board, tier and examination years."),
-            course_structure_pdf: pdfPath.optional().describe("Optional course structure reference."),
+            paper_pdf: pdfPath.describe("The past paper, used for style and difficulty only."),
+            syllabus_pdf: pdfPath.optional().describe("Optional: the course's specification (official syllabus) for its board, tier and examination years. Without it the coverage is recorded as uncertain."),
         },
         annotations: { destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
         await diagnosticOrg(ctx);
-        const files = [args.paper_pdf, args.syllabus_pdf, args.course_structure_pdf].filter(Boolean).map(pdfKey);
+        const files = [args.paper_pdf, args.syllabus_pdf].filter(Boolean).map(pdfKey);
         for (const pdf of files) {
             const source = await findSource(ctx.config.stateDir, pdf);
             if (!source || source.pages.length < source.page_count)
@@ -971,14 +974,15 @@ export function createServer(getContext, updates) {
         const job = await startJob(ctx.config.stateDir, {
             courseId, courseName: tree.course_name, kind: "diagnostic", plan: diagnosticPlan(),
             referencePdfs: [pdfKey(args.paper_pdf)],
-            extra: { paper_code_verified: Boolean(paperCodes.some((c) => courseCodesFound.includes(c))), syllabus_pdf: args.syllabus_pdf ? pdfKey(args.syllabus_pdf) : null,
-                course_structure_pdf: args.course_structure_pdf ? pdfKey(args.course_structure_pdf) : null },
+            extra: { paper_code_verified: Boolean(paperCodes.some((c) => courseCodesFound.includes(c))), syllabus_pdf: args.syllabus_pdf ? pdfKey(args.syllabus_pdf) : null },
         });
         return [
             `Diagnostic job_code "${job.code}" for ${tree.course_name ?? courseId}.`,
             "Save q1–q8 as medium and q9–q20 as hard. Use four options, one correct answer, no images or tables. Balance the correct positions five each, never repeating consecutively.",
             "Use the paper for style only. Cover the whole applicable official syllabus, construct original questions and map each to its sub-module and syllabus point.",
-            "Call record_diagnostic_blueprint before saving, with the course identity and all 20 syllabus mappings. Cite official syllabus quotes when available. Missing evidence remains flagged for review.",
+            "Call record_diagnostic_blueprint before saving, with the course identity and all 20 syllabus mappings.",
+            args.syllabus_pdf ? "Cite the specification's exact words for each one. Missing evidence remains flagged for review."
+                : 'No specification was given, and none is needed: take the topics from the course structure (get_course_tree) and your knowledge of the course\'s current syllabus, write "not stated" for anything you cannot tell, leave the evidence out, and record the coverage as "uncertain". Do not stop to ask for it.',
             'Use the full MCQ explanation template: Concept:, Key terms:, How to approach:, Given:, To find:, then numbered steps on separate lines. Write at least 60 words, with at least two meaningful steps for Medium and three for Hard. End exactly "Therefore, The correct answer is A." with the correct option letter. Do not mention option letters or positions in the explanation body.',
             "After saving, run both review stages for every question. Then call create_diagnostic_test with the job_code.",
         ].join("\n");
@@ -1088,20 +1092,22 @@ export function createServer(getContext, updates) {
     server.registerTool("start_job", {
         title: "Start a job",
         description: "Starts a job and returns its job_code, which every save of the job sends. " +
-            'kind "new_mcqs" (default): new questions written from a topic\'s resources (the standard 50 multiple-choice questions). Its plan is checked across all of its saves: the difficulty split (14 easy, 16 medium, 20 hard of 50), at least 3 picture and 3 table questions (as many pictures as the exam questions PDF has, when that is more), and at least 60% of the questions mirroring a verified reference question of the reference PDFs. Change the standard plan only when the reviewer asks, with plan_reason. ' +
-            'kind "paper": a past paper, kept in its own format. mode "adapted" (default): an equivalent paper with every question and part in order, the same marks, concepts and difficulty, new wording, values and context, redrawn pictures and an AI-drafted mark scheme. An adapted MCQ paper test is named "Practice Paper N (Px)"; an open-ended paper test uses the source paper details (month, year, paper number and code). mode "exact": an exact copy, only when the reviewer asked for one (exact_reason). Next, record_inventory lists every question of the paper. ' +
+            'kind "new_mcqs" (default): new multiple-choice questions written from a topic\'s exam questions PDF and revision notes PDF (both needed; never from a past paper), 50 by default. Its plan is checked across all of its saves: the difficulty split (14 easy, 16 medium, 20 hard of 50), at least 3 picture and 3 table questions (as many pictures as the exam questions PDF has, when that is more), and at least 60% of the questions mirroring a verified reference question of the reference PDFs. Change the standard plan only when the reviewer asks, with plan_reason. ' +
+            'kind "paper": a past paper, kept in its own format. It needs the paper and its mark scheme, and only a paper of written answers: a multiple-choice paper is refused. mode "adapted" (default): an equivalent paper with every question and part in order, the same marks, concepts and difficulty, new wording, values and context, redrawn pictures and an AI-drafted mark scheme. Its test uses the source paper details (month, year, paper number and code). mode "exact": an exact copy, only when the reviewer asked for one (exact_reason). Next, record_inventory lists every question of the paper. ' +
             "Read every PDF named here with read_pdf first.",
         inputSchema: {
             course,
-            kind: z.enum(["new_mcqs", "paper"]).default("new_mcqs").describe('"new_mcqs": new questions from a topic\'s resources. "paper": a past paper in its own format.'),
+            kind: z.enum(["new_mcqs", "paper"]).default("new_mcqs").describe('"new_mcqs": new multiple-choice questions from a topic\'s exam questions and revision notes. "paper": open-ended questions from a past paper and its mark scheme.'),
+            exam_questions_pdf: pdfPath.optional().describe('kind "new_mcqs" (required): the topic\'s exam questions PDF, every page read with read_pdf. Text-based picture counts are checked and flagged for visual review.'),
+            revision_notes_pdf: pdfPath.optional().describe('kind "new_mcqs" (required): the topic\'s revision notes PDF, read with read_pdf.'),
             reference_pdfs: z
                 .array(pdfPath)
                 .min(1)
                 .max(10)
                 .optional()
-                .describe('kind "new_mcqs" (required): full paths of the reference PDFs the new questions mirror: the exam questions PDF, a textbook (its end-of-chapter exercises), notes with worked examples. Read each one with read_pdf first.'),
+                .describe('kind "new_mcqs", only when the topic has more exam questions or revision notes PDFs than the two above: their full paths. Read each one with read_pdf first.'),
             paper_pdf: pdfPath.optional().describe('kind "paper" (required): the question paper PDF, every page read with read_pdf.'),
-            mark_scheme_pdf: pdfPath.optional().describe('kind "paper": its mark scheme PDF, when the reviewer gave one (read it with read_pdf).'),
+            mark_scheme_pdf: pdfPath.optional().describe('kind "paper" (required): its mark scheme PDF, every page read with read_pdf.'),
             paper: paperSchema.optional().describe('kind "paper" (required): the paper\'s details from its cover page.'),
             mode: z.enum(["adapted", "exact"]).default("adapted").describe('kind "paper": "adapted" (default) or "exact" (only when the reviewer asked for an exact copy).'),
             exact_reason: z.string().max(500).optional().describe('mode "exact": the reviewer\'s request for an exact copy, in their words.'),
@@ -1112,27 +1118,32 @@ export function createServer(getContext, updates) {
             images: z.number().int().min(0).max(500).optional().describe("Only when the reviewer asks for another number of picture questions."),
             tables: z.number().int().min(0).max(500).optional().describe("Only when the reviewer asks for another number of table questions."),
             exam_images: z.number().int().min(0).max(500).optional().describe("How many questions of the exam questions PDF have a picture (diagram, graph, photo), counted page by page. When it is more than the standard, the job needs that many picture questions."),
-            exam_questions_pdf: pdfPath.optional().describe("The exam questions PDF, also included in reference_pdfs and read in full. Text-based picture counts are checked and flagged for visual review."),
             plan_reason: z.string().max(500).optional().describe("What the reviewer asked for, when the plan differs from the standard. Needed with easy, medium, hard, images or tables."),
         },
         annotations: { destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
         if (args.kind === "paper")
             return startPaperJob(ctx, args);
-        if (!args.reference_pdfs?.length)
-            throw new UserFacingError("Not started. A job of new questions needs reference_pdfs: the exam questions PDF, textbook or notes the new questions mirror (read each with read_pdf first).");
-        const pdfs = [...new Set(args.reference_pdfs.map(pdfKey))];
+        if (!args.exam_questions_pdf || !args.revision_notes_pdf)
+            throw new UserFacingError(`Not started. New multiple-choice questions are written from the topic's exam questions and revision notes: send ${[!args.exam_questions_pdf && "exam_questions_pdf", !args.revision_notes_pdf && "revision_notes_pdf"].filter(Boolean).join(" and ")} too (ask the reviewer for the PDF, and read it with read_pdf).`);
+        const examPdf = pdfKey(args.exam_questions_pdf);
+        if (examPdf === pdfKey(args.revision_notes_pdf))
+            throw new UserFacingError("Not started. exam_questions_pdf and revision_notes_pdf are the same file: send the topic's exam questions PDF and its revision notes PDF.");
+        const pdfs = [...new Set([args.exam_questions_pdf, args.revision_notes_pdf, ...(args.reference_pdfs ?? [])].map(pdfKey))];
         const unread = [];
         for (const pdf of pdfs)
             if (!(await findSource(ctx.config.stateDir, pdf)))
                 unread.push(pdf);
         if (unread.length)
             throw new UserFacingError(`Not started. These reference PDFs were not read on this computer: read it with read_pdf first (every page you take reference questions from).\n${unread.map((p) => `- ${p}`).join("\n")}`);
-        const examPdf = args.exam_questions_pdf ? pdfKey(args.exam_questions_pdf) : null;
-        if (examPdf && (!pdfs.includes(examPdf) || (await findSource(ctx.config.stateDir, examPdf))?.pages.length !== (await findSource(ctx.config.stateDir, examPdf))?.page_count))
-            throw new UserFacingError("Read the entire exam questions PDF and include it in reference_pdfs.");
-        const estimate = examPdf ? await examImageEstimate(ctx.config.stateDir, examPdf) : null;
-        const examImages = Math.max(args.exam_images ?? 0, estimate?.count ?? 0);
+        const examSource = await findSource(ctx.config.stateDir, examPdf);
+        if (examSource.pages.length !== examSource.page_count)
+            throw new UserFacingError("Not started. Read every page of the exam questions PDF with read_pdf first.");
+        for (const pdf of pdfs)
+            if (await isPastPaper(pdf))
+                throw new UserFacingError(`Not started. ${pdf} is a past paper: the plugin makes no multiple-choice questions from past papers. Use the topic's exam questions and revision notes.`);
+        const estimate = await examImageEstimate(ctx.config.stateDir, examPdf);
+        const examImages = Math.max(args.exam_images ?? 0, estimate.count);
         const plan = jobPlan({ count: args.count, easy: args.easy, medium: args.medium, hard: args.hard, images: args.images, tables: args.tables, examImages, reason: args.plan_reason });
         if (examImages > plan.images) plan.images = examImages;
         if (plan.images > plan.count) throw new UserFacingError("The exam image count exceeds the number of questions in this job.");
@@ -1140,12 +1151,12 @@ export function createServer(getContext, updates) {
         const courseId = await resolveCourse(ctx, args.course);
         const courseTree = await ctx.api.getCourseTree(courseId);
         const job = await startJob(ctx.config.stateDir, { courseId, courseName: courseTree.course_name, plan, referencePdfs: pdfs,
-            extra: { exam_image_count: examPdf || args.exam_images !== undefined ? { pdf: examPdf, detected: estimate?.count ?? null, declared: args.exam_images ?? null, needs_review: true } : null } });
+            extra: { exam_image_count: { pdf: examPdf, detected: estimate.count, declared: args.exam_images ?? null, needs_review: true } } });
         return [
             `Job ${job.code} started for ${courseTree.course_name?.trim() || courseId}. Send job_code "${job.code}" with every save_questions call of this job.`,
             `Plan: ${planText(plan)}`,
             `Reference PDFs: ${pdfs.join("; ")}.`,
-            ...(job.exam_image_count ? [`Exam image count needs visual confirmation. Text detection found ${estimate?.count ?? "no checked"} questions; the plan uses ${plan.images} picture questions.`] : []),
+            `Exam image count needs visual confirmation (record_exam_image_count). Text detection found ${estimate.count} questions; the plan uses ${plan.images} picture questions.`,
             "Each new question that mirrors a reference question gives reference {pdf, page, question, quote}: the server finds the page, the question's number and the quoted words in the PDF itself. A reference on a scanned page (no text) is kept for the review but does not count as verified. The review later judges whether each question really mirrors its reference.",
             "Save in batches of any size; a save that would leave too few questions to reach the plan is refused. Give every question of the job its own key. If a save fails or times out, send the same questions again with the same keys: drafts already saved are updated, not copied.",
         ].join("\n");
@@ -1225,6 +1236,8 @@ export function createServer(getContext, updates) {
             throw new UserFacingError(`Job ${job.code} is not a paper job: start one with start_job kind "paper".`);
         if (Object.keys(job.saved).length)
             throw new UserFacingError(`Job ${job.code} already has saved questions: its inventory cannot change now. Start a new paper job if the inventory was wrong.`);
+        if (args.questions.every((q) => ["multiple_choice", "multi_select"].includes(q.question_type)))
+            refuseMcqPaper("mcq", "Not recorded.");
         const source = await findSource(ctx.config.stateDir, job.paper_pdf);
         if (!source)
             throw new UserFacingError(`${job.paper_pdf} was not read on this computer: read every page with read_pdf first.`);
@@ -1254,17 +1267,17 @@ export function createServer(getContext, updates) {
     server.registerTool("save_questions", {
         title: "Save single questions as drafts",
         description: "Saves questions without parts (multiple_choice, multi_select, open_ended) to the course as drafts for the reviewer. The backend checks them; each group of up to 200 is saved all or nothing, and problems come back by key. New questions (ai_generated) belong to a job (start_job): send its job_code. Within a job, a question sent again under the same key updates its draft, so a retry after an error or time-out never makes a copy; without a job, every call creates new drafts, so after a partial save send only the questions that were not saved. If the host cannot pass nested objects or arrays, send payload_json as a JSON string containing questions and any passages or paper fields, and leave the nested fields null. " +
-            "The server sets the tags: ai_generated questions get their sub-module name (each question needs sub_module_id) and \"table\" and \"tablebasedquestion\" when the content has a Markdown table, and \"image\" and \"imagebasedquestion\" when it has image_url, then, when they were written from a past paper and paper is sent, its month, year, paper number and paper code; pdf_mapping questions need paper and get its details as tags.",
+            "The server sets the tags: ai_generated questions get their sub-module name (each question needs sub_module_id) and \"table\" and \"tablebasedquestion\" when the content has a Markdown table, and \"image\" and \"imagebasedquestion\" when it has image_url, then, for an adapted paper, its month, year, paper number, paper code and \"openendedquestion\"; pdf_mapping questions need paper and get its details as tags.",
         inputSchema: {
             course,
             source: z
                 .enum(["ai_generated", "pdf_mapping"])
                 .default("ai_generated")
-                .describe("ai_generated: new questions written from a resource PDF or a past paper. pdf_mapping: questions copied from a paper (needed for passages)."),
+                .describe("ai_generated: new questions (a topic job, a diagnostic, or an adapted paper). pdf_mapping: questions copied exactly from a paper (needed for passages)."),
             questions: z.array(rowSchema).min(1).max(2000).nullable().optional(),
             passages: savePassagesSchema.nullable().optional()
                 .describe("Shared reading passages; questions point to one with passage_key. Only with source pdf_mapping."),
-            paper: paperSchema.nullable().optional().describe("Required with source pdf_mapping (questions copied from a past paper). With ai_generated, send it when the new questions were written from a past paper: they get its month, year, paper number and paper code after their sub-module tags (never openendedquestion). Every question in this call is tagged with these details."),
+            paper: paperSchema.nullable().optional().describe("Required with source pdf_mapping (questions copied from a past paper). With ai_generated, send it for the single questions of an adapted paper: they get its details after their sub-module tags. Every question in this call is tagged with these details."),
             payload_json: z.string().min(2).max(16000000).nullable().optional()
                 .describe('Flat fallback for hosts that cannot send nested objects or arrays. JSON object: {"questions": [...], "passages": [...], "paper": {...}}. The latter two fields are optional.'),
             job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).optional().describe('The job_code start_job gave, e.g. "jb-1a2b3c". Required with source ai_generated.'),
@@ -1278,9 +1291,9 @@ export function createServer(getContext, updates) {
         if (passages.length && args.source !== "pdf_mapping")
             throw new UserFacingError("Passages can only be saved with source pdf_mapping.");
         if (args.source === "pdf_mapping" && !paper)
-            throw new UserFacingError('Nothing saved. Questions from a past paper need paper: {kind, month, year, paper_number, paper_code} from its cover page, e.g. {"kind": "mcq", "month": "May/June", "year": "2025", "paper_number": "Paper 2", "paper_code": "0610/22"}. They become the questions\' tags.');
-        // Copied questions get the paper's details; new MCQs written from a past paper get its four details
-        // after their sub-module tags, never openendedquestion.
+            throw new UserFacingError('Nothing saved. Questions from a past paper need paper: {kind, month, year, paper_number, paper_code} from its cover page, e.g. {"kind": "open_ended", "month": "May/June", "year": "2025", "paper_number": "Paper 4", "paper_code": "0610/42"}. They become the questions\' tags.');
+        refuseMcqPaper(paper?.kind, "Nothing saved.");
+        // Copied questions get the paper's details; adapted ones get them after their sub-module tags.
         const copied = args.source === "pdf_mapping";
         if (copied && !args.job_code)
             throw new UserFacingError('Paper imports require a paper job and inventory. Call start_job with kind "paper" and record_inventory first.');
@@ -1289,6 +1302,7 @@ export function createServer(getContext, updates) {
         const job = args.job_code ? await findJob(ctx.config.stateDir, args.job_code) : null;
         if (paper && job?.kind !== "paper")
             throw new UserFacingError('Paper imports require a paper job and inventory. Call start_job with kind "paper" and record_inventory first.');
+        refuseMcqPaper(job?.paper_kind, "Nothing saved.");
         const diagnostic = job?.kind === "diagnostic";
         const planned = job && (job.kind === "new_mcqs" || diagnostic);
         if (diagnostic && (copied || paper))
@@ -1296,7 +1310,7 @@ export function createServer(getContext, updates) {
         if (copied && planned)
             throw new UserFacingError(`Nothing saved. Job ${job.code} is for new questions (source ai_generated); copied questions are saved without it.`);
         const paperJob = job && job.kind === "paper" ? job : null;
-        const paperDetails = paper ? paperTags(copied ? paper : { ...paper, kind: "mcq" }) : [];
+        const paperDetails = paper ? paperTags(paper) : [];
         const keys = rows.map((row, i) => (paperJob ? questionNumber(keyOf(row, i)) : keyOf(row, i)));
         const diagnosticEvidenceByKey = new Map();
         if (diagnostic) {
@@ -1483,7 +1497,7 @@ export function createServer(getContext, updates) {
         const written = fresh.filter((f) => !reviewable(f.sent));
         const review = await reviewLine(ctx, { courseId, courseName: courseTree.course_name, source: args.source, ids: reviewed.map((r) => r.id), points: reviewed.map((r) => r.point), refs: reviewed.map((r) => refOf(r.key)), kind: diagnostic ? "diagnostic" : "mcq" });
         const writtenReview = await reviewLine(ctx, { courseId, courseName: courseTree.course_name, source: args.source, ids: written.map((r) => r.id), points: written.map((r) => r.point), refs: written.map((r) => refOf(r.key)), kind: "open_ended" });
-        const set = await setLine(ctx, { courseId, source: args.source, paper: args.paper ? paperDetails : null, paperKind: job?.paper_kind ?? args.paper?.kind ?? null, saved: fresh.map((f) => ({ id: f.id, question: f.sent })), reviewCode: review.code ?? writtenReview.code, reviewCodes: [review.code, writtenReview.code], jobCode: job?.code ?? null, inventory: Boolean(paperJob?.inventory) });
+        const set = await setLine(ctx, { courseId, source: args.source, paper: args.paper ? paperDetails : null, saved: fresh.map((f) => ({ id: f.id, question: f.sent })), reviewCode: review.code ?? writtenReview.code, reviewCodes: [review.code, writtenReview.code], jobCode: job?.code ?? null, inventory: Boolean(paperJob?.inventory) });
         const notes = [...refs.entries()].filter(([, c]) => c.note).map(([k, c]) => `- ${k}: ${c.note}`);
         const out = [
             report.text,
@@ -1528,6 +1542,7 @@ export function createServer(getContext, updates) {
         annotations: { destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
         const name = (tree, i) => typeof tree.title === "string" && tree.title.trim() ? tree.title.trim().slice(0, 80) : `question ${i + 1}`;
+        refuseMcqPaper(args.paper.kind, "Nothing saved.");
         if (!args.job_code)
             throw new UserFacingError('Paper imports require a paper job and inventory. Call start_job with kind "paper" and record_inventory first.');
         const tags = paperTags(args.paper);
@@ -1538,6 +1553,7 @@ export function createServer(getContext, updates) {
             throw new UserFacingError(`Nothing saved. Record the paper's inventory first: record_inventory with job_code "${job.code}", every question with its page, marks and parts.`);
         if (job && JSON.stringify(tags.slice(0, 4)) !== JSON.stringify(job.paper.slice(0, 4)))
             throw new UserFacingError(`Nothing saved. These paper details (${tags.slice(0, 4).join(" ")}) are not job ${job.code}'s paper (${job.paper.slice(0, 4).join(" ")}).`);
+        refuseMcqPaper(job?.paper_kind, "Nothing saved.");
         const adapted = job?.mode === "adapted";
         const numbers = job ? job.inventory.questions.map((q) => q.number) : [];
         const registered = await registeredIds(ctx, job.code);
@@ -1734,7 +1750,7 @@ export function createServer(getContext, updates) {
         for (const r of [review, written])
             if (r.text)
                 out.push("", r.text);
-        const set = await setLine(ctx, { courseId, source: "pdf_mapping", paper: tags, paperKind: job?.paper_kind ?? args.paper.kind, saved: savedTrees, reviewCode: written.code ?? review.code, reviewCodes: [review.code, written.code], jobCode: job?.code ?? null, kind: adapted ? "practice" : "past_paper", inventory: Boolean(job) });
+        const set = await setLine(ctx, { courseId, source: "pdf_mapping", paper: tags, saved: savedTrees, reviewCode: written.code ?? review.code, reviewCodes: [review.code, written.code], jobCode: job?.code ?? null, kind: adapted ? "practice" : "past_paper", inventory: Boolean(job) });
         if (set)
             out.push("", set);
         if (!refused.length)
@@ -2180,8 +2196,7 @@ export function createServer(getContext, updates) {
         description: "Makes the tests of questions saved in this chat as drafts by default, by the academic team's rules, from the question set codes the save tools gave. Set publish to true only when publication is explicitly intended. Tests with unresolved review or paper issues remain drafts even when publish is true. " +
             "Topic PDF questions: the four Focused tests of each of their sub-modules, picked only from this job's own questions, never from the rest of the course's bank: " +
             "Easy (10 easy, 5 min), Medium (10 medium, 10 min), Hard (10 hard, 20 min), Mixed (4 easy, 6 medium, 10 hard, 35 min), named \"Easy - <sub-module> - Sub Module\"; a test the job's questions cannot fill exactly is not made, and one whose name exists is skipped. An explanation that fails the format never stops a test: it is reported and the test stays a draft. " +
-            "An adapted multiple-choice paper: one Comprehensive test of all its questions in paper order, 60 minutes, \"Practice Paper N (Px)\". An open-ended paper, adapted or exact: one Comprehensive test named \"<month> <year> <paper number> <code>\". Papers with either/or groups are saved as one 60-minute draft per permitted choice, with the selected question numbers in each test name. Up to 32 choice variants are supported; larger choice spaces are refused before any test is made. " +
-            "An exact multiple-choice paper: one Comprehensive test of all its questions in paper order, 60 minutes, named \"<month> <year> <paper number> <code>\". " +
+            "An open-ended paper, adapted or exact: one Comprehensive test named \"<month> <year> <paper number> <code>\". Papers with either/or groups are saved as one 60-minute draft per permitted choice, with the selected question numbers in each test name. Up to 32 choice variants are supported; larger choice spaces are refused before any test is made. " +
             "Call it once the job is complete and its review finished. Focused tests need a complete job and a review with nothing flagged; a paper's test needs every question of its inventory saved; a comprehensive test with a flag left, an unreviewed question, an AI-drafted mark scheme or unchecked pages is saved as a draft for a person to publish.",
         inputSchema: {
             course,
@@ -2203,6 +2218,7 @@ export function createServer(getContext, updates) {
             const job = await findJob(ctx.config.stateDir, code);
             if (job.kind === "diagnostic")
                 throw new UserFacingError(`Job ${code} is diagnostic. Use create_diagnostic_test after its review.`);
+            refuseMcqPaper(job.paper_kind, "Nothing made.");
         }
         if (sets.some((s) => s.course_id !== courseId))
             throw new UserFacingError("Nothing made. These question sets were saved to another course: send the course they were saved to.");
@@ -2404,12 +2420,7 @@ export function createServer(getContext, updates) {
                 }
             }
             else {
-                const openEndedPaper = paperJobs.some((job) => job.paper_kind === "open_ended");
-                const name = openEndedPaper
-                    ? pastPaperName(sets[0].paper)
-                    : kind === "practice"
-                        ? practiceName(nextPracticeNumber(existing.map((t) => t.description)), sets[0].paper?.[2])
-                        : pastPaperName(sets[0].paper);
+                const name = pastPaperName(sets[0].paper);
                 let variants;
                 try {
                     const inventory = paperJobs[0]?.inventory;
@@ -2493,34 +2504,32 @@ export function createServer(getContext, updates) {
         description: "Create a course-wide, 20-question, 30-minute diagnostic draft for an eligible organisation.",
         argsSchema: {
             course: z.string().optional().describe("Exact course name, link or id."),
-            paper: z.string().optional().describe("Full path of the reference examination paper."),
-            syllabus: z.string().optional().describe("Full path of the applicable official syllabus."),
-            course_structure: z.string().optional().describe("Optional course structure PDF path."),
+            paper: z.string().optional().describe("Full path of the past paper (the only PDF needed)."),
+            syllabus: z.string().optional().describe("Optional: full path of the specification (official syllabus) PDF."),
         },
     }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: diagnosticPrompt(args) } }] }));
     server.registerPrompt("create_questions", {
-        title: "Create questions from a resource PDF or a past paper",
-        description: "Write new multiple-choice questions from a resource PDF (e.g. a Save My Exams module) as a job (by default 50: 14 easy, 16 medium, 20 hard, at least 3 picture and 3 table questions, at least 60% mirroring a verified reference question), save them as drafts, review them and make their Focused tests. A past paper is not used here: use import_exam_questions.",
+        title: "Create questions from exam questions and revision notes",
+        description: "Write new multiple-choice questions from a topic's exam questions PDF and revision notes PDF (e.g. Save My Exams) as a job (by default 50: 14 easy, 16 medium, 20 hard, at least 3 picture and 3 table questions, at least 60% mirroring a verified reference question), save them as drafts, review them and make their Focused tests. Never from a past paper.",
         argsSchema: {
             course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
-            pdf: z.string().optional().describe("Full path of the resource PDF (revision notes) (or attach it in chat)"),
-            exam_questions: z.string().optional().describe("Full path of the exam questions PDF for the topic: the reference questions at least 60% of the new questions mirror"),
-            textbook: z.string().optional().describe("Full path of a textbook (optional extra reference; its end-of-chapter exercises count as reference questions)"),
+            pdf: z.string().optional().describe("Full path of the revision notes PDF (or attach it in chat)"),
+            exam_questions: z.string().optional().describe("Full path of the exam questions PDF for the topic: the reference questions at least 60% of the new questions mirror (or attach it in chat)"),
             sub_module: z.string().optional().describe("Sub-module name (leave empty to take it from the PDF)"),
-            syllabus: z.string().optional().describe("Full path of the course's official syllabus PDF (optional; every question is then checked against it)"),
+            syllabus: z.string().optional().describe("Optional: full path of the specification (official syllabus) PDF (every question is then checked against it)"),
             count: z.string().optional().describe("How many questions (default 50)"),
             notes: z.string().optional().describe("Anything else for the AI"),
         },
     }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: createQuestionsPrompt(args) } }] }));
     server.registerPrompt("import_exam_questions", {
-        title: "Import a past paper",
-        description: "Put a past paper into the course as drafts in its own format: every question and part accounted for, with marks, mark schemes and pictures. By default the paper is adapted with new wording, values and context, redrawn pictures and an AI-drafted scheme. Adapted MCQ tests use \"Practice Paper N (Px)\"; open-ended paper tests use the paper's month, year, paper number and code. An exact copy is made only when asked. Never turn a past paper into 50 multiple-choice questions.",
+        title: "Create open-ended questions from a past paper",
+        description: "Make open-ended questions from a past paper and its mark scheme, as drafts in the paper's own format: every question and part accounted for, with marks, mark schemes and pictures. By default the paper is adapted with new wording, values and context, redrawn pictures and an AI-drafted scheme; an exact copy is made only when asked. The test uses the paper's month, year, paper number and code. Multiple-choice papers are not used.",
         argsSchema: {
             course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
             paper: z.string().optional().describe("Full path of the question paper PDF (or attach it in chat)"),
-            mark_scheme: z.string().optional().describe("Full path of the mark scheme PDF (optional). An adapted paper keeps its marking logic, recalculated; an exact copy uses it as the official scheme"),
+            mark_scheme: z.string().optional().describe("Full path of the mark scheme PDF (or attach it in chat). An adapted paper keeps its marking logic, recalculated; an exact copy uses it as the official scheme"),
             exact: z.string().optional().describe('"yes" only when the reviewer asked for an exact copy of the paper; otherwise the paper is adapted'),
-            syllabus: z.string().optional().describe("Full path of the course's official syllabus PDF (optional; every question is then checked against it)"),
+            syllabus: z.string().optional().describe("Optional: full path of the specification (official syllabus) PDF (every question is then checked against it)"),
             notes: z.string().optional().describe("e.g. which questions to import, or anything else for the AI"),
         },
     }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: importExamPrompt(args) } }] }));

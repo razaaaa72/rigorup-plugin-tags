@@ -138,8 +138,7 @@ const mcq = (key, extra = {}) => withExplanation({
     reference: `Exam questions Q${key.slice(1)}`,
     ...extra,
 });
-const PAPER = { kind: "mcq", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0266/22" };
-const OPEN_PAPER = { ...PAPER, kind: "open_ended" };
+const PAPER = { kind: "open_ended", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0266/22" };
 const openTree = (title, parts) => ({
     type: "open_ended",
     title,
@@ -214,7 +213,7 @@ const idsOf = (stored, difficulty) => [...stored.values()].filter((q) => /^Resea
 // ── Names, settings and the test's data, as the Teacher dashboard saves them ──────────────────────
 
 test("the focused tests are the team's four, with its question counts, durations and names", async () => {
-    const { FOCUSED_TESTS, focusedName, practiceName, pastPaperName, nextPracticeNumber, COMPREHENSIVE_MINUTES } = await import("../dist/questions/tests.js");
+    const { FOCUSED_TESTS, focusedName, pastPaperName, COMPREHENSIVE_MINUTES } = await import("../dist/questions/tests.js");
     assert.deepEqual(FOCUSED_TESTS.map((t) => [t.level, t.easy, t.medium, t.hard, t.minutes]), [
         ["Easy", 10, 0, 0, 5],
         ["Medium", 0, 10, 0, 10],
@@ -222,11 +221,7 @@ test("the focused tests are the team's four, with its question counts, durations
         ["Mixed", 4, 6, 10, 35],
     ]);
     assert.equal(focusedName("Easy", "Opportunity Cost"), "Easy - Opportunity Cost - Sub Module");
-    assert.equal(practiceName(3, "Paper 2"), "Practice Paper 3 (P2)");
-    assert.equal(practiceName(1, null), "Practice Paper 1");
     assert.equal(pastPaperName(["May/June", "2025", "Paper 2", "0610/22"]), "May/June 2025 Paper 2 0610/22");
-    assert.equal(nextPracticeNumber(["Practice Paper 1 (P1)", "practice paper 4", "Practice Paper 2 (P2)", "Easy - X - Sub Module", "Practice Papers 9"]), 5);
-    assert.equal(nextPracticeNumber([]), 1);
     assert.equal(COMPREHENSIVE_MINUTES, 60);
 });
 
@@ -396,50 +391,16 @@ test("focused tests wait until the review is finished with nothing flagged", asy
     assert.equal(sent.inserts.length, 0);
 });
 
-// ── Past paper on its own: Practice Paper N (Px) ──────────────────────────────────────────────
-
-test("55 new MCQs from a past paper give one published comprehensive test, Practice Paper N (Px), 60 minutes", async () => {
-    const { ctx, sent } = fakeContext({ tests: [
-        { id: "a", description: "Practice Paper 1 (P1)", status: "published" },
-        { id: "b", description: "Practice Paper 2 (P2)", status: "archived" },
-    ] });
-    const client = await connect(ctx);
-    const questions = Array.from({ length: 10 }, (_, i) => mcq(`q${i + 1}`, { difficulty: ["easy", "medium", "hard"][i % 3] }));
-    const code = await saveAndReview(client, { questions, paper: PAPER });
-    const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code], publish: true } }));
-    assert.equal(sent.inserts.length, 1);
-    const row = sent.inserts[0];
-    assert.equal(row.description, "Practice Paper 3 (P2)");
-    assert.equal(row.type, "comprehensive");
-    assert.equal(row.time_limit_minutes, 60);
-    assert.equal(row.test_data.questionOrder.length, 10);
-    assert.deepEqual(row.test_data.analytics.difficultyDistribution, { easy: 4, medium: 3, hard: 3 });
-    assert.equal(sent.publishes.length, 1);
-    assert.match(out, /Published: Practice Paper 3 \(P2\) \(10 questions, 60 minutes\)/);
-    const again = await refusal(client, "create_tests", { course: COURSE, set_codes: [code] });
-    assert.match(again ?? "", /already made.*Practice Paper 3 \(P2\)/s);
-});
-
-test("a practice paper whose review still has a flag is saved as a draft and not published", async () => {
-    const { ctx, sent } = fakeContext();
-    const client = await connect(ctx);
-    const code = await saveAndReview(client, { questions: [mcq("q1"), mcq("q2"), mcq("q3")], paper: PAPER }, { wrong: [3] });
-    const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code] } }));
-    assert.equal(sent.inserts.length, 1);
-    assert.equal(sent.publishes.length, 0);
-    assert.match(out, /Draft \(not published\): Practice Paper 1 \(P2\)[\s\S]*Review 3/);
-});
-
 // ── Past paper with its mark scheme: one comprehensive test named by its details ──────────────────
 
 test("a copied past paper saved in two calls gives one comprehensive test named Month Year Paper N Code, in paper order", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     const questions = [{ tree: openTree("Question 1", [["a", 2], ["b", 3]]) }, { tree: openTree("Question 2", [["a", 4]]) }];
-    const fixture = await startPaperFixture(client, COURSE, OPEN_PAPER, questions, { scheme: true });
+    const fixture = await startPaperFixture(client, COURSE, PAPER, questions, { scheme: true });
     assert.ok(fixture.job);
-    const first = text(await client.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: OPEN_PAPER, job_code: fixture.job, questions: [{ ...questions[0], key: "1" }] } }));
-    const second = text(await client.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: OPEN_PAPER, job_code: fixture.job, questions: [{ ...questions[1], key: "2" }] } }));
+    const first = text(await client.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: PAPER, job_code: fixture.job, questions: [{ ...questions[0], key: "1" }] } }));
+    const second = text(await client.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: PAPER, job_code: fixture.job, questions: [{ ...questions[1], key: "2" }] } }));
     const codes = [setCode(first), setCode(second)];
     assert.ok(codes.every(Boolean), `${first}\n${second}`);
     // Copied open-ended questions are reviewed part by part before their test is made.
@@ -461,13 +422,13 @@ test("a copied past paper saved in two calls gives one comprehensive test named 
 test("a copied paper with an AI-drafted mark scheme is saved as a draft, and the same paper is never made twice", async () => {
     const { ctx, sent } = fakeContext({ tests: [{ id: "x", description: "May/June 2025 Paper 2 0266/22", status: "published" }] });
     const client = await connect(ctx);
-    const saved = text(await client.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: OPEN_PAPER, questions: [{ tree: openTree("Question 1", [["a", 2]]) }] } }));
+    const saved = text(await client.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: PAPER, questions: [{ tree: openTree("Question 1", [["a", 2]]) }] } }));
     await reviewWritten(client, saved);
     const twice = await refusal(client, "create_tests", { course: COURSE, set_codes: [setCode(saved)] });
     assert.match(twice ?? "", /already exists/);
     const { ctx: ctx2, sent: sent2 } = fakeContext();
     const client2 = await connect(ctx2);
-    const drafted = text(await client2.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: OPEN_PAPER, questions: [{ tree: openTree("Question 1", [["a", 2], ["b", 2, "ai_drafted"]]) }] } }));
+    const drafted = text(await client2.callTool({ name: "save_question_trees", arguments: { course: COURSE, paper: PAPER, questions: [{ tree: openTree("Question 1", [["a", 2], ["b", 2, "ai_drafted"]]) }] } }));
     await reviewWritten(client2, drafted);
     const out = text(await client2.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [setCode(drafted)] } }));
     assert.equal(sent.inserts.length, 0);

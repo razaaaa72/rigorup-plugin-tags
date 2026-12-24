@@ -10,7 +10,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../dist/server.js";
 import { withExplanation } from "./helpers/explained.js";
 import { withJobs } from "./helpers/job.js";
-import { withPaperFixtures } from "./helpers/paper.js";
+import { withPaperFixtures, startPaperFixture } from "./helpers/paper.js";
 import { withSnapshotApi } from "./helpers/snapshots.js";
 
 const COURSE = "11111111-1111-4111-8111-111111111111";
@@ -74,7 +74,7 @@ const mcq = (key, extra = {}) => withExplanation({
     ...extra,
 });
 
-const PAPER = { kind: "mcq", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0610/22" };
+const PAPER = { kind: "open_ended", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0610/22" };
 
 const tree = () => ({
     type: "composite",
@@ -133,7 +133,7 @@ test("generated MCQs with a picture also get image and imagebasedquestion, after
     ]);
 });
 
-test("new MCQs from a past paper with a picture get the image tags before the paper details; copied paper questions keep the paper details, then their image tags", async () => {
+test("adapted paper questions with a picture get the image tags before the paper details; copied paper questions keep the paper details, then their image tags", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     const generated = await client.callTool({ name: "save_questions", arguments: {
@@ -141,13 +141,13 @@ test("new MCQs from a past paper with a picture get the image tags before the pa
         questions: [mcq("q1", { sub_module_id: SUB_PHOTO, micro_module_id: MICRO_PHOTO, image_url: PICTURE })],
     } });
     assert.ok(!generated.isError, text(generated));
-    assert.deepEqual(sent.imports[0].questions[0].tags_jsonb, ["photosynthesis", "image", "imagebasedquestion", "May/June", "2025", "Paper 2", "0610/22"]);
+    assert.deepEqual(sent.imports[0].questions[0].tags_jsonb, ["photosynthesis", "image", "imagebasedquestion", "May/June", "2025", "Paper 2", "0610/22", "openendedquestion"]);
     const copied = await client.callTool({ name: "save_questions", arguments: {
         course: COURSE, source: "pdf_mapping", paper: PAPER,
         questions: [mcq("q1", { image_url: PICTURE })],
     } });
     assert.ok(!copied.isError, text(copied));
-    assert.deepEqual(sent.imports[1].questions[0].tags_jsonb, ["May/June", "2025", "Paper 2", "0610/22", "image", "imagebasedquestion"]);
+    assert.deepEqual(sent.imports[1].questions[0].tags_jsonb, ["May/June", "2025", "Paper 2", "0610/22", "openendedquestion", "image", "imagebasedquestion"]);
 });
 
 test("generated MCQs without a sub-module are refused before anything is saved", async () => {
@@ -169,7 +169,7 @@ test("a sub-module that is not in the course is refused", async () => {
     assert.equal(sent.imports.length, 0);
 });
 
-test("MCQ past paper questions get exactly month, year, paper number and paper code", async () => {
+test("a multiple-choice question of a written paper gets the paper's five tags", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     const result = await client.callTool({ name: "save_questions", arguments: {
@@ -177,7 +177,7 @@ test("MCQ past paper questions get exactly month, year, paper number and paper c
         questions: [mcq("q1", { tags_jsonb: ["ecology"] }), mcq("q2")],
     } });
     assert.ok(!result.isError, text(result));
-    for (const q of sent.imports[0].questions) assert.deepEqual(q.tags_jsonb, ["May/June", "2025", "Paper 2", "0610/22"]);
+    for (const q of sent.imports[0].questions) assert.deepEqual(q.tags_jsonb, ["May/June", "2025", "Paper 2", "0610/22", "openendedquestion"]);
 });
 
 test("paper details written loosely are put in the team format", async () => {
@@ -185,11 +185,11 @@ test("paper details written loosely are put in the team format", async () => {
     const client = await connect(ctx);
     const result = await client.callTool({ name: "save_questions", arguments: {
         course: COURSE, source: "pdf_mapping",
-        paper: { kind: "mcq", month: "may/june", year: " 2025 ", paper_number: "2", paper_code: "0610 / 22" },
+        paper: { kind: "open_ended", month: "may/june", year: " 2025 ", paper_number: "2", paper_code: "0610 / 22" },
         questions: [mcq("q1")],
     } });
     assert.ok(!result.isError, text(result));
-    assert.deepEqual(sent.imports[0].questions[0].tags_jsonb, ["May/June", "2025", "Paper 2", "0610/22"]);
+    assert.deepEqual(sent.imports[0].questions[0].tags_jsonb, ["May/June", "2025", "Paper 2", "0610/22", "openendedquestion"]);
 });
 
 test("past paper questions without paper details are refused", async () => {
@@ -201,25 +201,21 @@ test("past paper questions without paper details are refused", async () => {
     assert.equal(sent.imports.length, 0);
 });
 
-test("an open-ended paper cannot be converted into MCQs", async () => {
+test("a written question of a paper cannot be converted into an MCQ", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
-    // The source paper is open-ended, but the new questions are MCQs: no openendedquestion tag.
-    const paper = { ...PAPER, kind: "open_ended", paper_number: "Paper 4", paper_code: "0610/42" };
+    const paper = { ...PAPER, paper_number: "Paper 4", paper_code: "0610/42" };
+    const { job, reference } = await startPaperFixture(client, COURSE, paper, [{}, {}, {}], { mode: "adapted" });
     const result = await client.callTool({ name: "save_questions", arguments: {
-        course: COURSE, source: "ai_generated", paper,
-        questions: [
-            mcq("q1", { sub_module_id: SUB_AIR, micro_module_id: MICRO_AIR, tags_jsonb: ["random"] }),
-            mcq("q2", { sub_module_id: SUB_AIR, micro_module_id: MICRO_AIR, content: TABLE }),
-            mcq("q3", { sub_module_id: SUB_PHOTO, micro_module_id: MICRO_PHOTO }),
-        ],
+        course: COURSE, source: "ai_generated", paper, job_code: job,
+        questions: ["1", "2", "3"].map((n) => mcq(n, { sub_module_id: SUB_AIR, micro_module_id: MICRO_AIR, reference: reference(n) })),
     } });
     assert.equal(result.isError, true);
     assert.match(text(result), /preserve the source question type/);
     assert.equal(sent.imports.length, 0);
 });
 
-test("new MCQs written from a past paper still need a sub-module each", async () => {
+test("adapted paper questions still need a sub-module each", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     const result = await client.callTool({ name: "save_questions", arguments: {
@@ -230,7 +226,7 @@ test("new MCQs written from a past paper still need a sub-module each", async ()
     assert.equal(sent.imports.length, 0);
 });
 
-test("wrong paper details on new MCQs written from a past paper are refused", async () => {
+test("wrong paper details on adapted questions are refused", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     const result = await client.callTool({ name: "save_questions", arguments: {
@@ -269,15 +265,15 @@ test("a specimen paper copied with its mark scheme is tagged Specimen, its year,
     assert.deepEqual(sent.trees[0].tree.tags_jsonb, ["Specimen", "2027", "Paper 2", "0266/02", "openendedquestion"]);
 });
 
-test("new MCQs written from a specimen paper on its own get their sub-module tags and the specimen's details", async () => {
+test("questions adapted from a specimen paper get their sub-module tags and the specimen's details", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     const result = await client.callTool({ name: "save_questions", arguments: {
-        course: COURSE, source: "ai_generated", paper: { ...SPECIMEN, kind: "mcq", month: "SPECIMEN PAPER" },
+        course: COURSE, source: "ai_generated", paper: { ...SPECIMEN, month: "SPECIMEN PAPER" },
         questions: [mcq("q1", { sub_module_id: SUB_AIR, micro_module_id: MICRO_AIR })],
     } });
     assert.ok(!result.isError, text(result));
-    assert.deepEqual(sent.imports[0].questions[0].tags_jsonb, ["air pollution", "airpollution", "Specimen", "2027", "Paper 2", "0266/02"]);
+    assert.deepEqual(sent.imports[0].questions[0].tags_jsonb, ["air pollution", "airpollution", "Specimen", "2027", "Paper 2", "0266/02", "openendedquestion"]);
 });
 
 test("specimen paper details that do not match are still refused", async () => {
@@ -302,7 +298,7 @@ test("open-ended paper questions get the five tags on the question, and parts ca
     const client = await connect(ctx);
     const result = await client.callTool({ name: "save_question_trees", arguments: {
         course: COURSE,
-        paper: { ...PAPER, kind: "open_ended", paper_number: "Paper 4", paper_code: "0610/42" },
+        paper: { ...PAPER, paper_number: "Paper 4", paper_code: "0610/42" },
         questions: [{ tree: tree() }, { tree: tree() }],
     } });
     assert.ok(!result.isError, text(result));
@@ -318,7 +314,7 @@ test("an open-ended paper question saved as a single question also gets openende
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     const result = await client.callTool({ name: "save_questions", arguments: {
-        course: COURSE, source: "pdf_mapping", paper: { ...PAPER, kind: "open_ended" },
+        course: COURSE, source: "pdf_mapping", paper: PAPER,
         questions: [{ key: "q1", title: "Define osmosis", micro_module_id: MICRO_PHOTO, content: "Define osmosis.", question_type: "open_ended", answer_options: [], points: 2 }],
     } });
     assert.ok(!result.isError, text(result));

@@ -30,7 +30,8 @@ const BIOLOGY = "British Cambridge IGCSE Biology Extended (0610)";
 const STORAGE = "https://sb.example.test/storage/v1/object";
 const MODULES = [{ id: MODULE, title: "Cells", sub_modules: [{ id: SUB, title: "Cell Structure", micro_modules: [{ id: MICRO, title: "Cell Structure basics" }] }] }];
 const THEORY = { kind: "open_ended", month: "May/June", year: "2025", paper_number: "Paper 4", paper_code: "0610/42" };
-const MCQ_PAPER = { kind: "mcq", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0610/22" };
+/** A written paper that also has multiple-choice questions: a wholly multiple-choice paper is refused. */
+const MIXED_PAPER = { kind: "open_ended", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0610/22" };
 
 /** A written paper of 2 questions, 5 answerable parts and 9 marks; page 2 has Fig. 1.1. */
 const theoryPdf = () => writePdf("0610_42.pdf", [
@@ -38,16 +39,18 @@ const theoryPdf = () => writePdf("0610_42.pdf", [
     ["1 (a) State the function of the nucleus in a cell. [1]", "(b) Fig. 1.1 shows a plant cell seen under a light microscope.", "(i) Identify the structure labelled X in Fig. 1.1. [1]", "(ii) Explain why this structure is found only in plant cells. [2]"],
     ["2 Table 2.1 shows the rate of photosynthesis at different light intensities.", "(a) Describe the trend shown by the data in Table 2.1. [2]", "(b) Calculate the percentage increase in rate between 2 and 4 units. [3]"],
 ]);
-/** A multiple-choice paper of 40 questions, ten per page after the cover. */
-const mcqPdf = () => writePdf("0610_22.pdf", [
-    ["Cambridge IGCSE Biology 0610/22", "Paper 2 Multiple Choice (Extended) May/June 2025", "The total mark for this paper is 40."],
+/** A mixed paper of 40 questions (all but Question 30 multiple choice), ten per page after the cover. */
+const mixedPdf = () => writePdf("0610_22.pdf", [
+    ["Cambridge IGCSE Biology 0610/22", "Paper 2 (Extended) May/June 2025", "The total mark for this paper is 40."],
     ...[0, 1, 2, 3].map((p) => Array.from({ length: 10 }, (_, i) => `${p * 10 + i + 1} Which structure in cell number ${p * 10 + i + 1} controls the activities of the cell?`)),
 ]);
 const THEORY_INVENTORY = [
     { number: "1", page: 2, marks: 4, parts: [{ label: "a", page: 2, marks: 1 }, { label: "b(i)", page: 2, marks: 1, diagram: true }, { label: "b(ii)", page: 2, marks: 2, diagram: true }] },
     { number: "2", page: 3, marks: 5, parts: [{ label: "a", page: 3, marks: 2 }, { label: "b", page: 3, marks: 3 }] },
 ];
-const MCQ_INVENTORY = Array.from({ length: 40 }, (_, i) => ({ number: String(i + 1), page: Math.floor(i / 10) + 2, marks: 1 }));
+const MIXED_INVENTORY = Array.from({ length: 40 }, (_, i) => ({ number: String(i + 1), page: Math.floor(i / 10) + 2, marks: 1, ...(i === 29 ? {} : { question_type: "multiple_choice" }) }));
+/** A mark scheme PDF, as every paper job needs one. */
+const schemePdf = () => writePdf("mark-scheme.pdf", [["Mark scheme"]]);
 
 const derivedId = (uploadId, key) => {
     const h = createHash("sha256").update(`${uploadId}/${key}`).digest("hex");
@@ -129,8 +132,10 @@ const jobOf = (out) => /job_code "(jb-[0-9a-f]{6})"/.exec(out)?.[1];
 
 /** Reads the whole paper and starts a paper job; returns {job, pdf}. */
 async function paperJob(client, { pdf = theoryPdf(), paper = THEORY, mode = "adapted", extra = {} } = {}) {
-    assert.ok((await read(client, pdf)).ok);
-    const started = await call(client, "start_job", { course: COURSE, kind: "paper", paper_pdf: pdf, paper, mode, ...extra });
+    const mark_scheme_pdf = extra.mark_scheme_pdf ?? schemePdf();
+    for (const path of [pdf, mark_scheme_pdf])
+        assert.ok((await read(client, path)).ok);
+    const started = await call(client, "start_job", { course: COURSE, kind: "paper", paper_pdf: pdf, mark_scheme_pdf, paper, mode, ...extra });
     assert.ok(started.ok, started.text);
     return { job: jobOf(started.text), pdf, text: started.text };
 }
@@ -331,9 +336,11 @@ test("a normalized inventory number remains the key when its paper question is s
         ["Cambridge IGCSE Biology 0610/42", "The total mark for this paper is 1."],
         ["1 State one reason for the result. [1]"],
     ]);
-    assert.ok((await read(client, pdf)).ok);
+    const mark_scheme_pdf = schemePdf();
+    for (const path of [pdf, mark_scheme_pdf])
+        assert.ok((await read(client, path)).ok);
     const started = await call(client, "start_job", {
-        course: COURSE, kind: "paper", paper_pdf: pdf, paper: THEORY, mode: "exact",
+        course: COURSE, kind: "paper", paper_pdf: pdf, mark_scheme_pdf, paper: THEORY, mode: "exact",
         exact_reason: "Regression fixture for normalized question numbers.",
     });
     assert.ok(started.ok, started.text);
@@ -416,10 +423,12 @@ test("a paper with an either-or section is reviewed in full and creates one draf
             "5 Write an essay about the second topic. [26]",
         ],
     ]);
-    assert.ok((await read(client, pdf)).ok);
+    const mark_scheme_pdf = schemePdf();
+    for (const path of [pdf, mark_scheme_pdf])
+        assert.ok((await read(client, path)).ok);
     const paper = { kind: "open_ended", month: "October/November", year: "2024", paper_number: "Paper 4", paper_code: "0610/42" };
     const started = await call(client, "start_job", {
-        course: COURSE, kind: "paper", paper_pdf: pdf, paper, mode: "exact",
+        course: COURSE, kind: "paper", paper_pdf: pdf, mark_scheme_pdf, paper, mode: "exact",
         exact_reason: "Regression fixture for the supported either-or format.",
     });
     assert.ok(started.ok, started.text);
@@ -474,11 +483,13 @@ test("a paper job keeps the paper's format: an exact copy only when the reviewer
     const { ctx } = fakeContext();
     const client = await connect(ctx);
     const pdf = theoryPdf();
+    const ms = schemePdf();
     await read(client, pdf);
-    const exact = await call(client, "start_job", { course: COURSE, kind: "paper", paper_pdf: pdf, paper: THEORY, mode: "exact" });
+    await read(client, ms);
+    const exact = await call(client, "start_job", { course: COURSE, kind: "paper", paper_pdf: pdf, mark_scheme_pdf: ms, paper: THEORY, mode: "exact" });
     assert.equal(exact.ok, false);
     assert.match(exact.text, /exact_reason/);
-    const other = await call(client, "start_job", { course: COURSE, kind: "paper", paper_pdf: pdf, paper: { ...THEORY, paper_code: "0620/42" }, mode: "adapted" });
+    const other = await call(client, "start_job", { course: COURSE, kind: "paper", paper_pdf: pdf, mark_scheme_pdf: ms, paper: { ...THEORY, paper_code: "0620/42" }, mode: "adapted" });
     assert.equal(other.ok, false);
     assert.match(other.text, /0620/);
     const { text: started } = await paperJob(client, { pdf });
@@ -486,16 +497,16 @@ test("a paper job keeps the paper's format: an exact copy only when the reviewer
     assert.match(started, /Its test is named "May\/June 2025 Paper 4 0610\/42"/);
     assert.doesNotMatch(started, /Practice Paper/);
     assert.match(started, /record_inventory/);
-    const mcq = await paperJob(client, { pdf: mcqPdf(), paper: MCQ_PAPER });
-    assert.match(mcq.text, /adapted multiple-choice paper of the same number of questions/i);
 });
 
 test("the inventory is checked page by page: unread pages, a missing part, wrong totals and an unmarked figure are refused", async () => {
     const { ctx } = fakeContext();
     const client = await connect(ctx);
     const pdf = theoryPdf();
+    const mark_scheme_pdf = schemePdf();
+    await read(client, mark_scheme_pdf);
     await read(client, pdf, 1, 2);
-    const started = await call(client, "start_job", { course: COURSE, kind: "paper", paper_pdf: pdf, paper: THEORY, mode: "adapted" });
+    const started = await call(client, "start_job", { course: COURSE, kind: "paper", paper_pdf: pdf, mark_scheme_pdf, paper: THEORY, mode: "adapted" });
     const job = jobOf(started.text);
     const inventory = (questions, total = 9) => call(client, "record_inventory", { job_code: job, questions, total_marks: total });
 
@@ -643,41 +654,11 @@ test("a saved paper question with missing review registration is registered on r
     assert.equal(sent.trees.length, 1);
 });
 
-test("adapted MCQ papers save in batches, review and create a paper-ordered draft", async () => {
-    const { ctx, stored, sent } = fakeContext();
-    const client = await connect(ctx);
-    const fixture = await startPaperFixture(client, COURSE, MCQ_PAPER, [{}, {}], { mode: "adapted" });
-    assert.ok(fixture.job);
-    const options = [["Nucleus", "Cell wall", "Vacuole", "Chloroplast"], ["Oxygen", "Nitrogen", "Carbon dioxide", "Hydrogen"]];
-    const rows = [
-        { title: "Cell control", content: "Which organelle contains most genetic material?", syllabus_point: "Cell structures" },
-        { title: "Aerobic respiration", content: "Which gas is required for aerobic respiration?", syllabus_point: "Respiration" },
-    ].map((q, i) => ({ ...q, key: String(i + 1), question_type: "multiple_choice", difficulty: "medium", sub_module_id: SUB, micro_module_id: MICRO,
-        answer_options: options[i].map((text) => ({ text })), correct_answers: [0], explanation: explained(options[i], [0]), reference: fixture.reference(i + 1) }));
-    const saves = [];
-    for (const row of [...rows].reverse()) {
-        const saved = await call(client, "save_questions", { course: COURSE, source: "ai_generated", paper: MCQ_PAPER, job_code: fixture.job, questions: [row] });
-        assert.ok(saved.ok, saved.text);
-        saves.push(saved);
-    }
-    for (const saved of saves) {
-        const code = /review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1];
-        const id = [...stored.keys()][saves.indexOf(saved)];
-        assert.ok((await call(client, "check_review_answers", { review_code: code, answers: [{ number: 1, choice: letterAt(optionOrder(id, 4).indexOf(0)), syllabus: "in" }] })).ok);
-        assert.ok((await call(client, "check_explanations", { review_code: code, checks: [{ number: 1, explanation: "consistent", reference: "similar" }] })).ok);
-    }
-    const codes = saves.map((s) => /"(qs-[0-9a-f]{6})"/.exec(s.text)[1]);
-    const made = await call(client, "create_tests", { course: COURSE, set_codes: codes });
-    assert.ok(made.ok, made.text);
-    assert.equal(sent.inserts.length, 1);
-    assert.deepEqual(sent.inserts[0].test_data.questionOrder, [...stored.keys()].reverse());
-});
-
 test("paper imports without a job are refused and scheme quotes cannot be borrowed from another question", async () => {
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     for (const [name, args] of [
-        ["save_questions", { course: COURSE, source: "pdf_mapping", paper: MCQ_PAPER, questions: [{ key: "1", title: "Question", content: "What happens?", question_type: "multiple_choice", answer_options: [], correct_answers: [] }] }],
+        ["save_questions", { course: COURSE, source: "pdf_mapping", paper: MIXED_PAPER, questions: [{ key: "1", title: "Question", content: "What happens?", question_type: "multiple_choice", answer_options: [], correct_answers: [] }] }],
         ["save_question_trees", { course: COURSE, paper: THEORY, questions: [{ tree: adaptedQ1().tree }] }],
     ]) {
         const result = await call(client, name, args);
@@ -714,8 +695,8 @@ test("tree saves reject MCQ explanations that omit the teaching template and sep
         correct_answers: [1],
         explanation: "Step 1: Recall the definition of stratified sampling. Step 2: Match the definition to the options. Therefore, the correct answer is Stratified sampling.",
     };
-    const fixture = await startPaperFixture(client, COURSE, MCQ_PAPER, [{ tree }], { mode: "exact" });
-    const saved = await call(client, "save_question_trees", { course: COURSE, paper: MCQ_PAPER, job_code: fixture.job, questions: [{ key: "1", tree }] });
+    const fixture = await startPaperFixture(client, COURSE, MIXED_PAPER, [{ tree }], { mode: "exact" });
+    const saved = await call(client, "save_question_trees", { course: COURSE, paper: MIXED_PAPER, job_code: fixture.job, questions: [{ key: "1", tree }] });
     assert.equal(saved.ok, false, saved.text);
     assert.match(saved.text, /explanation.*Concept:|explanation.*Key terms:/i);
     assert.equal(sent.trees.length, 0);
@@ -730,18 +711,21 @@ test("a legacy saved MCQ with a malformed explanation is reported, and its paper
         answer_options: ["Systematic sampling", "Stratified sampling", "Quota sampling", "Opportunity sampling"].map((text) => ({ text })),
         correct_answers: [1], explanation: explained(["one", "two", "three", "four"], [1]),
     };
-    const fixture = await startPaperFixture(client, COURSE, MCQ_PAPER, [{ tree }], { mode: "exact" });
-    const saved = await call(client, "save_question_trees", { course: COURSE, paper: MCQ_PAPER, job_code: fixture.job, questions: [{ key: "1", tree }] });
+    const written = { type: "open_ended", title: "Reason", micro_module_id: MICRO, content: "State one reason.", points: 1, rubric: scheme(1) };
+    const fixture = await startPaperFixture(client, COURSE, MIXED_PAPER, [{ tree }, { tree: written }], { mode: "exact" });
+    const saved = await call(client, "save_question_trees", { course: COURSE, paper: MIXED_PAPER, job_code: fixture.job, questions: [{ key: "1", tree }] });
     assert.ok(saved.ok, saved.text);
     const reviewCode = /review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1];
     const setCode = /"(qs-[0-9a-f]{6})"/.exec(saved.text)[1];
     const id = [...stored.keys()][0];
+    const second = await call(client, "save_question_trees", { course: COURSE, paper: MIXED_PAPER, job_code: fixture.job, questions: [{ key: "2", tree: written }] });
+    await reviewPaper(client, /review_code "(rv-[0-9a-f]{6})"/.exec(second.text)[1]);
     stored.get(id).explanation = "Step 1: Recall the definition. Step 2: Match the definition to the options. Therefore, the correct answer is Stratified sampling.";
     const answered = await call(client, "check_review_answers", { review_code: reviewCode, answers: [{ number: 1, choice: letterAt(optionOrder(id, 4).indexOf(1)), syllabus: "in" }] });
     assert.ok(answered.ok, answered.text);
     const checked = await call(client, "check_explanations", { review_code: reviewCode, checks: [{ number: 1, explanation: "consistent", reference: "none" }] });
     assert.ok(checked.ok, checked.text);
-    const made = await call(client, "create_tests", { course: COURSE, set_codes: [setCode], publish: true });
+    const made = await call(client, "create_tests", { course: COURSE, set_codes: [setCode, /"(qs-[0-9a-f]{6})"/.exec(second.text)[1]], publish: true });
     assert.ok(made.ok, made.text);
     assert.equal(sent.inserts.length, 1);
     assert.equal(sent.publishes.length, 0);
@@ -781,7 +765,7 @@ test("open-ended questions are reviewed part by part: blind answers first, then 
     // Saved out of order: the test still follows the paper.
     const second = await call(client, "save_question_trees", { course: COURSE, paper: THEORY, job_code: job, questions: [withPdf(adaptedQ2(), pdf)] });
     const firstSave = await call(client, "save_question_trees", { course: COURSE, paper: THEORY, job_code: job, questions: [withPdf(adaptedQ1(), pdf)] });
-    assert.match(firstSave.text, /open-ended paper's comprehensive test, named by its month, year, paper number and code/);
+    assert.match(firstSave.text, /comprehensive test, named by its month, year, paper number and code/);
     const codes = [second, firstSave].map((r) => /"(qs-[0-9a-f]{6})"/.exec(r.text)[1]);
     const reviews = [second, firstSave].map((r) => /review_code "(rv-[0-9a-f]{6})"/.exec(r.text)[1]);
 
@@ -860,9 +844,9 @@ test("a paper test is not made until every question of the inventory is saved", 
     assert.match(made.text, /accounts for 1 of the paper's 2 questions: not saved: 2/);
 });
 
-// ── Exact imports, and multiple-choice papers ─────────────────────────────────────────────────────
+// ── Exact imports, and multiple-choice questions in a written paper ─────────────────────────────────────────────────────
 
-test("an exact import uses the official scheme only when one was given, and is reviewed before its test is published", async () => {
+test("an exact import marks a scheme official only when the mark scheme PDF has it, and is reviewed before its test is published", async () => {
     const { ctx, sent } = fakeContext({ passages: ["Light and photosynthesis"] });
     const client = await connect(ctx);
     const pdf = theoryPdf();
@@ -872,12 +856,6 @@ test("an exact import uses the official scheme only when one was given, and is r
         "2 (a) creditworthy point 1 [1]", "creditworthy point 2 [1]",
         "(b) creditworthy point 1 [1]", "creditworthy point 2 [1]", "creditworthy point 3 [1]"]]);
     await read(client, scheme);
-    const noScheme = await paperJob(client, { pdf, mode: "exact", extra: { exact_reason: "The reviewer asked to copy the paper exactly." } });
-    await call(client, "record_inventory", { job_code: noScheme.job, questions: THEORY_INVENTORY, total_marks: 9 });
-    const official = await call(client, "save_question_trees", { course: COURSE, paper: THEORY, job_code: noScheme.job, questions: [{ key: "1", tree: adaptedQ1("uploaded").tree }] });
-    assert.equal(official.ok, false);
-    assert.match(official.text, /no mark scheme PDF was given/);
-
     const { job } = await paperJob(client, { pdf, mode: "exact", extra: { exact_reason: "The reviewer asked to copy the paper exactly.", mark_scheme_pdf: scheme } });
     await call(client, "record_inventory", { job_code: job, questions: THEORY_INVENTORY, total_marks: 9 });
     const saved = await call(client, "save_question_trees", { course: COURSE, paper: THEORY, job_code: job, questions: [{ key: "1", tree: adaptedQ1("uploaded").tree }, { key: "2", tree: adaptedQ2("uploaded").tree, passage: { content: "Pond weed releases oxygen in light." } }] });
@@ -894,30 +872,30 @@ test("an exact import uses the official scheme only when one was given, and is r
     assert.equal(sent.publishes.length, 1);
 });
 
-test("a 40-question multiple-choice paper is accounted for question by question, and an adapted question mirrors its own number", async () => {
+test("a 40-question mixed paper is accounted for question by question, and an adapted question mirrors its own number", async () => {
     const { ctx } = fakeContext();
     const client = await connect(ctx);
-    const pdf = mcqPdf();
-    const { job } = await paperJob(client, { pdf, paper: MCQ_PAPER, mode: "exact", extra: { exact_reason: "Copy the paper exactly, as the reviewer asked." } });
-    const short = await call(client, "record_inventory", { job_code: job, questions: MCQ_INVENTORY.slice(0, 39), total_marks: 39 });
+    const pdf = mixedPdf();
+    const { job } = await paperJob(client, { pdf, paper: MIXED_PAPER, mode: "exact", extra: { exact_reason: "Copy the paper exactly, as the reviewer asked." } });
+    const short = await call(client, "record_inventory", { job_code: job, questions: MIXED_INVENTORY.slice(0, 39), total_marks: 39 });
     assert.equal(short.ok, false);
     assert.match(short.text, /the paper's total is 40; the inventory adds up to 39/);
     assert.match(short.text, /question 40 is on page 5 but not in the inventory/);
-    assert.ok((await call(client, "record_inventory", { job_code: job, questions: MCQ_INVENTORY, total_marks: 40 })).ok);
+    assert.ok((await call(client, "record_inventory", { job_code: job, questions: MIXED_INVENTORY, total_marks: 40 })).ok);
     const row = (n) => {
         const options = ["Nucleus", "Cell wall", "Vacuole", "Chloroplast"].map((o) => `${o} ${n}`);
         return { key: String(n), title: `Cell control ${n}`, micro_module_id: MICRO, content: `Which structure in cell number ${n} controls the activities of the cell?`, question_type: "multiple_choice", difficulty: "easy", answer_options: options.map((t) => ({ text: t })), correct_answers: [0], explanation: explained(options, [0]) };
     };
-    const half = await call(client, "save_questions", { course: COURSE, source: "pdf_mapping", paper: MCQ_PAPER, job_code: job, questions: Array.from({ length: 20 }, (_, i) => row(i + 1)) });
+    const half = await call(client, "save_questions", { course: COURSE, source: "pdf_mapping", paper: MIXED_PAPER, job_code: job, questions: Array.from({ length: 20 }, (_, i) => row(i + 1)) });
     assert.ok(half.ok, half.text);
     assert.match(half.text, /20 of 40 questions of the paper saved/);
     const set = /"(qs-[0-9a-f]{6})"/.exec(half.text)[1];
     const early = await call(client, "create_tests", { course: COURSE, set_codes: [set] });
     assert.match(early.text, /accounts for 20 of the paper's 40 questions: not saved: 21–40/);
 
-    const adapted = await paperJob(client, { pdf, paper: MCQ_PAPER });
-    await call(client, "record_inventory", { job_code: adapted.job, questions: MCQ_INVENTORY, total_marks: 40 });
-    const wrong = await call(client, "save_questions", { course: COURSE, paper: MCQ_PAPER, job_code: adapted.job, questions: [{ ...row(3), sub_module_id: SUB, syllabus_point: "2.1 Cell structure", reference: { pdf, page: 2, question: "4", quote: "Which structure in cell number 4 controls" } }] });
+    const adapted = await paperJob(client, { pdf, paper: MIXED_PAPER });
+    await call(client, "record_inventory", { job_code: adapted.job, questions: MIXED_INVENTORY, total_marks: 40 });
+    const wrong = await call(client, "save_questions", { course: COURSE, paper: MIXED_PAPER, job_code: adapted.job, questions: [{ ...row(3), sub_module_id: SUB, syllabus_point: "2.1 Cell structure", reference: { pdf, page: 2, question: "4", quote: "Which structure in cell number 4 controls" } }] });
     assert.equal(wrong.ok, false);
     assert.match(wrong.text, /Question 3: its reference is question 4/);
 });
@@ -948,11 +926,11 @@ test("copied questions get picture and table tags too, after the paper's details
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     const options = ["A", "B", "C", "D"];
-    const fixture = await startPaperFixture(client, COURSE, MCQ_PAPER, [{}]);
+    const fixture = await startPaperFixture(client, COURSE, MIXED_PAPER, [{ question_type: "multiple_choice" }]);
     assert.ok(fixture.job);
-    const saved = await call(client, "save_questions", { course: COURSE, source: "pdf_mapping", paper: MCQ_PAPER, job_code: fixture.job, questions: [{ key: "1", title: "Graph", micro_module_id: MICRO, content: "Which line shows the rate?", image_url: `${STORAGE}/public/question-images/u1/graph.png`, question_type: "multiple_choice", answer_options: options.map((t) => ({ text: t })), correct_answers: [0], explanation: explained(options, [0]) }] });
+    const saved = await call(client, "save_questions", { course: COURSE, source: "pdf_mapping", paper: MIXED_PAPER, job_code: fixture.job, questions: [{ key: "1", title: "Graph", micro_module_id: MICRO, content: "Which line shows the rate?", image_url: `${STORAGE}/public/question-images/u1/graph.png`, question_type: "multiple_choice", answer_options: options.map((t) => ({ text: t })), correct_answers: [0], explanation: explained(options, [0]) }] });
     assert.ok(saved.ok, saved.text);
-    assert.deepEqual(sent.imports[0].questions[0].tags_jsonb, ["May/June", "2025", "Paper 2", "0610/22", "image", "imagebasedquestion"]);
+    assert.deepEqual(sent.imports[0].questions[0].tags_jsonb, ["May/June", "2025", "Paper 2", "0610/22", "openendedquestion", "image", "imagebasedquestion"]);
 });
 
 test("a fix to a paper question keeps its parts and marks, and a mark scheme that adds up", async () => {

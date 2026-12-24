@@ -353,6 +353,33 @@ test("flat JSON payloads support diagnostic blueprint, save and both review stag
     assert.equal(sent.tests[0].test_data.questionOrder.length, 20);
 });
 
+test("the past paper alone is enough: no specification, uncertain coverage, and the draft test is still made", async () => {
+    const { ctx, stored, sent } = fake();
+    const client = await connect(ctx);
+    const paper = writePdf("paper.pdf", [["Cambridge Biology 0610/22", "Examination paper"]]);
+    assert.ok((await call(client, "read_pdf", { path: paper, images: false })).ok);
+    const start = await call(client, "start_diagnostic_job", { course: COURSE, paper_pdf: paper });
+    assert.ok(start.ok, start.text);
+    const job = /job_code "(jb-[0-9a-f]{6})"/.exec(start.text)[1];
+    const blueprint = await call(client, "record_diagnostic_blueprint", { job_code: job, identity_evidence: [],
+        identity: { board: "Cambridge", qualification: "IGCSE", subject: "Biology", code: "0610", tier: "not stated", exam_years: "not stated", assessment_objectives: "not stated" },
+        questions: rows().map((q) => ({ key: q.key, sub_module_id: q.sub_module_id, syllabus_point: q.syllabus_point })) });
+    assert.ok(blueprint.ok, blueprint.text);
+    const saved = await call(client, "save_questions", { course: COURSE, job_code: job, questions: rows() });
+    assert.ok(saved.ok, saved.text);
+    const review_code = /review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1];
+    const ids = [...stored.keys()];
+    assert.ok((await call(client, "check_review_answers", { review_code, answers: ids.map((id, i) => ({ number: i + 1, choice: letterAt(optionOrder(id, 4).indexOf(stored.get(id).correct_answers[0])), syllabus: "in" })) })).ok);
+    assert.ok((await call(client, "check_explanations", { review_code, checks: ids.map((_, i) => ({ number: i + 1, explanation: "consistent", reference: "none" })) })).ok);
+    const coverage = await call(client, "check_diagnostic_blueprint", { job_code: job, identity: "uncertain", coverage: "uncertain", official_source: "unverified", note: "No specification was given." });
+    assert.ok(coverage.ok, coverage.text);
+    const made = await call(client, "create_diagnostic_test", { job_code: job });
+    assert.ok(made.ok, made.text);
+    assert.match(made.text, /Curriculum review remains uncertain/);
+    assert.equal(sent.tests.length, 1);
+    assert.equal(sent.tests[0].status, "draft");
+});
+
 test("stored diagnostic distribution checks unique IDs, ordered difficulty and answer balance", () => {
     const trees = rows().map((q, i) => ({ ...q, id: String(i), type: q.question_type }));
     assert.deepEqual(diagnosticSetProblems(trees), []);

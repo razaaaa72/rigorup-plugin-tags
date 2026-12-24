@@ -280,10 +280,10 @@ test("an unknown review code or option letter is refused", async () => {
     assert.match(text(result), /letter/);
 });
 
-test("questions copied from an MCQ past paper are reviewed too", async () => {
+test("multiple-choice questions copied from a written paper are reviewed too", async () => {
     const { ctx } = fakeContext();
     const client = await connect(ctx);
-    const paper = { kind: "mcq", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0610/22" };
+    const paper = { kind: "open_ended", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0610/22" };
     const saved = await client.callTool({
         name: "save_questions",
         arguments: { course: COURSE, source: "pdf_mapping", paper, questions: [mcq("q1", { sub_module_id: undefined })] },

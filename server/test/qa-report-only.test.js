@@ -7,7 +7,7 @@ import { qaCoursePrompt } from "../dist/qa/guidance.js";
 import { CATEGORIES } from "../dist/qa/checks.js";
 import { loadAudit } from "../dist/qa/state.js";
 import { readXlsx } from "../dist/qa/xlsx.js";
-import { connect, fakeContext, fakeRigorup, letterFor } from "./qa/fake.js";
+import { connect, fakeContext, fakeRigorup, letterFor, startAudit } from "./qa/fake.js";
 
 const COURSE = "11111111-1111-4111-8111-111111111111";
 const TREE = {
@@ -92,7 +92,7 @@ test("an official mark-scheme path is saved but not read until blind answers are
     const { call } = await connect(ctx);
     const markScheme = "/tmp/AQA-7356-paper-mark-scheme.pdf";
 
-    const start = await call("start_audit", { course: COURSE, mark_scheme_pdf: markScheme });
+    const start = await startAudit(call, { course: COURSE, mark_scheme_pdf: markScheme });
     assert.ok(!start.isError, start.text);
     assert.match(start.text, /official mark-scheme PDF.*read it after the blind answers/i);
     const code = /Audit (qa-[0-9a-f]{6}) started/.exec(start.text)?.[1];
@@ -123,7 +123,7 @@ test("a completed audit produces one six-column error sheet without answer optio
     const ctx = fakeContext(api);
     const { call } = await connect(ctx);
 
-    const start = await call("start_audit", { course: COURSE });
+    const start = await startAudit(call, { course: COURSE });
     assert.ok(!start.isError, start.text);
     const code = /Audit (qa-[0-9a-f]{6}) started/.exec(start.text)?.[1];
     assert.ok(code, start.text);
@@ -169,7 +169,7 @@ test("a completed audit produces one six-column error sheet without answer optio
     assert.match(sheets[0].rows[1][5], /Metadata errors/);
     assert.equal(db.calls.length, 0, "an audit never changes questions or tests");
     assert.equal(db.imports.length, 0, "an audit never imports or creates RigorUp questions");
-    const nextAudit = await call("start_audit", { course: COURSE });
+    const nextAudit = await startAudit(call, { course: COURSE });
     assert.ok(!nextAudit.isError, nextAudit.text);
 });
 
@@ -177,7 +177,7 @@ test("AI findings go straight into the error sheet without a confirmation or cor
     const { api } = fakeRigorup({ tree: TREE, questions: [QUESTION] });
     const ctx = fakeContext(api);
     const { call } = await connect(ctx);
-    const start = await call("start_audit", { course: COURSE });
+    const start = await startAudit(call, { course: COURSE });
     const code = /Audit (qa-[0-9a-f]{6}) started/.exec(start.text)?.[1];
     assert.ok(code, start.text);
     const page = await call("audit_questions", { code });
@@ -246,7 +246,7 @@ test("each audit pass handles up to 20 questions without skipping any", async ()
     }));
     const { api } = fakeRigorup({ tree: TREE, questions });
     const { call } = await connect(fakeContext(api));
-    const start = await call("start_audit", { course: COURSE });
+    const start = await startAudit(call, { course: COURSE });
     const code = /Audit (qa-[0-9a-f]{6}) started/.exec(start.text)?.[1];
     assert.ok(code, start.text);
 
@@ -304,7 +304,7 @@ test("open-ended checks receive the course's assessment objectives and saved AO 
         return rubric;
     };
     const { call } = await connect(fakeContext(api));
-    const start = await call("start_audit", { course: COURSE });
+    const start = await startAudit(call, { course: COURSE });
     const code = /Audit (qa-[0-9a-f]{6}) started/.exec(start.text)?.[1];
     assert.ok(code, start.text);
     const blind = await call("audit_questions", { code });
@@ -330,7 +330,7 @@ test("a 500-question course completes through 20-question batches and exports ev
     const { api, db } = fakeRigorup({ tree: TREE, questions });
     const ctx = fakeContext(api);
     const { call } = await connect(ctx);
-    const start = await call("start_audit", { course: COURSE });
+    const start = await startAudit(call, { course: COURSE });
     assert.ok(!start.isError, start.text);
     const code = /Audit (qa-[0-9a-f]{6}) started/.exec(start.text)?.[1];
     assert.ok(code, start.text);

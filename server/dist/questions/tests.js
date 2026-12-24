@@ -15,11 +15,6 @@ export const FOCUSED_TESTS = [
 export const COMPREHENSIVE_MINUTES = 60;
 /** "Easy - Opportunity Cost - Sub Module". */
 export const focusedName = (level, subModuleTitle) => `${level} - ${String(subModuleTitle).trim()} - Sub Module`;
-/** "Practice Paper 3 (P2)" for Paper 2; "Practice Paper 3" when there is no paper number. */
-export function practiceName(n, paperNumber) {
-    const digits = /\d+/.exec(String(paperNumber ?? ""))?.[0];
-    return digits ? `Practice Paper ${n} (P${digits})` : `Practice Paper ${n}`;
-}
 /** "May/June 2025 Paper 2 0610/22" from the paper's details [month, year, paper number, paper code]. */
 export const pastPaperName = (details) => details.slice(0, 4).map((d) => String(d).trim()).join(" ");
 /**
@@ -70,16 +65,6 @@ export function paperChoiceVariants(questions, choiceGroups = [], limit = 32) {
         questionNumbers: all.filter((number) => !grouped.has(number) || variant.selected.has(number)),
         optionLabel: variant.labels.join(" + "),
     }));
-}
-/** One more than the highest "Practice Paper N" already in the course (any status), so numbers never repeat. */
-export function nextPracticeNumber(names) {
-    let highest = 0;
-    for (const name of names) {
-        const n = /^\s*practice paper (\d+)\b/i.exec(String(name ?? ""))?.[1];
-        if (n)
-            highest = Math.max(highest, Number(n));
-    }
-    return highest + 1;
 }
 /** A node's marks: a leaf's points, or an answerable parent's own points plus its parts' (backend question_import._marks). */
 function nodeMarks(node) {

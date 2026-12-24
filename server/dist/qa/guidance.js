@@ -3,19 +3,19 @@
  */
 export const SERVER_INSTRUCTIONS = `RigorUp QA checks every question in a RigorUp course and writes one Excel sheet containing only questions with errors.
 For a QA request, start one audit and work through its read-only QA tools until the report is complete, then stop. These instructions apply to the QA audit only and do not restrict the plugin's question-creation or editing workflows.
-1. Sign in if needed and read the official syllabus PDF when its path was provided.
-2. Start the audit for the named course and optional sub-module.
+1. Sign in if needed. A QA audit needs the course's specification (official syllabus) PDF and its course structure PDF: ask the reviewer for a missing one, and read every page of both with read_pdf.
+2. Start the audit with both PDFs for the named course. It loads every question the course has on the platform; use a sub-module only when the reviewer asks.
 3. Solve every question blind before opening any optional official mark-scheme PDF. Give a brief answer and only the working needed to verify it.
-4. After all blind answers are recorded, read the optional official mark-scheme PDF once, then check every full question against the syllabus, rubric and error checklist.
+4. After all blind answers are recorded, read the optional official mark-scheme PDF once, then check every full question against the specification, course structure, rubric and error checklist.
 5. Write the Excel report only after every question has been solved and checked.
-Never ask the reviewer to approve or fix questions. Never create, edit, replace, publish, delete or move questions or tests. A finding needs specific evidence. Never claim perfect accuracy. If the course rubric or syllabus evidence is unavailable, say so in the final chat reply. Never ask for the reviewer's password in chat. Sign-in opens a local page. Every tool result identifies its RigorUp environment.`;
+Never ask the reviewer to approve or fix questions. Never create, edit, replace, publish, delete or move questions or tests. A finding needs specific evidence. Never claim perfect accuracy. If the course rubric or specification evidence is unavailable, say so in the final chat reply. Never ask for the reviewer's password in chat. Sign-in opens a local page. Every tool result identifies its RigorUp environment.`;
 
 export const AUDIT_RULES = `## Full academic review
 Check all of the following for every question. The code also checks objective structure, answer-key structure, equation rendering, topic identifiers, tags and exact duplicates.
 
 1. **Syllabus misalignment**. Check the concept against the official syllabus and its version. State the syllabus point when it is in scope. When it is out of scope, identify the unsupported concept and the syllabus section that excludes it.
 2. **Course mismatch**. Check board, grade, qualification, level, tier, pathway and subject against the course.
-3. **Incorrect mapping**. Check module, sub-module, micro-module and topic assignment against the concept being tested.
+3. **Incorrect mapping**. Check module, sub-module, micro-module and topic assignment against the concept being tested and the course structure PDF. Report a module, sub-module or micro-module of the question that the course structure PDF does not have, or places elsewhere.
 4. **Incorrect answer**. Solve independently, verify the answer key, and check the facts, units, signs, rounding and significant figures.
 5. **Explanation errors**. Check the explanation saved with the RigorUp question for correctness and completeness. It should show the reasoning without shortcuts, use details from the question when needed, and make the path to the answer understandable to learners with different levels of confidence.
 6. **Answer–solution mismatch**. Check that the key, question, worked solution and saved explanation agree.
@@ -44,13 +44,15 @@ function given(value, fallback) {
 
 export function qaCoursePrompt(args) {
     return `Check the questions in the RigorUp course ${given(args.course, "named in my message (ask me for the course only if I did not give a name, link or id)")} and give me one Excel file with one sheet and only these columns: Sr No., Question ID, Question (no options), Tags, Module & Sub-module, Reason of Error.
-${args.syllabus?.trim() ? `Official syllabus PDF: ${args.syllabus.trim()}. Read it before checking.` : "If no syllabus PDF was provided, use the current official syllabus you know for this course. Do not stop to ask for a PDF."}
+Specification (official syllabus) PDF: ${given(args.syllabus, "as named or attached in my message (ask me for it if there is none)")}.
+Course structure PDF: ${given(args.course_structure, "as named or attached in my message (ask me for it if there is none)")}.
+Read every page of both before starting the audit.
 ${args.mark_scheme_pdf?.trim() ? `Official mark-scheme PDF: ${args.mark_scheme_pdf.trim()}. Do not read it before the blind answers are complete. Read it once before the full review. Use it as an answer source only for a matching question. For unrelated questions, use it only as an example of marking conventions and exam style.` : ""}
-${args.sub_module?.trim() ? `Limit the audit to the sub-module ${args.sub_module.trim()}.` : "Check the whole course."}
+${args.sub_module?.trim() ? `Limit the audit to the sub-module ${args.sub_module.trim()}.` : "Check every question the course has on the platform."}
 ${args.notes?.trim() ? `Additional context: ${args.notes.trim()}\n` : ""}
 Complete the audit in this request. Process all questions in batches. Before seeing any saved answers or explanations, solve every question independently and submit a brief answer with only the essential working needed to verify it. After all blind answers are recorded, read the optional official mark-scheme PDF once, then do the full checklist review and write the report. Check the explanation saved in RigorUp during the full review. Continue through every page and do not leave any question unchecked. Use the read-only tools only. Do not confirm findings in a separate round, ask me to review decisions, or make any changes to RigorUp.
 
-The question column must contain the question stem, shared passage and question parts when present, without answer options. The report should contain one row per question with an error and no clean-question rows. In the final chat reply, give the file path, total questions checked and number of error rows. State when an official syllabus or assessment-objective reference was unavailable.
+The question column must contain the question stem, shared passage and question parts when present, without answer options. The report should contain one row per question with an error and no clean-question rows. In the final chat reply, give the file path, total questions checked and number of error rows. State when an assessment-objective reference was unavailable.
 
 ${AUDIT_RULES}`;
 }

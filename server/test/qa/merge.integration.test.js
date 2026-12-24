@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { connect, fakeContext, fakeRigorup } from "./fake.js";
+import { connect, fakeContext, fakeRigorup, startAudit } from "./fake.js";
 
 const COURSE = "11111111-1111-4111-8111-111111111111";
 const TREE = {
@@ -41,7 +41,7 @@ test("QA tools that persist local audit state or reports do not claim to be side
 test("QA course-name lookup uses the signed-in organisation id", async () => {
     const { api, db } = fakeRigorup({ tree: TREE });
     const { call } = await connect(fakeContext(api));
-    const started = await call("start_audit", { course: TREE.course_name });
+    const started = await startAudit(call, { course: TREE.course_name });
     assert.ok(!started.isError, started.text);
     assert.deepEqual(db.courseSearches, ["org1"]);
 });

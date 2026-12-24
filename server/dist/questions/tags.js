@@ -3,15 +3,14 @@ import { UserFacingError } from "../errors.js";
  * The academic team's tag rules. The server sets every question's tags_jsonb from these rules and
  * ignores tags the AI writes, so a long import cannot forget or misspell one.
  *
- * - Questions written from a resource PDF (source ai_generated): the sub-module name in lowercase and,
+ * - New questions (source ai_generated): the sub-module name in lowercase and,
  *   when it has several words, also without spaces; plus "table" and "tablebasedquestion" when the question
  *   has a Markdown table, and "image" and "imagebasedquestion" when it has a picture (image_url).
- * - MCQ past papers (paper.kind "mcq"): month, year, paper number, paper code, e.g.
+ * - Past papers: month, year, paper number, paper code, e.g.
  *   "May/June", "2025", "Paper 2", "0610/22". A specimen paper is a past paper with the month "Specimen",
  *   e.g. "Specimen", "2027", "Paper 2", "0266/02".
- * - Open-ended past papers (paper.kind "open_ended"): the same four, then "openendedquestion".
- * - New MCQs written from a past paper (source ai_generated with paper): the sub-module tags above, then the
- *   paper's four details. Never "openendedquestion": they are multiple-choice, whatever the paper was.
+ *   Their last tag is "openendedquestion" (paper.kind "open_ended"; the tools refuse a "mcq" paper).
+ * - Questions adapted from a past paper: the sub-module tags above, then the paper's tags.
  */
 export const OPEN_ENDED_TAG = "openendedquestion";
 export const TABLE_TAG = "table";

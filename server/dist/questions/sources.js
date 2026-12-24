@@ -71,6 +71,12 @@ export async function findSource(stateDir, path) {
 }
 /** Lower case, letters and digits only, one space between words: how quotes and page text are compared. */
 export const comparable = (text) => String(text ?? "").normalize("NFKC").toLowerCase().replace(/[‘’´`]/g, "'").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+/** True for an exam paper: its cover prints the paper's total marks, which exam questions and revision notes never do. */
+export async function isPastPaper(path) {
+    const cover = (await pageText(path, 1).catch(() => "")).replace(/\s+/g, " ");
+    return /\b(?:total|maximum) (?:number of )?marks? (?:for|available for|on) this (?:question )?paper\b/i.test(cover) ||
+        (/\bgeneral instructions\b/i.test(cover) && /\bmax(?:imum|\.)? ?marks?\b/i.test(cover));
+}
 /** The text of one page, read again from the PDF now. */
 export async function pageText(path, page) {
     const read = await readPdf(pdfKey(path), page, page, false);

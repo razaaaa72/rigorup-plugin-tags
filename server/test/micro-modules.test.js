@@ -26,7 +26,7 @@ const TREE = { course_id: COURSE, course_name: "British Cambridge IGCSE Biology 
     { id: BARE, title: "Water Pollution", micro_modules: [] },
 ] }] };
 const WRITTEN = { kind: "open_ended", month: "May/June", year: "2025", paper_number: "Paper 4", paper_code: "0610/42" };
-const MCQ_PAPER = { kind: "mcq", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0610/22" };
+const MIXED_PAPER = { kind: "open_ended", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0610/22" };
 const OPTIONS = ["Sulfur dioxide", "Oxygen", "Argon", "Helium"];
 const row = (extra = {}) => ({ key: "1", title: "Acid rain gas", content: "Which gas is the main cause of acid rain?", question_type: "multiple_choice", difficulty: "easy",
     answer_options: OPTIONS.map((t) => ({ text: t })), correct_answers: [0], explanation: explained(OPTIONS, [0]), sub_module_id: SUB, ...extra });
@@ -88,8 +88,8 @@ test("a question, and every part that moves elsewhere, needs its own micro-modul
 test("copied and adapted single questions are refused without a micro-module, and saved with one", async () => {
     for (const mode of ["exact", "adapted"]) {
         const { client, call, sent } = await setup();
-        const { job, reference } = await startPaperFixture(client, COURSE, MCQ_PAPER, [{}], { mode });
-        const save = (extra) => call("save_questions", { course: COURSE, paper: MCQ_PAPER, job_code: job, source: mode === "exact" ? "pdf_mapping" : "ai_generated",
+        const { job, reference } = await startPaperFixture(client, COURSE, MIXED_PAPER, [{ question_type: "multiple_choice" }], { mode });
+        const save = (extra) => call("save_questions", { course: COURSE, paper: MIXED_PAPER, job_code: job, source: mode === "exact" ? "pdf_mapping" : "ai_generated",
             questions: [row({ ...(mode === "adapted" ? { reference: reference(1), syllabus_point: "1.1 Acid rain" } : {}), ...extra })] });
         const without = await save({});
         assert.equal(without.ok, false, mode);
