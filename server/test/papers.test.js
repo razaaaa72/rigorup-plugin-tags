@@ -25,9 +25,10 @@ import { inventoryProblems, schemeTextVerified } from "../dist/questions/papers.
 const COURSE = "11111111-1111-4111-8111-111111111111";
 const MODULE = "22222222-2222-4222-8222-222222222222";
 const SUB = "33333333-3333-4333-8333-333333333333";
+const MICRO = "a1111111-1111-4111-8111-000000000001";
 const BIOLOGY = "British Cambridge IGCSE Biology Extended (0610)";
 const STORAGE = "https://sb.example.test/storage/v1/object";
-const MODULES = [{ id: MODULE, title: "Cells", sub_modules: [{ id: SUB, title: "Cell Structure", micro_modules: [] }] }];
+const MODULES = [{ id: MODULE, title: "Cells", sub_modules: [{ id: SUB, title: "Cell Structure", micro_modules: [{ id: MICRO, title: "Cell Structure basics" }] }] }];
 const THEORY = { kind: "open_ended", month: "May/June", year: "2025", paper_number: "Paper 4", paper_code: "0610/42" };
 const MCQ_PAPER = { kind: "mcq", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0610/22" };
 
@@ -141,7 +142,7 @@ const adaptedQ1 = (source) => ({
     key: "1",
     reference: { page: 2, question: "1", quote: "State the function of the nucleus in a cell" },
     tree: {
-        type: "composite", title: "Animal cell structures", content: "", sub_module_id: SUB, difficulty: "medium",
+        type: "composite", title: "Animal cell structures", content: "", sub_module_id: SUB, micro_module_id: MICRO, difficulty: "medium",
         parts: [
             part("a", 1, "State the role of the cell membrane.", { source }),
             { part_label: "b", type: "composite", content: "Fig. 1.1 shows an animal cell seen under a light microscope.", images: [{ url: `${STORAGE}/public/question-images/u1/cell-1.png` }], parts: [
@@ -155,7 +156,7 @@ const adaptedQ2 = (source) => ({
     key: "2",
     reference: { page: 3, question: "2", quote: "shows the rate of photosynthesis at different light intensities" },
     tree: {
-        type: "composite", title: "Light and photosynthesis", sub_module_id: SUB, difficulty: "hard",
+        type: "composite", title: "Light and photosynthesis", sub_module_id: SUB, micro_module_id: MICRO, difficulty: "hard",
         content: "Table 2.1 shows the rate of oxygen release by pond weed at different light intensities.\n\n| Light intensity / units | 1 | 3 | 5 |\n| --- | --- | --- | --- |\n| Rate / bubbles per minute | 4 | 10 | 13 |",
         parts: [part("a", 2, "Describe the trend shown by the data in Table 2.1.", { source }), part("b", 3, "Calculate the percentage increase in rate between 1 and 3 units.", { source })],
     },
@@ -343,7 +344,7 @@ test("a normalized inventory number remains the key when its paper question is s
     assert.ok(recorded.ok, recorded.text);
     const saved = await call(client, "save_question_trees", {
         course: COURSE, paper: THEORY, job_code: job,
-        questions: [{ key: "01", tree: { type: "open_ended", title: "Reason", content: "State one reason.", points: 1, rubric: scheme(1) } }],
+        questions: [{ key: "01", tree: { type: "open_ended", title: "Reason", micro_module_id: MICRO, content: "State one reason.", points: 1, rubric: scheme(1) } }],
     });
     assert.ok(saved.ok, saved.text);
     assert.equal(sent.trees.length, 1);
@@ -439,11 +440,11 @@ test("a paper with an either-or section is reviewed in full and creates one draf
 
     const makePart = (label, points) => part(label, points, `Give a creditworthy response for ${label}.`);
     const rows = [
-        { key: "1", tree: { type: "open_ended", title: "Question 1", content: "State one concept.", points: 4, rubric: scheme(4) } },
-        { key: "2", tree: { type: "composite", title: "Question 2", content: "Explain the ideas.", parts: [makePart("a", 8), makePart("b", 6)] } },
-        { key: "3", tree: { type: "composite", title: "Question 3", content: "Discuss both views.", parts: [makePart("a", 10), makePart("b", 6)] } },
-        { key: "4", tree: { type: "open_ended", title: "Question 4", content: "Write about the first topic.", points: 26, rubric: scheme(26) } },
-        { key: "5", tree: { type: "open_ended", title: "Question 5", content: "Write about the second topic.", points: 26, rubric: scheme(26) } },
+        { key: "1", tree: { type: "open_ended", title: "Question 1", micro_module_id: MICRO, content: "State one concept.", points: 4, rubric: scheme(4) } },
+        { key: "2", tree: { type: "composite", title: "Question 2", micro_module_id: MICRO, content: "Explain the ideas.", parts: [makePart("a", 8), makePart("b", 6)] } },
+        { key: "3", tree: { type: "composite", title: "Question 3", micro_module_id: MICRO, content: "Discuss both views.", parts: [makePart("a", 10), makePart("b", 6)] } },
+        { key: "4", tree: { type: "open_ended", title: "Question 4", micro_module_id: MICRO, content: "Write about the first topic.", points: 26, rubric: scheme(26) } },
+        { key: "5", tree: { type: "open_ended", title: "Question 5", micro_module_id: MICRO, content: "Write about the second topic.", points: 26, rubric: scheme(26) } },
     ];
     const saved = await call(client, "save_question_trees", { course: COURSE, paper, job_code: job, questions: rows });
     assert.ok(saved.ok, saved.text);
@@ -651,7 +652,7 @@ test("adapted MCQ papers save in batches, review and create a paper-ordered draf
     const rows = [
         { title: "Cell control", content: "Which organelle contains most genetic material?", syllabus_point: "Cell structures" },
         { title: "Aerobic respiration", content: "Which gas is required for aerobic respiration?", syllabus_point: "Respiration" },
-    ].map((q, i) => ({ ...q, key: String(i + 1), question_type: "multiple_choice", difficulty: "medium", sub_module_id: SUB,
+    ].map((q, i) => ({ ...q, key: String(i + 1), question_type: "multiple_choice", difficulty: "medium", sub_module_id: SUB, micro_module_id: MICRO,
         answer_options: options[i].map((text) => ({ text })), correct_answers: [0], explanation: explained(options[i], [0]), reference: fixture.reference(i + 1) }));
     const saves = [];
     for (const row of [...rows].reverse()) {
@@ -708,7 +709,7 @@ test("tree saves reject MCQ explanations that omit the teaching template and sep
     const client = await connect(ctx);
     const tree = {
         type: "multiple_choice", title: "Stratified Sampling", content: "Which method selects proportionally from groups?",
-        points: 1, difficulty: "easy", sub_module_id: SUB,
+        points: 1, difficulty: "easy", sub_module_id: SUB, micro_module_id: MICRO,
         answer_options: ["Systematic sampling", "Stratified sampling", "Quota sampling", "Opportunity sampling"].map((text) => ({ text })),
         correct_answers: [1],
         explanation: "Step 1: Recall the definition of stratified sampling. Step 2: Match the definition to the options. Therefore, the correct answer is Stratified sampling.",
@@ -725,7 +726,7 @@ test("a legacy saved MCQ with a malformed explanation is reported, and its paper
     const client = await connect(ctx);
     const tree = {
         type: "multiple_choice", title: "Stratified Sampling", content: "Which method selects proportionally from groups?",
-        points: 1, difficulty: "easy", sub_module_id: SUB,
+        points: 1, difficulty: "easy", sub_module_id: SUB, micro_module_id: MICRO,
         answer_options: ["Systematic sampling", "Stratified sampling", "Quota sampling", "Opportunity sampling"].map((text) => ({ text })),
         correct_answers: [1], explanation: explained(["one", "two", "three", "four"], [1]),
     };
@@ -905,7 +906,7 @@ test("a 40-question multiple-choice paper is accounted for question by question,
     assert.ok((await call(client, "record_inventory", { job_code: job, questions: MCQ_INVENTORY, total_marks: 40 })).ok);
     const row = (n) => {
         const options = ["Nucleus", "Cell wall", "Vacuole", "Chloroplast"].map((o) => `${o} ${n}`);
-        return { key: String(n), title: `Cell control ${n}`, content: `Which structure in cell number ${n} controls the activities of the cell?`, question_type: "multiple_choice", difficulty: "easy", answer_options: options.map((t) => ({ text: t })), correct_answers: [0], explanation: explained(options, [0]) };
+        return { key: String(n), title: `Cell control ${n}`, micro_module_id: MICRO, content: `Which structure in cell number ${n} controls the activities of the cell?`, question_type: "multiple_choice", difficulty: "easy", answer_options: options.map((t) => ({ text: t })), correct_answers: [0], explanation: explained(options, [0]) };
     };
     const half = await call(client, "save_questions", { course: COURSE, source: "pdf_mapping", paper: MCQ_PAPER, job_code: job, questions: Array.from({ length: 20 }, (_, i) => row(i + 1)) });
     assert.ok(half.ok, half.text);
@@ -924,7 +925,7 @@ test("a 40-question multiple-choice paper is accounted for question by question,
 test("a 55-question paper saved one question per call still gets its one test", async () => {
     const { ctx } = fakeContext();
     const client = await connect(ctx);
-    const items = Array.from({ length: 55 }, () => ({ tree: { type: "open_ended", title: "Reason", content: "State one reason.", points: 1, rubric: scheme(1) } }));
+    const items = Array.from({ length: 55 }, () => ({ tree: { type: "open_ended", title: "Reason", micro_module_id: MICRO, content: "State one reason.", points: 1, rubric: scheme(1) } }));
     const fixture = await startPaperFixture(client, COURSE, THEORY, items);
     assert.ok(fixture.job, fixture.error?.content?.[0]?.text);
     const codes = [];
@@ -949,7 +950,7 @@ test("copied questions get picture and table tags too, after the paper's details
     const options = ["A", "B", "C", "D"];
     const fixture = await startPaperFixture(client, COURSE, MCQ_PAPER, [{}]);
     assert.ok(fixture.job);
-    const saved = await call(client, "save_questions", { course: COURSE, source: "pdf_mapping", paper: MCQ_PAPER, job_code: fixture.job, questions: [{ key: "1", title: "Graph", content: "Which line shows the rate?", image_url: `${STORAGE}/public/question-images/u1/graph.png`, question_type: "multiple_choice", answer_options: options.map((t) => ({ text: t })), correct_answers: [0], explanation: explained(options, [0]) }] });
+    const saved = await call(client, "save_questions", { course: COURSE, source: "pdf_mapping", paper: MCQ_PAPER, job_code: fixture.job, questions: [{ key: "1", title: "Graph", micro_module_id: MICRO, content: "Which line shows the rate?", image_url: `${STORAGE}/public/question-images/u1/graph.png`, question_type: "multiple_choice", answer_options: options.map((t) => ({ text: t })), correct_answers: [0], explanation: explained(options, [0]) }] });
     assert.ok(saved.ok, saved.text);
     assert.deepEqual(sent.imports[0].questions[0].tags_jsonb, ["May/June", "2025", "Paper 2", "0610/22", "image", "imagebasedquestion"]);
 });

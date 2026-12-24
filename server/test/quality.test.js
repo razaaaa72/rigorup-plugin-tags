@@ -25,6 +25,7 @@ const MICRO = "55555555-5555-4555-8555-555555555555";
 const MICRO2 = "66666666-6666-4666-8666-666666666666";
 const MODULE2 = "77777777-7777-4777-8777-777777777777";
 const SUB3 = "88888888-8888-4888-8888-888888888888";
+const MICRO3 = "a1111111-1111-4111-8111-000000000003";
 const BIOLOGY = "British Cambridge IGCSE Biology Extended (0610)";
 
 function fakeContext() {
@@ -48,7 +49,7 @@ function fakeContext() {
                             { id: SUB2, title: "Water Pollution", micro_modules: [{ id: MICRO2, title: "Eutrophication" }] },
                         ],
                     },
-                    { id: MODULE2, title: "Cells", sub_modules: [{ id: SUB3, title: "Cell structure", micro_modules: [] }] },
+                    { id: MODULE2, title: "Cells", sub_modules: [{ id: SUB3, title: "Cell structure", micro_modules: [{ id: MICRO3, title: "Cell structure basics" }] }] },
                 ],
             }),
             importQuestions: async (request) => {
@@ -103,7 +104,7 @@ const mcq = (key, extra = {}) => ({
     correct_answers: [0],
     difficulty: "easy",
     explanation: explained(OPTIONS, [0]),
-    sub_module_id: SUB,
+    sub_module_id: SUB, micro_module_id: MICRO,
     syllabus_point: "Air pollution: sulfur dioxide and acid rain",
     ...extra,
 });
@@ -272,7 +273,7 @@ test("a multi-select explanation names every correct letter; open-ended rows nee
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     const multi = mcq("q1", { question_type: "multi_select", correct_answers: [0, 2], explanation: explained(OPTIONS, [0, 2]) });
-    const open = { key: "q2", title: "Acid rain damage", content: "Explain how acid rain damages trees.", question_type: "open_ended", answer_options: [], points: 2, sub_module_id: SUB, syllabus_point: "Air pollution: acid rain", reference: "Exam questions p.2 Q3" };
+    const open = { key: "q2", title: "Acid rain damage", content: "Explain how acid rain damages trees.", question_type: "open_ended", answer_options: [], points: 2, sub_module_id: SUB, micro_module_id: MICRO, syllabus_point: "Air pollution: acid rain", reference: "Exam questions p.2 Q3" };
     const result = await client.callTool({ name: "save_questions", arguments: { course: COURSE, questions: [multi, open] } });
     assert.ok(!result.isError, text(result));
     const wrong = await refusal(client, "save_questions", { course: COURSE, questions: [{ ...multi, explanation: explained(OPTIONS, [0, 3]) }] });

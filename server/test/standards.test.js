@@ -25,14 +25,16 @@ const SUB2 = "44444444-4444-4444-8444-444444444444";
 const MICRO = "55555555-5555-4555-8555-555555555555";
 const MODULE2 = "77777777-7777-4777-8777-777777777777";
 const SUB3 = "88888888-8888-4888-8888-888888888888";
+const MICRO2 = "a1111111-1111-4111-8111-000000000002";
+const MICRO3 = "a1111111-1111-4111-8111-000000000003";
 const BIOLOGY = "British Cambridge IGCSE Biology Extended (0610)";
 const STORAGE = "https://sb.example.test/storage/v1/object";
 const MODULES = [
     { id: MODULE, title: "Ecology", sub_modules: [
         { id: SUB, title: "Air Pollution", micro_modules: [{ id: MICRO, title: "Acid rain" }] },
-        { id: SUB2, title: "Water Pollution", micro_modules: [] },
+        { id: SUB2, title: "Water Pollution", micro_modules: [{ id: MICRO2, title: "Water Pollution basics" }] },
     ] },
-    { id: MODULE2, title: "Cells", sub_modules: [{ id: SUB3, title: "Cell structure", micro_modules: [] }] },
+    { id: MODULE2, title: "Cells", sub_modules: [{ id: SUB3, title: "Cell structure", micro_modules: [{ id: MICRO3, title: "Cell structure basics" }] }] },
 ];
 
 /** The backend's derived id: the same upload_id and key always give the same question (a re-send updates it). */
@@ -127,7 +129,7 @@ function mcq(n, extra = {}) {
         answer_options: options.map((t) => ({ text: t })),
         correct_answers: [0],
         explanation: explained(options, [0]),
-        sub_module_id: SUB,
+        sub_module_id: SUB, micro_module_id: MICRO,
         syllabus_point: `1.${n} Air pollution: sources of sulfur dioxide`,
         ...extra,
     };
@@ -467,7 +469,7 @@ test("fix_question checks malformed MCQ explanations inside a whole question tre
     const id = "cccccccc-cccc-4ccc-8ccc-000000000002";
     const tree = {
         id, type: "composite", title: "Grouped question", content: "Choose the correct method.",
-        module_id: MODULE, sub_module_id: SUB, updated_at: "x", course_id: COURSE,
+        module_id: MODULE, sub_module_id: SUB, micro_module_id: MICRO, updated_at: "x", course_id: COURSE,
         parts: [{ id: "dddddddd-dddd-4ddd-8ddd-000000000002", part_label: "a", type: "multiple_choice", content: "Which method?", points: 1,
             answer_options: OPTIONS.map((text) => ({ text })), correct_answers: [0], explanation: explained(OPTIONS, [0]) }],
     };

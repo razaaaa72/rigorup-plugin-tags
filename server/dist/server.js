@@ -11,7 +11,7 @@ import { explanationSheet, findReview, judge, picturePreview, pictureLinks, ques
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
 import { addTests, findSets, recordSet, setKind, setsForJob } from "./questions/sets.js";
 import { diagnosticEvidence, diagnosticPlan, diagnosticProblems, diagnosticSetProblems, DIAGNOSTIC_MINUTES } from "./questions/diagnostics.js";
-import { contentSimilarity, courseMap, distributionLine, duplicateProblems, explanationProblems, fingerprint, hasPicture, hasTable, literalNewlineProblems, mappingProblems, mathsProblems, questionExplanation, rowTextProblems, treeExplanationProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
+import { contentSimilarity, courseMap, distributionLine, duplicateProblems, explanationProblems, fingerprint, hasPicture, hasTable, literalNewlineProblems, mappingProblems, microModuleProblems, mathsProblems, questionExplanation, rowTextProblems, treeExplanationProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
 import { capacityProblems, findJob, jobLine, jobOfQuestion, jobPlan, jobState, paperLine, paperState, planText, saveJob, startJob } from "./questions/jobs.js";
 import { checkReference, comparable, examImageEstimate, pageText, pdfKey, questionNumberFromText, recordRead, findSource } from "./questions/sources.js";
 import { compactNumbers, inventoryProblems, labelTokens, paperTypeProblems, questionNumber, sameTreeIdentity, schemeProblems, schemeTextVerified, showLabel, structureProblems, visualTags } from "./questions/papers.js";
@@ -20,7 +20,7 @@ import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questio
 import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, nextPracticeNumber, paperChoiceVariants, pastPaperName, chooseFocused, practiceName, testRow, topicNode } from "./questions/tests.js";
 import { registerQaTools } from "./qa/tools.js";
 import { SERVER_INSTRUCTIONS as QA_SERVER_INSTRUCTIONS } from "./qa/guidance.js";
-export const VERSION = "0.12.8";
+export const VERSION = "0.12.9";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -65,7 +65,7 @@ const rowSchema = z
     correct_answers: z.array(z.number().int()).optional().describe("Positions of the correct options, from 0. Exactly one for multiple_choice."),
     module_id: z.string().optional(),
     sub_module_id: z.string().optional(),
-    micro_module_id: z.string().optional(),
+    micro_module_id: z.string().optional().describe("Required on every question: the micro-module it tests, from get_course_tree."),
     tags_jsonb: z.array(z.string()).optional().describe("Leave out: the server sets every question's tags."),
     image_url: z.string().optional().describe("A link returned by crop_pdf_picture, draw_picture or generate_similar_picture."),
     passage_key: z.string().optional().describe("Key of the passage in passages that this question uses."),
@@ -502,8 +502,6 @@ async function refreshJob(ctx, job) {
     await saveJob(ctx.config.stateDir, job);
     return job;
 }
-/** True when a node or any part sets its own module ids. */
-const setsModules = (node) => Boolean(node && typeof node === "object" && (node.module_id || node.sub_module_id || node.micro_module_id || (Array.isArray(node.parts) && node.parts.some(setsModules))));
 /** review_questions for open-ended questions: blind (stage 1) or with each part's mark scheme (stage 2, marking check). */
 async function writtenReview(ctx, review, from, marking) {
     const total = review.ids.length;
@@ -796,8 +794,14 @@ export function createServer(getContext, updates) {
             if (!mapping || String(edited.sub_module_id ?? "").toLowerCase() !== mapping.sub_module_id.toLowerCase())
                 problems.push("The diagnostic sub-module must match its blueprint.");
         }
-        if (!problems.length && args.tree && setsModules(args.tree) && typeof current.course_id === "string")
-            problems.push(...treeMappingProblems(courseMap(await ctx.api.getCourseTree(current.course_id)), args.tree, "question"));
+        let unassigned = false;
+        if (!problems.length && typeof current.course_id === "string") {
+            const map = courseMap(await ctx.api.getCourseTree(current.course_id));
+            if (args.tree)
+                problems.push(...treeMappingProblems(map, args.tree, "question"), ...microModuleProblems(map, args.tree, "question"));
+            else
+                unassigned = microModuleProblems(map, current, "question").length > 0; // parts cannot set it: said below
+        }
         if (problems.length)
             throw new UserFacingError(`Not saved. Fix these first (Quality Standards), then send the fix again:\n${problems.slice(0, 60).map((p) => `- ${p}`).join("\n")}`);
         let outcome;
@@ -832,6 +836,8 @@ export function createServer(getContext, updates) {
             }
             if (voided.length)
                 out.push("", "Review again:", ...voidedLines(voided));
+            if (unassigned)
+                out.push("", "It still has no micro-module, and every question must have one: call get_question, then fix_question with the whole tree and its micro_module_id (from get_course_tree).");
             out.push("", "Call get_question again before another fix: updated_at has changed.");
             return out.join("\n");
         }
@@ -1404,7 +1410,7 @@ export function createServer(getContext, updates) {
         const tagsFor = copied ? (row) => [...new Set([...paperDetails, ...visualTags(row)])] : generatedTagger(courseTree, rows, paperDetails);
         // module_id and micro_module_id must agree with the sub-module's place in the course.
         const map = courseMap(courseTree);
-        const mapping = rows.flatMap((row, i) => mappingProblems(map, row, keys[i]));
+        const mapping = rows.flatMap((row, i) => [...mappingProblems(map, row, keys[i]), ...microModuleProblems(map, row, keys[i])]);
         if (mapping.length)
             throw new UserFacingError(`Nothing saved. Fix these module ids first:\n${mapping.slice(0, 40).map((p) => `- ${p}`).join("\n")}`);
         for (const group of groups) {
@@ -1599,7 +1605,7 @@ export function createServer(getContext, updates) {
         // A past paper must be for the course's own syllabus code: refused before anything is saved.
         const codeLine = courseCodeCheck(courseName, tags[3]);
         const map = courseMap(courseTree);
-        const mapping = args.questions.flatMap(({ tree }, i) => treeMappingProblems(map, tree, name(tree, i)));
+        const mapping = args.questions.flatMap(({ tree }, i) => [...treeMappingProblems(map, tree, name(tree, i)), ...microModuleProblems(map, tree, name(tree, i))]);
         if (mapping.length)
             throw new UserFacingError(`Nothing saved. Fix these module ids first:\n${mapping.slice(0, 40).map((p) => `- ${p}`).join("\n")}`);
         // Tags: an exact copy keeps the paper's details (then picture and table tags, nested parts included); an adapted
@@ -2144,7 +2150,7 @@ export function createServer(getContext, updates) {
             problems.push("Every question must belong to the diagnostic course.");
         const courseTree = await ctx.api.getCourseTree(job.course_id);
         const map = courseMap(courseTree);
-        for (const [i, tree] of ordered.entries()) problems.push(...mappingProblems(map, tree, `q${i + 1}`));
+        for (const [i, tree] of ordered.entries()) problems.push(...mappingProblems(map, tree, `q${i + 1}`), ...microModuleProblems(map, tree, `q${i + 1}`));
         const modules = new Set(ordered.map((t) => map.subParent.get(String(t.sub_module_id ?? "").toLowerCase())).filter(Boolean));
         if (map.modules.size > 1 && modules.size < Math.min(20, map.modules.size))
             problems.push("Spread the diagnostic across more course modules before creating the test.");
@@ -2211,6 +2217,12 @@ export function createServer(getContext, updates) {
         const unreviewed = sets.filter((s) => !reviewCodes(s).length).map((s) => s.code);
         if (kind === "topic" && unreviewed.length)
             throw new UserFacingError(`Nothing made. The questions of ${unreviewed.join(", ")} were not reviewed, so their focused tests are left to the Teacher dashboard.`);
+        const setMap = courseMap(await ctx.api.getCourseTree(courseId));
+        const unassigned = (await ctx.api.getTrees([...new Set(sets.flatMap((s) => s.ids))]))
+            .filter((tree) => microModuleProblems(setMap, tree, "question").length)
+            .map((tree) => `- "${String(tree.title ?? "").trim() || "(no title)"}" [${tree.id}]`);
+        if (unassigned.length)
+            throw new UserFacingError(`Nothing made. Every question must be assigned a micro-module, and ${unassigned.length === 1 ? "this one is" : `these ${unassigned.length} are`} not. For each: get_question, then fix_question with the whole tree and its micro_module_id (from get_course_tree), review it again, then call create_tests again.\n${unassigned.join("\n")}`);
         const before = sets.flatMap((s) => s.tests ?? []);
         // A paper's test accounts for every question of its inventory, in the paper's order.
         const paperJobs = [];

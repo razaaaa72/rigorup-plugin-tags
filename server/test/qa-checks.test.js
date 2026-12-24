@@ -12,7 +12,7 @@ import { readXlsx, writeVerifiedXlsx } from "../dist/qa/xlsx.js";
 
 const TREE = { course_id: "c", course_name: "C", modules: [{ id: "m1", title: "M", sub_modules: [{ id: "s1", title: "Air Pollution", micro_modules: [{ id: "mm1", title: "Gases" }] }, { id: "s2", title: "Photosynthesis", micro_modules: [] }] }, { id: "m2", title: "N", sub_modules: [] }] };
 const index = courseIndex(TREE);
-const row = (over = {}) => ({ id: "x", question_type: "multiple_choice", difficulty: "easy", module_id: "m1", sub_module_id: "s1", tags_jsonb: ["air pollution", "airpollution"], content: "Which gas causes acid rain?", answer_options: [{ text: "sulfur dioxide" }, { text: "argon" }, { text: "helium" }, { text: "neon" }], correct_answers: [0], explanation: "Sulfur dioxide dissolves in rain water.", ...over });
+const row = (over = {}) => ({ id: "x", question_type: "multiple_choice", difficulty: "easy", module_id: "m1", sub_module_id: "s1", micro_module_id: "mm1", tags_jsonb: ["air pollution", "airpollution"], content: "Which gas causes acid rain?", answer_options: [{ text: "sulfur dioxide" }, { text: "argon" }, { text: "helium" }, { text: "neon" }], correct_answers: [0], explanation: "Sulfur dioxide dissolves in rain water.", ...over });
 
 test("maths is checked as the dashboard renders it: KaTeX errors, raw LaTeX, unclosed maths, literal \\n, broken tables", () => {
     assert.deepEqual(formatProblems("Find \\(x^2\\) when x = 3.", "q"), []);

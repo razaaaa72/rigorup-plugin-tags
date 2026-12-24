@@ -16,8 +16,8 @@ import { writePdf } from "./helpers/pdf.js";
 
 const COURSE = "11111111-1111-4111-8111-111111111111";
 const MODULES = [
-    { id: "22222222-2222-4222-8222-222222222222", title: "Cells", sub_modules: [{ id: "33333333-3333-4333-8333-333333333333", title: "Cell biology", micro_modules: [] }] },
-    { id: "44444444-4444-4444-8444-444444444444", title: "Organisms", sub_modules: [{ id: "55555555-5555-4555-8555-555555555555", title: "Organism biology", micro_modules: [] }] },
+    { id: "22222222-2222-4222-8222-222222222222", title: "Cells", sub_modules: [{ id: "33333333-3333-4333-8333-333333333333", title: "Cell biology", micro_modules: [{ id: "a1111111-1111-4111-8111-000000000001", title: "Cell basics" }] }] },
+    { id: "44444444-4444-4444-8444-444444444444", title: "Organisms", sub_modules: [{ id: "55555555-5555-4555-8555-555555555555", title: "Organism biology", micro_modules: [{ id: "a1111111-1111-4111-8111-000000000002", title: "Organism basics" }] }] },
 ];
 const TOPICS = [
     "Cell membrane transport", "Enzyme temperature", "Water movement by osmosis", "Photosynthetic light absorption",
@@ -60,6 +60,7 @@ function rows() {
             key: `q${i + 1}`, title: TOPICS[i], content, question_type: "multiple_choice",
             difficulty: i < 8 ? "medium" : "hard", answer_options: options.map((text) => ({ text })),
             correct_answers: [answer], sub_module_id: MODULES[i < 8 ? 0 : 1].sub_modules[0].id,
+            micro_module_id: MODULES[i < 8 ? 0 : 1].sub_modules[0].micro_modules[0].id,
             syllabus_point: TOPICS[i],
             explanation,
         };
@@ -219,6 +220,9 @@ test("20 reviewed questions create one draft diagnostic with correct contract; e
     const client = await connect(ctx);
     const job = await setup(client);
     const save = (questions) => call(client, "save_questions", { course: COURSE, job_code: job, questions });
+    const bare = await save(rows().slice(0, 10).map(({ micro_module_id: _, ...q }) => q));
+    assert.equal(bare.ok, false);
+    assert.match(bare.text, /q1: give micro_module_id/);
     hooks.timeout = true;
     assert.equal((await save(rows().slice(0, 10))).ok, false);
     const first = await save(rows().slice(0, 10));
@@ -257,6 +261,23 @@ test("20 reviewed questions create one draft diagnostic with correct contract; e
     assert.match((await call(client, "create_diagnostic_test", { job_code: job })).text, /syllabus coverage/);
     assert.ok((await call(client, "check_diagnostic_blueprint", { job_code: job, identity: "matches", coverage: "adequate",
         official_source: "confirmed_by_reviewer", note: "Rechecked coverage after the edit." })).ok);
+    // A draft with no micro-module, reviewed like any other, still stops the test (drafts saved before the rule).
+    const recheck = async () => {
+        await reviewBatch(first, ids.slice(0, 10));
+        await call(client, "create_diagnostic_test", { job_code: job });
+        const again = await call(client, "check_diagnostic_blueprint", { job_code: job, identity: "matches", coverage: "adequate",
+            official_source: "confirmed_by_reviewer", note: "Rechecked coverage after the micro-module changed." });
+        assert.ok(again.ok, again.text);
+    };
+    const micro = stored.get(id).micro_module_id;
+    stored.get(id).micro_module_id = null;
+    await recheck();
+    const unassigned = await call(client, "create_diagnostic_test", { job_code: job });
+    assert.equal(unassigned.ok, false);
+    assert.match(unassigned.text, /Nothing made[\s\S]*q1: give micro_module_id/);
+    assert.equal(sent.tests.length, 0);
+    stored.get(id).micro_module_id = micro;
+    await recheck();
     const made = await call(client, "create_diagnostic_test", { job_code: job });
     assert.ok(made.ok, made.text);
     const row = sent.tests[0];

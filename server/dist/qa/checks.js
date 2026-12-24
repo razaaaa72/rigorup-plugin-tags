@@ -252,7 +252,9 @@ export function autoFindings(row, index) {
     else if (!sub)
         found.push(finding("Incorrect Module / Sub-module / Topic Tagging", "major", "its sub-module is not in this course's structure", "ai", "sub_module"));
     else {
-        if (row.micro_module_id && index.micros.get(row.micro_module_id)?.subId !== row.sub_module_id)
+        if (!row.micro_module_id)
+            found.push(finding("Incorrect Module / Sub-module / Topic Tagging", "major", "it has no micro-module; every question must have one", "ai", "sub_module"));
+        else if (index.micros.get(row.micro_module_id)?.subId !== row.sub_module_id)
             found.push(finding("Incorrect Module / Sub-module / Topic Tagging", "major", index.micros.has(row.micro_module_id) ? "its micro-module belongs to another sub-module" : "its micro-module is not in this course's structure", "ai", "sub_module"));
         if (row.module_id !== sub.moduleId)
             found.push(finding("Incorrect Module / Sub-module / Topic Tagging", "minor", "its module is not the module its sub-module belongs to", "auto"));

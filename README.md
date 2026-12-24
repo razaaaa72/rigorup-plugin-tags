@@ -4,7 +4,7 @@ Create and review questions, import past papers, build diagnostic drafts and aud
 with your own AI, then make Focused and Comprehensive tests.
 Works on Windows and Mac.
 
-This is the combined Rigorup plugin 0.12.8. One installation includes question authoring, paper imports,
+This is the combined Rigorup plugin 0.12.9. One installation includes question authoring, paper imports,
 diagnostic tests and read-only course QA.
 
 - **The plugin tags every question by the academic team's rules** (see [Tags](#tags)).
@@ -26,6 +26,9 @@ diagnostic tests and read-only course QA.
 - **Every question is kept inside the course's syllabus**: a past paper must be for the course's
   syllabus code, every new question names the syllabus point it tests, and the review judges every
   saved MCQ in or out of the syllabus (see [Syllabus checks](#syllabus-checks)).
+- **Every question must have a micro-module** (0.12.9): a question without one is not saved, new or copied,
+  and no test is made from saved questions that lack one. In a sub-module with no micro-modules, add one
+  in Teacher first.
 - **A new test never reuses a name in a course with many tests** (0.12.8): every existing test is read before a
   name or Practice Paper number is chosen, not only the first page the database returns.
 - **QA audits load every question of a course** (0.12.7); they stopped at the first 500 when the database
@@ -441,8 +444,13 @@ save is refused, with every problem listed, when:
   almost word for word (same syllabus point and difficulty);
 - a reference is not on the page it names, or the job's plan could no longer be met;
 - a mark scheme gives fewer marks than its part, or an adapted paper's scheme claims to be official;
+- a question has no `micro_module_id`, new or copied (its parts take the question's; a part moved to
+  another sub-module needs its own). If a sub-module has no micro-modules, add one in Teacher first;
 - a `module_id` or `micro_module_id` is not the sub-module's own in the course, including ids a part
   inherits from its question.
+
+No test is made from saved questions that have no micro-module: they are named, to be fixed first. The
+QA audit reports them too.
 
 A fix (`fix_question`) is held to the same checks, and voids the question's earlier review: the AI
 reviews it again before its tests are made.

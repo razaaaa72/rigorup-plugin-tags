@@ -17,6 +17,8 @@ const COURSE = "11111111-1111-4111-8111-111111111111";
 const MODULE = "22222222-2222-4222-8222-222222222222";
 const SUB_AIR = "33333333-3333-4333-8333-333333333333";
 const SUB_PHOTO = "44444444-4444-4444-8444-444444444444";
+const MICRO_AIR = "a1111111-1111-4111-8111-000000000001";
+const MICRO_PHOTO = "a1111111-1111-4111-8111-000000000002";
 
 const TABLE = "The table shows pollutant levels.\n\n| Gas | Level |\n| --- | --- |\n| $\\mathrm{SO}_{2}$ | 4 |\n\nWhich gas is highest?";
 
@@ -32,8 +34,8 @@ function fakeContext() {
                 course_id: COURSE,
                 course_name: "IGCSE Biology",
                 modules: [{ id: MODULE, title: "Ecology", sub_modules: [
-                    { id: SUB_AIR, title: "Air Pollution", micro_modules: [] },
-                    { id: SUB_PHOTO, title: "Photosynthesis", micro_modules: [] },
+                    { id: SUB_AIR, title: "Air Pollution", micro_modules: [{ id: MICRO_AIR, title: "Air Pollution basics" }] },
+                    { id: SUB_PHOTO, title: "Photosynthesis", micro_modules: [{ id: MICRO_PHOTO, title: "Photosynthesis basics" }] },
                 ] }],
             }),
             importQuestions: async (request) => {
@@ -61,6 +63,7 @@ async function connect(ctx) {
 
 const mcq = (key, extra = {}) => withExplanation({
     key,
+    ...(extra.sub_module_id ? {} : { micro_module_id: MICRO_AIR }),
     title: `Question ${key}`,
     content: `Which gas causes acid rain? (${key})`,
     question_type: "multiple_choice",
@@ -76,6 +79,7 @@ const PAPER = { kind: "mcq", month: "May/June", year: "2025", paper_number: "Pap
 const tree = () => ({
     type: "composite",
     title: "Plant nutrition",
+    micro_module_id: MICRO_PHOTO,
     content: "",
     tags_jsonb: ["photosynthesis"],
     parts: [
@@ -93,9 +97,9 @@ test("generated MCQs get the sub-module tag in both forms, plus table and tableb
         course: COURSE,
         source: "ai_generated",
         questions: [
-            mcq("q1", { sub_module_id: SUB_AIR, tags_jsonb: ["tablebasedquestion", "random"] }),
-            mcq("q2", { sub_module_id: SUB_AIR, content: TABLE, tags_jsonb: [] }),
-            mcq("q3", { sub_module_id: SUB_PHOTO }),
+            mcq("q1", { sub_module_id: SUB_AIR, micro_module_id: MICRO_AIR, tags_jsonb: ["tablebasedquestion", "random"] }),
+            mcq("q2", { sub_module_id: SUB_AIR, micro_module_id: MICRO_AIR, content: TABLE, tags_jsonb: [] }),
+            mcq("q3", { sub_module_id: SUB_PHOTO, micro_module_id: MICRO_PHOTO }),
         ],
     } });
     assert.ok(!result.isError, text(result));
@@ -116,9 +120,9 @@ test("generated MCQs with a picture also get image and imagebasedquestion, after
         course: COURSE,
         source: "ai_generated",
         questions: [
-            mcq("q1", { sub_module_id: SUB_AIR, image_url: PICTURE, tags_jsonb: ["imagebasedquestion", "random"] }),
-            mcq("q2", { sub_module_id: SUB_AIR, image_url: PICTURE, content: TABLE }),
-            mcq("q3", { sub_module_id: SUB_PHOTO, tags_jsonb: ["image"] }),
+            mcq("q1", { sub_module_id: SUB_AIR, micro_module_id: MICRO_AIR, image_url: PICTURE, tags_jsonb: ["imagebasedquestion", "random"] }),
+            mcq("q2", { sub_module_id: SUB_AIR, micro_module_id: MICRO_AIR, image_url: PICTURE, content: TABLE }),
+            mcq("q3", { sub_module_id: SUB_PHOTO, micro_module_id: MICRO_PHOTO, tags_jsonb: ["image"] }),
         ],
     } });
     assert.ok(!result.isError, text(result));
@@ -134,7 +138,7 @@ test("new MCQs from a past paper with a picture get the image tags before the pa
     const client = await connect(ctx);
     const generated = await client.callTool({ name: "save_questions", arguments: {
         course: COURSE, source: "ai_generated", paper: PAPER,
-        questions: [mcq("q1", { sub_module_id: SUB_PHOTO, image_url: PICTURE })],
+        questions: [mcq("q1", { sub_module_id: SUB_PHOTO, micro_module_id: MICRO_PHOTO, image_url: PICTURE })],
     } });
     assert.ok(!generated.isError, text(generated));
     assert.deepEqual(sent.imports[0].questions[0].tags_jsonb, ["photosynthesis", "image", "imagebasedquestion", "May/June", "2025", "Paper 2", "0610/22"]);
@@ -205,9 +209,9 @@ test("an open-ended paper cannot be converted into MCQs", async () => {
     const result = await client.callTool({ name: "save_questions", arguments: {
         course: COURSE, source: "ai_generated", paper,
         questions: [
-            mcq("q1", { sub_module_id: SUB_AIR, tags_jsonb: ["random"] }),
-            mcq("q2", { sub_module_id: SUB_AIR, content: TABLE }),
-            mcq("q3", { sub_module_id: SUB_PHOTO }),
+            mcq("q1", { sub_module_id: SUB_AIR, micro_module_id: MICRO_AIR, tags_jsonb: ["random"] }),
+            mcq("q2", { sub_module_id: SUB_AIR, micro_module_id: MICRO_AIR, content: TABLE }),
+            mcq("q3", { sub_module_id: SUB_PHOTO, micro_module_id: MICRO_PHOTO }),
         ],
     } });
     assert.equal(result.isError, true);
@@ -219,7 +223,7 @@ test("new MCQs written from a past paper still need a sub-module each", async ()
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     const result = await client.callTool({ name: "save_questions", arguments: {
-        course: COURSE, source: "ai_generated", paper: PAPER, questions: [mcq("q1", { sub_module_id: SUB_AIR }), mcq("q2")],
+        course: COURSE, source: "ai_generated", paper: PAPER, questions: [mcq("q1", { sub_module_id: SUB_AIR, micro_module_id: MICRO_AIR }), mcq("q2")],
     } });
     assert.equal(result.isError, true);
     assert.match(text(result), /sub_module_id[\s\S]*(?:q2|Missing on: 2)/);
@@ -230,7 +234,7 @@ test("wrong paper details on new MCQs written from a past paper are refused", as
     const { ctx, sent } = fakeContext();
     const client = await connect(ctx);
     const result = await client.callTool({ name: "save_questions", arguments: {
-        course: COURSE, source: "ai_generated", paper: { ...PAPER, year: "25" }, questions: [mcq("q1", { sub_module_id: SUB_AIR })],
+        course: COURSE, source: "ai_generated", paper: { ...PAPER, year: "25" }, questions: [mcq("q1", { sub_module_id: SUB_AIR, micro_module_id: MICRO_AIR })],
     } });
     assert.equal(result.isError, true);
     assert.match(text(result), /year/);
@@ -270,7 +274,7 @@ test("new MCQs written from a specimen paper on its own get their sub-module tag
     const client = await connect(ctx);
     const result = await client.callTool({ name: "save_questions", arguments: {
         course: COURSE, source: "ai_generated", paper: { ...SPECIMEN, kind: "mcq", month: "SPECIMEN PAPER" },
-        questions: [mcq("q1", { sub_module_id: SUB_AIR })],
+        questions: [mcq("q1", { sub_module_id: SUB_AIR, micro_module_id: MICRO_AIR })],
     } });
     assert.ok(!result.isError, text(result));
     assert.deepEqual(sent.imports[0].questions[0].tags_jsonb, ["air pollution", "airpollution", "Specimen", "2027", "Paper 2", "0266/02"]);
@@ -315,7 +319,7 @@ test("an open-ended paper question saved as a single question also gets openende
     const client = await connect(ctx);
     const result = await client.callTool({ name: "save_questions", arguments: {
         course: COURSE, source: "pdf_mapping", paper: { ...PAPER, kind: "open_ended" },
-        questions: [{ key: "q1", title: "Define osmosis", content: "Define osmosis.", question_type: "open_ended", answer_options: [], points: 2 }],
+        questions: [{ key: "q1", title: "Define osmosis", micro_module_id: MICRO_PHOTO, content: "Define osmosis.", question_type: "open_ended", answer_options: [], points: 2 }],
     } });
     assert.ok(!result.isError, text(result));
     assert.deepEqual(sent.imports[0].questions[0].tags_jsonb, ["May/June", "2025", "Paper 2", "0610/22", "openendedquestion"]);

@@ -503,6 +503,22 @@ function effectiveIds(own, inherited) {
         micro: own.micro ?? (movedSub ? null : inherited.micro ?? null),
     };
 }
+/**
+ * Every question must be assigned a micro-module. A part takes the question's; one that moves to another module or
+ * sub-module needs its own. Said once for a question whose parts only miss what it misses itself.
+ */
+export function microModuleProblems(map, node, where, inherited = null) {
+    if (!node || typeof node !== "object")
+        return [];
+    const label = typeof node.part_label === "string" && node.part_label.trim() ? `${where} part ${node.part_label.trim()}` : where;
+    const eff = effectiveIds({ mod: idOf(node.module_id), sub: idOf(node.sub_module_id), micro: idOf(node.micro_module_id) }, inherited ?? {});
+    const bare = eff.sub && map.subParent.has(eff.sub) && ![...map.microParent.values()].includes(eff.sub);
+    const out = eff.micro || (inherited && !inherited.micro) ? []
+        : [bare
+            ? `${label}: its sub-module has no micro-modules, and every question needs one: ask the reviewer to add one to it in Teacher (course structure), then call get_course_tree again.`
+            : `${label}: give micro_module_id (from get_course_tree): every question must be assigned a micro-module.`];
+    return [...out, ...(Array.isArray(node.parts) ? node.parts.flatMap((p) => microModuleProblems(map, p, label, eff)) : [])];
+}
 /** mappingProblems for a question tree and every part, with the ids each part inherits. */
 export function treeMappingProblems(map, node, where, inherited = {}) {
     if (!node || typeof node !== "object")

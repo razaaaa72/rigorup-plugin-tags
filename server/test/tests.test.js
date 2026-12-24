@@ -20,11 +20,13 @@ const COURSE = "11111111-1111-4111-8111-111111111111";
 const MODULE = "22222222-2222-4222-8222-222222222222";
 const SUB = "33333333-3333-4333-8333-333333333333";
 const SUB2 = "44444444-4444-4444-8444-444444444444";
+const MICRO = "a1111111-1111-4111-8111-000000000001";
+const MICRO2 = "a1111111-1111-4111-8111-000000000002";
 const COURSE_NAME = "British Cambridge IGCSE Psychology No Tier (0266)";
 const STRUCTURE = {
     modules: [{ id: MODULE, title: "Research methods", sub_modules: [
-        { id: SUB, title: "Experiments", micro_modules: [] },
-        { id: SUB2, title: "Case studies", micro_modules: [] },
+        { id: SUB, title: "Experiments", micro_modules: [{ id: MICRO, title: "Experiments basics" }] },
+        { id: SUB2, title: "Case studies", micro_modules: [{ id: MICRO2, title: "Case studies basics" }] },
     ] }],
 };
 
@@ -131,7 +133,7 @@ const mcq = (key, extra = {}) => withExplanation({
     answer_options: OPTIONS.map((t) => ({ text: t })),
     correct_answers: [0],
     difficulty: "easy",
-    sub_module_id: SUB,
+    sub_module_id: SUB, micro_module_id: MICRO,
     syllabus_point: "1.1 Experiments: laboratory experiments and the control of variables",
     reference: `Exam questions Q${key.slice(1)}`,
     ...extra,
@@ -142,7 +144,7 @@ const openTree = (title, parts) => ({
     type: "open_ended",
     title,
     content: `${title}: read the source and answer.`,
-    sub_module_id: SUB,
+    sub_module_id: SUB, micro_module_id: MICRO,
     parts: parts.map(([label, points, source = "uploaded"]) => ({
         type: "open_ended",
         part_label: label,
@@ -231,30 +233,32 @@ test("the focused tests are the team's four, with its question counts, durations
 test("a test's data lists its questions by topic with their marks, as the Teacher dashboard saves it", async () => {
     const { buildTestData, courseNodes } = await import("../dist/questions/tests.js");
     const trees = [
-        { id: "q1", type: "multiple_choice", difficulty: "easy", module_id: MODULE, sub_module_id: SUB, points: 1 },
-        { id: "q2", type: "open_ended", difficulty: "hard", module_id: MODULE, sub_module_id: SUB2, parts: [{ id: "p1", points: 2 }, { id: "p2", own_points: 1, parts: [{ id: "p3", points: 3 }] }] },
-        { id: "q3", type: "multiple_choice", module_id: MODULE, sub_module_id: SUB },
+        { id: "q1", type: "multiple_choice", difficulty: "easy", module_id: MODULE, sub_module_id: SUB, micro_module_id: MICRO, points: 1 },
+        { id: "q2", type: "open_ended", difficulty: "hard", module_id: MODULE, sub_module_id: SUB2, micro_module_id: MICRO2, parts: [{ id: "p1", points: 2 }, { id: "p2", own_points: 1, parts: [{ id: "p3", points: 3 }] }] },
+        { id: "q3", type: "multiple_choice", module_id: MODULE, sub_module_id: SUB, micro_module_id: MICRO },
     ];
     const data = buildTestData(trees, COURSE);
     assert.equal(data.version, 2);
     assert.equal(data.courseId, COURSE);
     assert.deepEqual(data.questionOrder, ["q1", "q2", "q3"]);
-    assert.deepEqual(data.questionAssignments, { [SUB]: ["q1", "q3"], [SUB2]: ["q2"] });
+    assert.deepEqual(data.questionAssignments, { [MICRO]: ["q1", "q3"], [MICRO2]: ["q2"] });
     assert.deepEqual(data.nodeMetadata, {
-        [SUB]: { marksAllocated: 2, mode: "manual", randomCount: null },
-        [SUB2]: { marksAllocated: 6, mode: "manual", randomCount: null },
+        [MICRO]: { marksAllocated: 2, mode: "manual", randomCount: null },
+        [MICRO2]: { marksAllocated: 6, mode: "manual", randomCount: null },
     });
     assert.equal(data.totalMarks, 8);
     assert.deepEqual(data.questionGroups, []);
     assert.deepEqual(data.analytics, {
         questionCount: 3,
-        moduleBreakdown: { [SUB]: { questionCount: 2, totalMarks: 2 }, [SUB2]: { questionCount: 1, totalMarks: 6 } },
+        moduleBreakdown: { [MICRO]: { questionCount: 2, totalMarks: 2 }, [MICRO2]: { questionCount: 1, totalMarks: 6 } },
         difficultyDistribution: { easy: 1, medium: 1, hard: 1 },
     });
     assert.deepEqual(courseNodes(STRUCTURE).map((n) => [n.type, n.title, n.parentId, n.orderIndex]), [
         ["module", "Research methods", null, 0],
         ["sub_module", "Experiments", MODULE, 0],
+        ["micro_module", "Experiments basics", SUB, 0],
         ["sub_module", "Case studies", MODULE, 1],
+        ["micro_module", "Case studies basics", SUB2, 0],
     ]);
     assert.deepEqual(courseNodes({ nodes: [{ id: "n" }] }), [{ id: "n" }]);
 });
@@ -344,7 +348,7 @@ test("every test row has the fields the dashboard writes, and is saved as a draf
     assert.equal(row.organization_id, "org1");
     assert.equal(row.created_by, "u1");
     assert.equal(row.test_structure_snapshot.version, 2);
-    assert.equal(row.test_structure_snapshot.nodes.length, 3);
+    assert.equal(row.test_structure_snapshot.nodes.length, 5);
     assert.deepEqual(row.metadata, {
         description: "Easy - Experiments - Sub Module",
         duration_minutes: 5,
@@ -370,7 +374,7 @@ test("a focused test the job's questions cannot fill is not made, whatever else 
 test("a focused test that already exists is skipped, and each sub-module's tests hold only its own questions", async () => {
     const { ctx, sent, stored } = fakeContext({ tests: [{ id: "old", description: "Easy - Experiments - Sub Module", status: "published" }] });
     const client = await connect(ctx);
-    const questions = [...topicJob(10, 10, 0), ...topicJob(0, 0, 10, { sub_module_id: SUB2 })].map((q, i) => mcq(`q${i + 1}`, { difficulty: q.difficulty, sub_module_id: q.sub_module_id }));
+    const questions = [...topicJob(10, 10, 0), ...topicJob(0, 0, 10, { sub_module_id: SUB2, micro_module_id: MICRO2 })].map((q, i) => mcq(`q${i + 1}`, { difficulty: q.difficulty, sub_module_id: q.sub_module_id, micro_module_id: q.micro_module_id ?? MICRO }));
     const code = await saveAndReview(client, { questions });
     const out = text(await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code] } }));
     assert.match(out, /Skipped: Easy - Experiments - Sub Module already exists/);

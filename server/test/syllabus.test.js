@@ -18,6 +18,7 @@ import { withSnapshotApi } from "./helpers/snapshots.js";
 const COURSE = "11111111-1111-4111-8111-111111111111";
 const MODULE = "22222222-2222-4222-8222-222222222222";
 const SUB = "33333333-3333-4333-8333-333333333333";
+const MICRO = "a1111111-1111-4111-8111-000000000001";
 const PSYCHOLOGY = "British Cambridge IGCSE Psychology No Tier (0266)";
 
 /** A fake Rigorup that keeps what was saved, so the review can open it again. */
@@ -34,7 +35,7 @@ function fakeContext(courseName = PSYCHOLOGY) {
             getCourseTree: async () => ({
                 course_id: COURSE,
                 course_name: courseName,
-                modules: [{ id: MODULE, title: "Research methods", sub_modules: [{ id: SUB, title: "Experiments", micro_modules: [] }] }],
+                modules: [{ id: MODULE, title: "Research methods", sub_modules: [{ id: SUB, title: "Experiments", micro_modules: [{ id: MICRO, title: "Experiments basics" }] }] }],
             }),
             importQuestions: async (request) => {
                 sent.imports.push(request);
@@ -89,11 +90,11 @@ const mcq = (key, extra = {}) => withExplanation({
     answer_options: OPTIONS.map((t) => ({ text: t })),
     correct_answers: [0],
     difficulty: "easy",
-    sub_module_id: SUB,
+    sub_module_id: SUB, micro_module_id: MICRO,
     syllabus_point: "1.1 Experiments: laboratory experiments and the control of variables",
     ...extra,
 });
-const tree = () => ({ type: "open_ended", title: "Laboratory experiments", content: "Explain one strength of a laboratory experiment.", points: 2 });
+const tree = () => ({ type: "open_ended", title: "Laboratory experiments", micro_module_id: MICRO, content: "Explain one strength of a laboratory experiment.", points: 2 });
 
 const OWN = { kind: "mcq", month: "May/June", year: "2025", paper_number: "Paper 2", paper_code: "0266/22" };
 const OTHER = { ...OWN, paper_code: "0610/22" };

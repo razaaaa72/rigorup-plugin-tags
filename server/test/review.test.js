@@ -19,6 +19,7 @@ import { withSnapshotApi } from "./helpers/snapshots.js";
 const COURSE = "11111111-1111-4111-8111-111111111111";
 const MODULE = "22222222-2222-4222-8222-222222222222";
 const SUB = "33333333-3333-4333-8333-333333333333";
+const MICRO = "a1111111-1111-4111-8111-000000000001";
 const PICTURE = "https://sb.example.test/storage/v1/object/public/question-images/u1/graph.png";
 
 function smallPng() {
@@ -44,7 +45,7 @@ function fakeContext() {
             getCourseTree: async () => ({
                 course_id: COURSE,
                 course_name: "IGCSE Biology",
-                modules: [{ id: MODULE, title: "Ecology", sub_modules: [{ id: SUB, title: "Air Pollution", micro_modules: [] }] }],
+                modules: [{ id: MODULE, title: "Ecology", sub_modules: [{ id: SUB, title: "Air Pollution", micro_modules: [{ id: MICRO, title: "Air Pollution basics" }] }] }],
             }),
             importQuestions: async (request) => {
                 const saved = request.questions.map((row, i) => {
@@ -87,7 +88,7 @@ const mcq = (key, extra = {}) => withExplanation({
     answer_options: OPTIONS.map((t) => ({ text: t })),
     correct_answers: [0],
     difficulty: "easy",
-    sub_module_id: SUB,
+    sub_module_id: SUB, micro_module_id: MICRO,
     syllabus_point: "Air pollution: sulfur dioxide and acid rain",
     ...extra,
 }, "SECRET-EXPLANATION");
@@ -98,7 +99,7 @@ const openEnded = {
     question_type: "open_ended",
     answer_options: [],
     points: 2,
-    sub_module_id: SUB,
+    sub_module_id: SUB, micro_module_id: MICRO,
     syllabus_point: "Air pollution: sulfur dioxide and acid rain",
 };
 
