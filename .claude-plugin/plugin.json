@@ -1,7 +1,7 @@
 {
   "name": "rigorup",
   "displayName": "Rigorup",
-  "version": "0.12.7",
+  "version": "0.12.8",
   "description": "Create, review and audit RigorUp questions, import papers and build diagnostic tests with your own AI.",
   "repository": "https://github.com/razaaaa72/rigorup-plugin-tags",
   "mcpServers": {

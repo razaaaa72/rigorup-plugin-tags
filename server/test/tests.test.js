@@ -551,3 +551,23 @@ test("a publish that changes no row is an error, so the test is reported as a dr
     });
     await assert.rejects(api.publishTest("t1", COURSE), /could not be published/);
 });
+
+test("every test of a course is read when the database caps a page, so a used name or number is never missed", async () => {
+    const { ApiClient } = await import("../dist/api/client.js");
+    const all = Array.from({ length: 1230 }, (_, i) => ({ id: `t${i}`, description: `Practice Paper ${i + 1} (P1)`, status: "draft" }));
+    const urls = [];
+    const api = new ApiClient({
+        config: { apiUrl: "https://api.example.test", supabaseUrl: "https://sb.example.test", supabaseAnonKey: "anon" },
+        session: { getAccessToken: async () => "tok", forceRefresh: async () => "tok", expire: async () => {} },
+        fetch: async (url) => {
+            const query = new URL(url).searchParams;
+            urls.push(query);
+            const offset = Number(query.get("offset") ?? 0);
+            return new Response(JSON.stringify(all.slice(offset, offset + 500)), { status: 200, headers: { "Content-Type": "application/json" } });
+        },
+    });
+    const tests = await api.listTests(COURSE);
+    assert.equal(tests.length, 1230);
+    assert.equal(tests.at(-1).description, "Practice Paper 1230 (P1)");
+    assert.ok(urls.every((q) => q.get("order") === "id.asc"), "pages need a fixed order, or a row can be skipped");
+});

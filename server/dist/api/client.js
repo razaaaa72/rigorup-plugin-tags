@@ -330,8 +330,15 @@ export class ApiClient {
     }
     /** The course's tests (any status), to find a name already used and the next Practice Paper number. */
     async listTests(courseId) {
-        const params = new URLSearchParams({ select: "id,description,status", course_id: `eq.${courseId}`, limit: "5000" });
-        return this.rest("test_papers_v2", params, z.array(z.object({ id: z.string(), description: z.string().nullish(), status: z.string().nullish() })));
+        const out = [];
+        // The database may cap a page below the limit asked for, so only an empty page is the end.
+        for (;;) {
+            const params = new URLSearchParams({ select: "id,description,status", course_id: `eq.${courseId}`, order: "id.asc", limit: "1000", offset: String(out.length) });
+            const rows = await this.rest("test_papers_v2", params, z.array(z.object({ id: z.string(), description: z.string().nullish(), status: z.string().nullish() })));
+            if (!rows.length)
+                return out;
+            out.push(...rows);
+        }
     }
     /** Saves a new test row as the dashboard does (Supabase test_papers_v2, under the reviewer's own row rules). */
     async insertTest(row) {

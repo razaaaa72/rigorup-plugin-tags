@@ -4,7 +4,7 @@ Create and review questions, import past papers, build diagnostic drafts and aud
 with your own AI, then make Focused and Comprehensive tests.
 Works on Windows and Mac.
 
-This is the combined Rigorup plugin 0.12.7. One installation includes question authoring, paper imports,
+This is the combined Rigorup plugin 0.12.8. One installation includes question authoring, paper imports,
 diagnostic tests and read-only course QA.
 
 - **The plugin tags every question by the academic team's rules** (see [Tags](#tags)).
@@ -26,6 +26,8 @@ diagnostic tests and read-only course QA.
 - **Every question is kept inside the course's syllabus**: a past paper must be for the course's
   syllabus code, every new question names the syllabus point it tests, and the review judges every
   saved MCQ in or out of the syllabus (see [Syllabus checks](#syllabus-checks)).
+- **A new test never reuses a name in a course with many tests** (0.12.8): every existing test is read before a
+  name or Practice Paper number is chosen, not only the first page the database returns.
 - **QA audits load every question of a course** (0.12.7); they stopped at the first 500 when the database
   capped a page.
 - **Papers are no longer refused over how a question's number is printed** (0.12.6): a number alone above a
