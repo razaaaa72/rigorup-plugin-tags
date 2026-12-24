@@ -149,13 +149,22 @@ async function setup(client, { flat = false } = {}) {
 test("diagnostic formatting checks the shared explanation template, steps, Unicode and text-only content", () => {
     const row = rows()[0];
     assert.deepEqual(diagnosticProblems(row, "q1"), []);
-    for (const content of ["x^2", "$12", "\\frac{1}{2}", "<math>x</math>", "�", "| a | b |\n| --- | --- |"])
+    for (const content of ["x^2", "$x^2$", "x = 5", "A force of 5 N acts.", "\\frac{1}{2}", "$x", "`x`", "<math>x</math>", "�", "| a | b |\n| --- | --- |"])
         assert.ok(diagnosticProblems({ ...row, content }, "q1").length, content);
     assert.ok(diagnosticProblems({ ...row, image_url: "https://example.test/image.png" }, "q1").length);
     assert.ok(diagnosticProblems({ ...row, explanation: row.explanation.replace("Therefore, The correct answer is A.", "Therefore, The correct answer is B.") }, "q1").length);
     assert.ok(diagnosticProblems({ ...row, explanation: row.explanation.replace("Step 2:", "Option A is correct. Step 2:") }, "q1").length);
     assert.ok(diagnosticProblems({ ...row, correct_answers: [] }, "q1").length);
     assert.ok(diagnosticProblems({ ...row, answer_options: [{ text: "same" }, { text: "same" }] }, "q1").length);
+});
+
+test("diagnostic questions take maths in dollar signs, units and money, as every other question does", () => {
+    const maths = rows().map((row, i) => ({ ...row,
+        content: `Case ${i + 1}: ${row.content} Use $x^{2} - 5x + 6 = 0$, $a<b$, $c>d$, $\\frac{1}{2}$ and a force of $5\\ \\text{N}$. The kit costs $12 today.`,
+        answer_options: ["2", "3", "5", "6"].map((n) => ({ text: `$x = ${n}$` })),
+        explanation: row.explanation.replace("Step 2:", "Step 2: Since $x \\neq 0$, divide by $x^{2}$.\nStep 3:").replace(/Step 3: (Verify)/, "Step 4: $1") }));
+    for (const row of maths)
+        assert.deepEqual(diagnosticProblems(row, row.key), []);
 });
 
 test("diagnostic validation reads stored explanations from rubric.model_answer", () => {

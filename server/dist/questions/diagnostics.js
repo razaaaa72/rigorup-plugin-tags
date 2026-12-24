@@ -1,5 +1,5 @@
 import { comparable, pageText } from "./sources.js";
-import { explanationProblems, questionExplanation } from "./quality.js";
+import { explanationProblems, mathsProblems, questionExplanation } from "./quality.js";
 
 export const DIAGNOSTIC_COUNT = 20;
 export const DIAGNOSTIC_MINUTES = 30;
@@ -26,9 +26,14 @@ export function diagnosticProblems(row, key) {
     const explanation = questionExplanation(row);
     const texts = [row.title ?? "", row.content ?? "", ...options, explanation];
     for (const s of texts) {
-        if (typeof s !== "string" || /[$^`\\\uFFFD]|<\/?[a-z][^>]*>|!\[[^\]]*\]\(|\|\s*:?-{3,}|\u0000|[\uD800-\uDFFF]/iu.test(s))
-            out.push(`${key}: use plain Unicode text without LaTeX, HTML, math delimiters, images or tables.`);
+        // Maths goes in $...$, checked by the same rule as every other question; the rest is plain text.
+        const prose = String(s).replace(/\$[^$\n]*\$/g, " ");
+        if (typeof s !== "string" || /`|\uFFFD|\u0000|[\uD800-\uDFFF]|!\[[^\]]*\]\(|\|\s*:?-{3,}/u.test(s) || /<\/?[a-z][^>]*>/i.test(prose))
+            out.push(`${key}: use readable text without HTML, code marks, broken characters, images or tables.`);
     }
+    out.push(...mathsProblems(row.title, `${key} title`), ...mathsProblems(row.content, `${key} content`),
+        ...options.flatMap((o, i) => mathsProblems(o, `${key} option ${String.fromCharCode(65 + i)}`)),
+        ...mathsProblems(explanation, `${key} explanation`));
     if (row.image_url || row.images?.length || row.passage_key || row.paragraph_id ||
         texts.some((s) => /\b(?:figure|diagram|graph|chart|table|map)\s+(?:above|below|shown|[0-9])\b/i.test(String(s))))
         out.push(`${key}: diagnostic questions must be self-contained text without images or passages.`);
