@@ -101,6 +101,12 @@ export async function findJob(stateDir, code) {
         throw new UserFacingError(`No job ${wanted} on this computer. Use the job_code start_job gave (or start the job again on this computer).`);
     return job;
 }
+/** The paper jobs of one course for the same paper (its four details) and mode that recorded an inventory, newest first. */
+export async function paperJobsFor(stateDir, { courseId, paper, mode }) {
+    return (await readAll(stateDir))
+        .filter((j) => j.kind === "paper" && j.course_id === courseId && j.mode === mode && j.inventory && JSON.stringify(j.paper) === JSON.stringify(paper))
+        .reverse();
+}
 /** Writes the job back (a newer copy of the same code replaces the older). */
 export async function saveJob(stateDir, job) {
     const jobs = await readAll(stateDir);

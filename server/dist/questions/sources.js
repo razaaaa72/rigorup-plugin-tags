@@ -77,6 +77,17 @@ export async function isPastPaper(path) {
     return /\b(?:total|maximum) (?:number of )?marks? (?:for|available for|on) this (?:question )?paper\b/i.test(cover) ||
         (/\bgeneral instructions\b/i.test(cover) && /\bmax(?:imum|\.)? ?marks?\b/i.test(cover));
 }
+/**
+ * True for an exam paper answered only by choosing options: its cover titles the paper "Paper 1 Multiple Choice" or
+ * sends the answers to a multiple choice answer sheet. The paper's number says nothing (Paper 1 is written in some
+ * subjects), nor does a mention of multiple choice alone (a mixed paper has it too).
+ */
+export async function isMcqPaper(path) {
+    if (!(await isPastPaper(path)))
+        return false;
+    const cover = (await pageText(path, 1)).replace(/\s+/g, " ");
+    return /\bpaper \d+[a-z]?[\s:–—-]*multiple[ -]choice\b/i.test(cover) || /\bmultiple[ -]choice answer sheet\b/i.test(cover);
+}
 /** The text of one page, read again from the PDF now. */
 export async function pageText(path, page) {
     const read = await readPdf(pdfKey(path), page, page, false);

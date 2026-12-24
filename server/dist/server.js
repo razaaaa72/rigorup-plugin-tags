@@ -12,15 +12,15 @@ import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./qu
 import { addTests, findSets, recordSet, setKind, setsForJob } from "./questions/sets.js";
 import { diagnosticEvidence, diagnosticPlan, diagnosticProblems, diagnosticSetProblems, DIAGNOSTIC_MINUTES } from "./questions/diagnostics.js";
 import { contentSimilarity, courseMap, distributionLine, duplicateProblems, explanationProblems, fingerprint, hasPicture, hasTable, literalNewlineProblems, mappingProblems, microModuleProblems, mathsProblems, questionExplanation, rowTextProblems, treeExplanationProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
-import { capacityProblems, findJob, jobLine, jobOfQuestion, jobPlan, jobState, paperLine, paperState, planText, saveJob, startJob } from "./questions/jobs.js";
-import { checkReference, comparable, examImageEstimate, isPastPaper, pageText, pdfKey, questionNumberFromText, recordRead, findSource } from "./questions/sources.js";
+import { capacityProblems, findJob, jobLine, jobOfQuestion, jobPlan, jobState, paperJobsFor, paperLine, paperState, planText, saveJob, startJob } from "./questions/jobs.js";
+import { checkReference, comparable, examImageEstimate, isMcqPaper, isPastPaper, pageText, pdfKey, questionNumberFromText, recordRead, findSource } from "./questions/sources.js";
 import { compactNumbers, inventoryProblems, labelTokens, paperTypeProblems, questionNumber, sameTreeIdentity, schemeProblems, schemeTextVerified, showLabel, structureProblems, visualTags } from "./questions/papers.js";
 import { courseCodeCheck, courseCodes } from "./questions/syllabus.js";
 import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questions/tags.js";
 import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, paperChoiceVariants, pastPaperName, chooseFocused, testRow, topicNode } from "./questions/tests.js";
 import { registerQaTools } from "./qa/tools.js";
 import { SERVER_INSTRUCTIONS as QA_SERVER_INSTRUCTIONS } from "./qa/guidance.js";
-export const VERSION = "0.13.0";
+export const VERSION = "0.13.1";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -578,7 +578,40 @@ const partLabel = (label) => showLabel(labelTokens(label));
 /** Multiple-choice papers are no longer imported or adapted, and make no Practice Paper tests (2026-12-24). */
 function refuseMcqPaper(kind, start) {
     if (kind === "mcq")
-        throw new UserFacingError(`${start} The plugin makes no multiple-choice questions or Practice Paper tests from a past paper. Multiple-choice questions come from a topic's exam questions and revision notes (start_job kind "new_mcqs"); a past paper gives open-ended questions with its mark scheme (start_job kind "paper", paper kind "open_ended"), or is the reference paper of a Diagnostic Test (start_diagnostic_job).`);
+        throw new UserFacingError(`${start} The plugin makes no multiple-choice questions or Practice Paper tests from a past paper. ${WRITTEN_INSTEAD}`);
+}
+/** What to do with a multiple-choice paper when open-ended questions were asked for: one next step, not a menu. */
+const WRITTEN_INSTEAD = 'Open-ended questions come from the written (theory) paper of the same session and tier, with its mark scheme. Look for both in the same folder and ask the reviewer one yes/no question, e.g. "This is a multiple-choice paper. Shall I use <the written paper you found> and its mark scheme instead?" If they are not there, ask for them. Do not list other jobs, and do not ask "adapted or exact": it is adapted unless the reviewer asks for an exact copy.';
+/** Shown above the cover of a multiple-choice paper, so nobody reads on for nothing. */
+const MCQ_PAPER_NOTICE = `This is a multiple-choice paper. For open-ended questions, stop here: do not read its other pages, its mark scheme or a specification. ${WRITTEN_INSTEAD}\n(As the reference paper of a Diagnostic Test it is fine: carry on.)`;
+const reviewCodesOf = (set) => [...new Set((Array.isArray(set.review_codes) && set.review_codes.length ? set.review_codes : [set.review_code]).filter(Boolean))];
+/**
+ * A paper this computer already has a job for is continued, never saved a second time: a chat that ended early (a
+ * crash, a closed window) leaves drafts behind, and its codes with them, so they are given again here. A job whose
+ * drafts were all deleted in Rigorup does not count.
+ */
+async function refuseSecondPaperJob(ctx, courseId, tags, mode) {
+    for (const job of await paperJobsFor(ctx.config.stateDir, { courseId, paper: tags, mode })) {
+        const ids = Object.values(job.saved).map((q) => q.id);
+        if (ids.length && !(await ctx.api.getTrees(ids)).length)
+            continue;
+        const lines = [];
+        for (const set of await setsForJob(ctx.config.stateDir, job.code)) {
+            const reviews = [];
+            for (const code of reviewCodesOf(set)) {
+                const review = await findReview(ctx.config.stateDir, code).catch(() => null);
+                reviews.push(`review ${code} (${!review ? "no longer on this computer" : reviewState(review).missing.length ? "review not finished" : "review finished"})`);
+            }
+            const tests = (set.tests ?? []).map((t) => t?.name).filter(Boolean);
+            lines.push(`- Question set ${set.code}: ${reviews.join(", ") || "no review"}${tests.length ? `; test already made: ${tests.join(", ")}` : ""}`);
+        }
+        throw new UserFacingError([
+            `Not started. ${tags.join(" ")} already has job ${job.code} in this course, so a new job would save its questions twice.`,
+            paperLine(job),
+            ...lines,
+            `Tell the reviewer, then continue job ${job.code}: save only the questions still to save (job_code "${job.code}", the same paper details), finish the reviews, then call create_tests with all of its set codes. If its test is already made, there is nothing left to do. Only if the reviewer wants this paper made a second time, call start_job again with again_reason: their request.`,
+        ].join("\n"));
+    }
 }
 async function startPaperJob(ctx, args) {
     if (!args.paper_pdf || !args.paper)
@@ -602,6 +635,8 @@ async function startPaperJob(ctx, args) {
     const courseId = await resolveCourse(ctx, args.course);
     const courseTree = await ctx.api.getCourseTree(courseId);
     const codeLine = courseCodeCheck(courseTree.course_name, tags[3]);
+    if (!args.again_reason?.trim())
+        await refuseSecondPaperJob(ctx, courseId, tags, args.mode);
     const job = await startJob(ctx.config.stateDir, {
         courseId,
         courseName: courseTree.course_name,
@@ -865,6 +900,7 @@ export function createServer(getContext, updates) {
         const first = read.pages[0].number;
         const last = read.pages.at(-1).number;
         const text = [
+            ...(first === 1 && await isMcqPaper(read.path) ? [`${MCQ_PAPER_NOTICE}\n`] : []),
             `${read.path}: pages ${first}–${last} of ${read.pageCount}.${last < read.pageCount ? ` Next: from_page ${last + 1}.` : ""}`,
             ...read.pages.map((p) => `\n--- Page ${p.number} ---\n${p.text || "(no text on this page: it may be a scan; use the picture)"}`),
         ].join("\n");
@@ -1111,6 +1147,7 @@ export function createServer(getContext, updates) {
             paper: paperSchema.optional().describe('kind "paper" (required): the paper\'s details from its cover page.'),
             mode: z.enum(["adapted", "exact"]).default("adapted").describe('kind "paper": "adapted" (default) or "exact" (only when the reviewer asked for an exact copy).'),
             exact_reason: z.string().max(500).optional().describe('mode "exact": the reviewer\'s request for an exact copy, in their words.'),
+            again_reason: z.string().max(500).optional().describe('kind "paper": only when the reviewer wants a paper that already has a job made a second time: their request, in their words.'),
             count: z.number().int().min(1).max(500).default(50).describe("How many questions (default 50, the standard)."),
             easy: z.number().int().min(0).max(500).optional().describe("Only when the reviewer asks for another split: easy, medium and hard together, adding up to count."),
             medium: z.number().int().min(0).max(500).optional(),
@@ -2229,8 +2266,7 @@ export function createServer(getContext, updates) {
             throw new UserFacingError("Nothing made. The question sets are not from the same paper: make each paper's test from its own sets.");
         if (kind !== "topic" && !(Array.isArray(sets[0].paper) && sets[0].paper.length >= 4 && sets[0].paper.every((d) => String(d ?? "").trim())))
             throw new UserFacingError("Nothing made. These question sets have no paper details (month, year, paper number, code) to name the test by: make it on the Teacher dashboard.");
-        const reviewCodes = (set) => [...new Set((Array.isArray(set.review_codes) && set.review_codes.length ? set.review_codes : [set.review_code]).filter(Boolean))];
-        const unreviewed = sets.filter((s) => !reviewCodes(s).length).map((s) => s.code);
+        const unreviewed = sets.filter((s) => !reviewCodesOf(s).length).map((s) => s.code);
         if (kind === "topic" && unreviewed.length)
             throw new UserFacingError(`Nothing made. The questions of ${unreviewed.join(", ")} were not reviewed, so their focused tests are left to the Teacher dashboard.`);
         const setMap = courseMap(await ctx.api.getCourseTree(courseId));
@@ -2279,7 +2315,7 @@ export function createServer(getContext, updates) {
         const flagged = [];
         const covered = new Set();
         for (const set of sets) {
-            for (const code of reviewCodes(set)) {
+            for (const code of reviewCodesOf(set)) {
                 const review = await findReview(ctx.config.stateDir, code);
                 if (review.course_id !== courseId) throw new UserFacingError("Review belongs to another course.");
                 const state = reviewState(review);

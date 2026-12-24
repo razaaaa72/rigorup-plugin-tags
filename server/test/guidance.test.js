@@ -42,6 +42,19 @@ test("import_exam_questions adapts the paper by default, asks for a missing mark
     }
 });
 
+test("a multiple-choice paper leads to one yes/no question about the written paper, not a list of other jobs", async () => {
+    for (const text of [await prompt("import_exam_questions"), skillMarkdown()]) {
+        assert.match(text, /A multiple-choice paper is not used at all: stop at its cover[^\n]*one yes\/no question/);
+        assert.match(text, /Tell a multiple-choice paper by its cover, never by its number/);
+        assert.doesNotMatch(text, /suggest the topic's exam questions and revision notes instead/);
+    }
+});
+
+test("an interrupted paper is continued under its own job, not started again", async () => {
+    for (const text of [await prompt("import_exam_questions"), skillMarkdown()])
+        assert.match(text, /If start_job says the paper already has a job, continue that job/);
+});
+
 test("import_exam_questions makes an exact copy only when the reviewer asked for one", async () => {
     const text = await prompt("import_exam_questions", { mark_scheme: "/papers/0610_s25_ms_22.pdf", exact: "yes" });
     assert.match(text, /Copy the open-ended questions of the past paper/);

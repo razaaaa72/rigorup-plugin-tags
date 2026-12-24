@@ -11,7 +11,7 @@ import { diagnosticPrompt, createQuestionsPrompt, importExamPrompt } from "../di
 import { AUDIT_RULES, qaCoursePrompt } from "../dist/qa/guidance.js";
 import { findJob, saveJob } from "../dist/questions/jobs.js";
 import { recordSet } from "../dist/questions/sets.js";
-import { isPastPaper } from "../dist/questions/sources.js";
+import { isMcqPaper, isPastPaper } from "../dist/questions/sources.js";
 import { createServer } from "../dist/server.js";
 import { notesPdf, referencePdf } from "./helpers/job.js";
 import { startPaperFixture } from "./helpers/paper.js";
@@ -89,6 +89,46 @@ test("a multiple-choice paper starts no job, and one labelled as written is stop
     refused(await start({ paper: MCQ }), NO_MCQ);
     const job = /job_code "(jb-[0-9a-f]{6})"/.exec((await start({ paper: { ...MCQ, kind: "open_ended" } })).text)[1];
     refused(await call("record_inventory", { job_code: job, total_marks: 40, questions: [{ number: "1", page: 2, marks: 40, question_type: "multiple_choice" }] }), NO_MCQ);
+});
+
+/** A Cambridge multiple-choice cover, as printed on 0972/11. */
+const MCQ_COVER = ["Cambridge IGCSE (9-1)", "PHYSICS 0972/11", "Paper 1 Multiple Choice (Core) May/June 2023", "You must answer on the multiple choice answer sheet.", "The total mark for this paper is 40."];
+
+test("a multiple-choice paper is told from a written one by its cover, never by its paper number", async () => {
+    const cover = (...lines) => isMcqPaper(writePdf("cover.pdf", [lines]));
+    assert.equal(await cover(...MCQ_COVER), true);
+    assert.equal(await cover("BIOLOGY 9700/11", "Paper 1 Multiple Choice", "The total mark for this paper is 40."), true);
+    assert.equal(await cover("MATHEMATICS 0580/11", "Paper 1 (Core)", "The total mark for this paper is 56."), false, "a written Paper 1");
+    assert.equal(await cover("ECONOMICS", "Paper 1", "Section A has multiple choice questions. Section B has written questions.", "The total mark for this paper is 80."), false, "a mixed paper");
+    assert.equal(await cover("Revision notes", "Paper 1 Multiple Choice tips"), false, "not an exam paper");
+    assert.equal(await isMcqPaper("/no/such/file.pdf"), false);
+});
+
+test("reading a multiple-choice paper's cover says at once to use the written paper instead", async () => {
+    const { call } = await setup();
+    const mcq = writePdf("0972_11.pdf", [MCQ_COVER, ["1 Which quantity is a vector?"]]);
+    const first = await call("read_pdf", { path: mcq, images: false });
+    assert.ok(first.ok, first.text);
+    const [notice] = first.text.split("--- Page 1 ---");
+    assert.match(notice, /This is a multiple-choice paper/);
+    assert.match(notice, /stop here: do not read its other pages, its mark scheme or a specification/);
+    assert.match(notice, /written \(theory\) paper of the same session and tier, with its mark scheme/);
+    assert.match(notice, /one yes\/no question/);
+    assert.match(notice, /Diagnostic Test[^\n]*carry on/);
+    // The rest of the paper, and any written paper, are read as before.
+    assert.doesNotMatch((await call("read_pdf", { path: mcq, from_page: 2, images: false })).text, /This is a multiple-choice paper/);
+    const written = writePdf("0972_31.pdf", [["PHYSICS 0972/31", "Paper 3 Theory (Core)", "The total mark for this paper is 80."]]);
+    assert.doesNotMatch((await call("read_pdf", { path: written, images: false })).text, /This is a multiple-choice paper/);
+});
+
+test("the refusal of a multiple-choice paper names the one thing to do next", async () => {
+    const { call, read } = await setup();
+    const paper = paperPdf();
+    const scheme = writePdf("ms.pdf", [["Mark scheme"]]);
+    await read(paper, scheme);
+    const out = await call("start_job", { course: COURSE, kind: "paper", paper_pdf: paper, mark_scheme_pdf: scheme, paper: MCQ });
+    refused(out, /written \(theory\) paper of the same session and tier, with its mark scheme/);
+    assert.doesNotMatch(out.text, /Diagnostic/);
 });
 
 test("open-ended questions need the past paper's mark scheme", async () => {

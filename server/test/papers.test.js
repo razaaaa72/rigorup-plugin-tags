@@ -358,6 +358,56 @@ test("a normalized inventory number remains the key when its paper question is s
     assert.match(saved.text, /Question 1: Reason/);
 });
 
+/** A paper job with its inventory recorded and Question 1 saved, as a chat that crashed leaves it. */
+async function interrupted() {
+    const { ctx, sent, stored } = fakeContext();
+    const client = await connect(ctx);
+    const { job, pdf } = await paperJob(client);
+    assert.ok((await call(client, "record_inventory", { job_code: job, questions: THEORY_INVENTORY, total_marks: 9 })).ok);
+    const saved = await call(client, "save_question_trees", { course: COURSE, paper: THEORY, job_code: job, questions: [withPdf(adaptedQ1(), pdf)] });
+    assert.ok(saved.ok, saved.text);
+    const mark_scheme_pdf = schemePdf();
+    assert.ok((await read(client, mark_scheme_pdf)).ok);
+    const again = (extra = {}) => call(client, "start_job", { course: COURSE, kind: "paper", paper_pdf: pdf, mark_scheme_pdf, paper: THEORY, mode: "adapted", ...extra });
+    return { client, sent, stored, job, pdf, saved: saved.text, again };
+}
+
+test("a paper whose chat was interrupted is continued under its own job, with every code a new chat needs", async () => {
+    const { client, sent, job, pdf, saved, again } = await interrupted();
+    const out = await again();
+    assert.equal(out.ok, false, out.text);
+    assert.match(out.text, new RegExp(`already has job ${job}`));
+    assert.match(out.text, /1 of 2 questions of the paper saved\. Still to save: 2\./);
+    for (const code of [/qs-[0-9a-f]{6}/, /rv-[0-9a-f]{6}/])
+        assert.ok(out.text.includes(code.exec(saved)[0]), `${code} in ${out.text}`);
+    assert.match(out.text, /review not finished/);
+    // The job goes on from there: Question 2 is saved, and Question 1 is not saved twice.
+    const rest = await call(client, "save_question_trees", { course: COURSE, paper: THEORY, job_code: job, questions: [withPdf(adaptedQ2(), pdf)] });
+    assert.ok(rest.ok, rest.text);
+    assert.equal(sent.trees.length, 2);
+    assert.match((await again()).text, /Every question of the paper is saved/);
+});
+
+test("a paper is started a second time only for a reason, another mode, or once its drafts are gone", async () => {
+    const { stored, job, again } = await interrupted();
+    const second = await again({ again_reason: "The reviewer wants a second version." });
+    assert.ok(second.ok, second.text);
+    assert.notEqual(jobOf(second.text), job);
+    assert.ok((await again({ mode: "exact", exact_reason: "Copy it exactly." })).ok);
+    assert.equal((await again()).ok, false);
+    stored.clear();
+    assert.ok((await again()).ok, "its drafts were deleted in Rigorup");
+});
+
+test("a paper job with nothing recorded yet does not hold up a new one", async () => {
+    const { ctx } = fakeContext();
+    const client = await connect(ctx);
+    const pdf = theoryPdf();
+    const first = await paperJob(client, { pdf });
+    const second = await paperJob(client, { pdf });
+    assert.notEqual(first.job, second.job);
+});
+
 test("an either-or paper inventory accounts for all printed marks and the candidate total", () => {
     const source = { page_count: 2, pages: [1, 2] };
     const texts = new Map([

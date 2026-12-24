@@ -4,7 +4,7 @@ Create and review questions, make open-ended questions from past papers, build d
 with your own AI, then make Focused and Comprehensive tests.
 Works on Windows and Mac.
 
-This is the combined Rigorup plugin 0.13.0. One installation includes question authoring, paper imports,
+This is the combined Rigorup plugin 0.13.1. One installation includes question authoring, paper imports,
 diagnostic tests and read-only course QA.
 
 - **The plugin tags every question by the academic team's rules** (see [Tags](#tags)).
@@ -21,6 +21,9 @@ diagnostic tests and read-only course QA.
 
 - **No MCQs or Practice Paper tests from past papers** (0.13.0): a multiple-choice paper is refused, and so is a past
   paper given as the exam questions or revision notes of new MCQs.
+- **A multiple-choice paper is spotted on its cover** (0.13.1): the AI stops there and offers the written paper of
+  the same session instead (see [Which paper to use](#which-paper-to-use)).
+- **A paper interrupted by a crash is continued, not made twice** (0.13.1): see [If a chat stops](#if-a-chat-stops-with-an-error).
 - **A past paper keeps its own format** (0.9.0): every question and part is accounted for, and by
   default the paper is adapted with new wording, values and an AI-drafted mark scheme. Its test uses the
   source paper's details. An exact copy is made only when you ask (see [Past papers](#past-papers)).
@@ -284,6 +287,30 @@ Tags go on the whole question; parts get none.
 Open-ended questions are made from a past paper **and its mark scheme**; both PDFs are needed. A paper keeps its own
 format. A multiple-choice paper is refused, and no multiple-choice questions are made from a past paper. The
 one exception is a multiple-choice question printed inside a written paper: it is kept, so the marks still add up.
+
+### Which paper to use
+
+Look at the **cover**, not the paper number: Paper 1 is multiple choice in some subjects and written in others.
+
+| The cover says | Open-ended questions? |
+|---|---|
+| *Multiple Choice* | No. Use the written (theory) paper of the same session and tier |
+| *Theory*, *Structured Questions*, or answers written on the paper | Yes, with its mark scheme |
+
+For example, in Cambridge IGCSE Physics (0625 and 0972) use Paper 3 for Core and Paper 4 for Extended; Papers 1 and 2
+are multiple choice. In Cambridge IGCSE Mathematics (0580) Paper 1 is written, so it can be used.
+A multiple-choice paper can still be the reference paper of a diagnostic test.
+
+### If a chat stops with an error
+
+*Agent execution terminated due to error* comes from Antigravity, not from this plugin. What was saved stays saved.
+Open a new chat **on the same computer** and send the same request. If the paper's inventory was already recorded, the
+plugin finds the job, lists what is still to save and gives its set and review codes, so the AI goes on from there. If the
+error comes back, use *Copy debug info* and send it to the team. A new chat for each paper keeps chats short.
+
+A paper is made a second time only when you ask for that.
+
+### How it works
 
 1. The AI reads every page and starts a paper job (`start_job` kind `paper`).
 2. It records the paper's **inventory**: every printed question with its page and marks, every part
