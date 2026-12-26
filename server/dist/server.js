@@ -133,6 +133,29 @@ const explanationChecksSchema = z.array(z.object({
     reference: z.enum(["similar", "not_similar", "none"]).describe('"similar": it closely mirrors its reference question. "not_similar": it does not (say how in note). "none": it has no reference.'),
     note: z.string().max(1000).optional().describe("Why, when the explanation is inconsistent or the question does not mirror its reference."),
 })).min(1).max(500);
+const setCodesSchema = z.array(z.string().regex(/^qs-[0-9a-f]{6}$/i)).min(1).max(200);
+const inventoryQuestionsSchema = z.array(z.object({
+    number: z.string().min(1).max(10).describe("The question's number as printed, e.g. 3."),
+    page: z.number().int().min(1).describe("The page its number is printed on."),
+    marks: z.number().int().min(0).max(500).describe("Its marks, or the sum of its parts' marks."),
+    question_type: z.enum(["multiple_choice", "multi_select", "open_ended", "drawing", "composite"]).optional()
+        .describe("Specify the printed question type for mixed-format papers."),
+    diagram: z.boolean().optional().describe("A question without parts uses a figure, graph or photo."),
+    parts: z.array(z.object({
+        label: z.string().min(1).max(20).describe("Part label as printed, e.g. b(ii)."),
+        page: z.number().int().min(1),
+        marks: z.number().int().min(0).max(500),
+        diagram: z.boolean().optional().describe("This part uses a figure, graph or photo."),
+    })).max(100).optional().describe("Answerable parts in order, when present."),
+})).min(1).max(200);
+const inventoryGroupsSchema = z.array(z.object({
+    choose: z.number().int().min(1).max(200).describe("Number of alternatives the candidate answers."),
+    questions: z.array(z.string().min(1).max(10)).min(2).max(200).describe("All question numbers in the choice group."),
+})).max(20);
+const inventoryPayloadSchema = z.object({
+    questions: inventoryQuestionsSchema,
+    choice_groups: inventoryGroupsSchema.optional(),
+});
 /** Parse either the original nested MCP arguments or their flat JSON-string equivalent. */
 function structuredPayload(args, jsonField, fields, schema, label) {
     const directFields = fields.filter((field) => args[field] !== undefined && args[field] !== null);
@@ -1489,35 +1512,16 @@ export function createServer(getContext, updates) {
         description: "Records every printed question of a paper job, including every alternative in an either/or section. Give each question's number, page and marks, plus its answerable parts (label, page, marks, and diagram true when a part uses a figure, graph or photo), and the candidate's total marks from the cover. For an either/or section, use choice_groups such as [{choose:1,questions:[\"4\",\"5\"]}]. The server checks all printed [n] marks, every question number and the candidate total after applying the choices. Every permitted choice must have the same total marks. Read every page first. Pages with no text (scans) are listed for a person to check.",
         inputSchema: {
             job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).describe("The paper job's code from start_job."),
-            questions: z
-                .array(z.object({
-                number: z.string().min(1).max(10).describe('The question\'s number as printed, e.g. "3".'),
-                page: z.number().int().min(1).describe("The page its number is printed on."),
-                marks: z.number().int().min(0).max(500).describe("Its marks: the sum of its parts' marks."),
-                question_type: z.enum(["multiple_choice", "multi_select", "open_ended", "drawing", "composite"]).optional()
-                    .describe("The printed question's type. Specify it for mixed-format papers."),
-                diagram: z.boolean().optional().describe("A question without parts that uses a figure, graph or photo."),
-                parts: z
-                    .array(z.object({
-                    label: z.string().min(1).max(20).describe('The part\'s label as printed, e.g. "a", "b(ii)".'),
-                    page: z.number().int().min(1),
-                    marks: z.number().int().min(0).max(500),
-                    diagram: z.boolean().optional().describe("The part uses a figure, graph or photo."),
-                }))
-                    .max(100)
-                    .optional()
-                    .describe("Its answerable parts in order; leave out for a question answered as a whole (e.g. multiple choice)."),
-            }))
-                .min(1)
-                .max(200),
-            choice_groups: z.array(z.object({
-                choose: z.number().int().min(1).max(200).describe("How many of these listed alternatives a candidate must answer."),
-                questions: z.array(z.string().min(1).max(10)).min(2).max(200).describe("Every top-level paper question in this either/or choice group."),
-            })).max(20).optional().describe('Optional either/or groups. Include every alternative. Example: [{"choose":1,"questions":["4","5"]}] means answer either question 4 or question 5.'),
+            questions: inventoryQuestionsSchema.nullable().optional(),
+            choice_groups: inventoryGroupsSchema.nullable().optional().describe('Optional either/or groups, e.g. [{"choose":1,"questions":["4","5"]}].'),
+            inventory_json: z.string().max(2000000).nullable().optional()
+                .describe("Alternative JSON object with questions and optional choice_groups. Send total_marks separately."),
             total_marks: z.number().int().min(1).max(1000).describe("The paper's total marks as printed on its cover."),
         },
         annotations: { destructiveHint: false },
     }, (args) => runTool(async (ctx) => {
+        const payload = structuredPayload(args, "inventory_json", ["questions", "choice_groups"], inventoryPayloadSchema, "paper inventory");
+        const inventory = { ...payload, total_marks: args.total_marks };
         const job = await findJob(ctx.config.stateDir, args.job_code);
         if (job.kind !== "paper")
             throw new UserFacingError(`Job ${job.code} is not a paper job: start one with start_job kind "paper".`);
@@ -1529,11 +1533,11 @@ export function createServer(getContext, updates) {
         const texts = new Map();
         for (const p of source.pages)
             texts.set(p, await pageText(job.paper_pdf, p).catch(() => ""));
-        const result = inventoryProblems(args, source, texts);
+        const result = inventoryProblems(inventory, source, texts);
         if (result.problems.length)
             throw new UserFacingError(`Not recorded. The inventory does not match the paper; fix these, reading the pages again, and send the whole inventory:\n${result.problems.slice(0, 60).map((p) => `- ${p}`).join("\n")}`);
         job.inventory = {
-            questions: args.questions.map((q) => ({ ...q, number: questionNumber(q.number) })),
+            questions: inventory.questions.map((q) => ({ ...q, number: questionNumber(q.number) })),
             total_marks: args.total_marks,
             candidate_total: result.candidate_total,
             choice_groups: (result.choice_groups ?? []).map((group) => ({ ...group, questions: group.questions.map(questionNumber) })),
@@ -1544,7 +1548,7 @@ export function createServer(getContext, updates) {
             ? `${result.sum} printed marks, ${result.candidate_total} candidate marks across ${result.choice_groups.length} choice group${result.choice_groups.length === 1 ? "" : "s"}`
             : `${result.sum} marks`;
         return [
-            `Inventory of job ${job.code} recorded: ${args.questions.length} questions, ${result.leaves} answerable parts, ${markSummary}.`,
+            `Inventory of job ${job.code} recorded: ${inventory.questions.length} questions, ${result.leaves} answerable parts, ${markSummary}.`,
             ...(result.unverified.length ? [`Pages with no text (scans), not checked in code: ${result.unverified.join(", ")}. Check them by eye against the inventory; the paper's test stays a draft for a person.`] : []),
             `Save every printed question, including every choice-group alternative, under its canonical number as key (job_code "${job.code}"): ${compactNumbers(job.inventory.questions.map((q) => q.number))}.`,
         ].join("\n");
@@ -1740,11 +1744,11 @@ export function createServer(getContext, updates) {
                 });
             }
             catch (error) {
-                // Nothing saved yet: report the error as is. Otherwise say what was saved and what was not.
+                // A failed response may follow a successful write. Stop before sending further groups.
                 if (!(error instanceof UserFacingError) || !results.some((r) => r.outcome.ok))
                     throw error;
-                stopped = `not sent: ${error.message}`;
-                results.push({ group, outcome: { ok: false, problems: [], message: stopped, stopped: true } });
+                results.push({ group, outcome: { ok: false, problems: [], message: error.message, unconfirmed: true } });
+                stopped = "Not sent after an earlier unconfirmed request. Check the question database before retrying.";
                 continue;
             }
             results.push({ group, outcome });
@@ -1798,7 +1802,12 @@ export function createServer(getContext, updates) {
             ...(set ? [set] : []),
             ...(report.failed ? [] : [nextStep(ctx.config.env)]),
         ];
-        return out.join("\n\n");
+        const confirmedIds = results.filter((r) => r.outcome.ok).flatMap((r) => r.outcome.saved.map((s) => s.id));
+        return { text: out.join("\n\n"), structuredContent: {
+            operation: "save_questions", status: report.failed ? (confirmedIds.length ? "PARTIALLY_COMPLETED" : "NOT_COMPLETED") : "COMPLETED",
+            requested_count: rows.length, confirmed_count: confirmedIds.length, confirmed_ids: confirmedIds,
+            unconfirmed_count: rows.length - confirmedIds.length, job_code: job?.code ?? null
+        } };
     }));
     const treeQuestionsSchema = z
                 .array(z.object({
@@ -1931,6 +1940,7 @@ export function createServer(getContext, updates) {
         const tagsOf = (tree) => [...new Set(adapted ? [...subModuleTags(titles.get(String(tree.sub_module_id).toLowerCase())), ...visualTags(tree), ...tags] : [...tags, ...visualTags(tree)])];
         const saved = [];
         const refused = [];
+        const unconfirmed = [];
         const warnings = [];
         const found = [];
         const mcqIds = [];
@@ -2004,6 +2014,8 @@ export function createServer(getContext, updates) {
                     ...(item.passage ? { passage: { content: item.passage.content } } : {}),
                 });
                 if (outcome.ok) {
+                    if (!outcome.id?.trim() || savedTrees.some((s) => s.id.toLowerCase() === outcome.id.toLowerCase()))
+                        throw new UserFacingError("Rigorup did not confirm a unique saved question id. Check the course before retrying.");
                     saved.push(`- ${key ? `Question ${key}: ` : ""}${label}${outcome.id ? ` [${outcome.id}]` : ""}`);
                     if (outcome.id) {
                         if (reviewable(item.tree)) {
@@ -2019,7 +2031,6 @@ export function createServer(getContext, updates) {
                             job.saved[key] = { id: outcome.id, title: item.tree.title, reference_verified: ref?.verified === true, scheme_verified: schemeTextVerified(item.tree, key, schemePages) };
                         delete job.uncertain[key];
                     }
-                    else throw new UserFacingError("Rigorup did not confirm the saved question id. Check the course before retrying.");
                     warnings.push(...outcome.warnings.map((w) => `- ${label}: ${w}`));
                     await keep();
                 }
@@ -2035,9 +2046,10 @@ export function createServer(getContext, updates) {
                 // No answer: the question may have been saved. The next save of it looks for it before saving again.
                 await keep();
                 if (!saved.length && !refused.length && !found.length)
-                    throw error;
-                const rest = items.slice(n).map((q) => name(q.item.tree, q.i));
-                refused.push(`- Stopped: ${error.message}`, `  Not sent: ${rest.join("; ")}`);
+                    throw new UserFacingError(`${error.message} The save outcome for question ${key} is unconfirmed. Check the course before retrying.`);
+                unconfirmed.push(`- Question ${key}: ${error.message}`);
+                const rest = items.slice(n + 1).map((q) => name(q.item.tree, q.i));
+                if (rest.length) refused.push(`- Not sent: ${rest.join("; ")}`);
                 break;
             }
         }
@@ -2047,6 +2059,8 @@ export function createServer(getContext, updates) {
             out.push("", "Already saved:", ...found, ...skipped);
         if (warnings.length)
             out.push("", "Warnings:", ...warnings.slice(0, 40));
+        if (unconfirmed.length)
+            out.push("", "Save outcome unconfirmed:", ...unconfirmed, "Check the course before retrying these questions.");
         if (refused.length)
             out.push("", "Not saved (fix these and send only them again):", ...refused.slice(0, 120));
         if (job)
@@ -2059,9 +2073,15 @@ export function createServer(getContext, updates) {
         const set = await setLine(ctx, { courseId, source: "pdf_mapping", paper: tags, saved: savedTrees, reviewCode: written.code ?? review.code, reviewCodes: [review.code, written.code], jobCode: job?.code ?? null, kind: adapted ? "practice" : "past_paper", inventory: Boolean(job) });
         if (set)
             out.push("", set);
-        if (!refused.length)
+        if (!refused.length && !unconfirmed.length)
             out.push("", nextStep(ctx.config.env));
-        return out.join("\n");
+        return { text: out.join("\n"), structuredContent: {
+            operation: "save_question_trees",
+            status: savedTrees.length === payload.questions.length && !refused.length && !skipped.length && !unconfirmed.length ? "COMPLETED"
+                : savedTrees.length ? "PARTIALLY_COMPLETED" : "NOT_COMPLETED",
+            requested_count: payload.questions.length, confirmed_count: savedTrees.length,
+            confirmed_ids: savedTrees.map((s) => s.id), job_code: job?.code ?? null
+        } };
     }));
     server.registerTool("review_questions", {
         title: "Review saved multiple-choice questions",
@@ -2523,11 +2543,10 @@ export function createServer(getContext, updates) {
             "Call it once the job is complete and its review finished. Focused tests need a complete job and a review with nothing flagged; a paper's test needs every question of its inventory saved; a comprehensive test with a flag left, an unreviewed question, an AI-drafted mark scheme or unchecked pages is saved as a draft for a person to publish.",
         inputSchema: {
             course,
-            set_codes: z
-                .array(z.string().regex(/^qs-[0-9a-f]{6}$/i))
-                .min(1)
-                .max(200)
-                .describe("The question set codes of this job's saves (one per save call), in the order saved."),
+            set_codes: setCodesSchema.nullable().optional()
+                .describe("The question set codes of this job's saves, in order. Send this or set_codes_json."),
+            set_codes_json: z.string().max(10000).nullable().optional()
+                .describe('Alternative to set_codes: a JSON array of code strings, e.g. ["qs-123abc"].'),
             confirm_absent: z.boolean().default(false).describe("Only after the reviewer has checked the course Tests tab and confirmed an uncertain earlier creation did not occur."),
             publish: z.boolean().default(false).describe("Leave all eligible tests as drafts unless true. Set true only when publication is explicitly requested."),
         },
@@ -2536,7 +2555,8 @@ export function createServer(getContext, updates) {
         await signedInOrg(ctx);
         const { profile } = await ctx.session.status();
         const courseId = await resolveCourse(ctx, args.course);
-        const codes = [...new Set(args.set_codes.map((c) => c.trim().toLowerCase()))];
+        const setCodes = structuredPayload(args, "set_codes_json", ["set_codes"], setCodesSchema, "question set codes");
+        const codes = [...new Set(setCodes.map((c) => c.trim().toLowerCase()))];
         const originalSets = await findSets(ctx.config.stateDir, codes);
         const { sets } = await resolveSetContexts(ctx, originalSets, courseId, { repair: true });
         for (const code of new Set(sets.map((s) => s.job_code).filter(Boolean))) {

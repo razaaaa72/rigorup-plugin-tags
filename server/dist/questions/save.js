@@ -117,10 +117,19 @@ export function importReport(results, total) {
     const warnings = saved.flatMap((r) => (r.outcome.ok ? r.outcome.warnings : []));
     if (warnings.length)
         out.push("", "Warnings:", ...warnings.slice(0, 30).map((w) => `- ${w}`));
-    if (failed.length) {
+    const unconfirmed = failed.filter((r) => r.outcome.unconfirmed);
+    const refused = failed.filter((r) => !r.outcome.unconfirmed);
+    if (unconfirmed.length) {
+        out.push("", "Save outcome unconfirmed for keys:");
+        for (const r of unconfirmed)
+            out.push(`- ${compactKeys(r.group.keys)}: ${r.outcome.message ?? "No confirmation received."}`);
+        out.push("Check the question database before retrying these keys.");
+    }
+    if (refused.length) {
         const lines = [];
-        out.push("", `Not saved: ${total - savedCount} questions. Each group is saved all or nothing, so fix the problems below and call save_questions again with only these questions:`);
-        for (const r of failed) {
+        const refusedCount = refused.reduce((n, r) => n + r.group.rows.length, 0);
+        out.push("", `Not saved: ${refusedCount} questions. Fix the problems below and call save_questions again with only these questions:`);
+        for (const r of refused) {
             out.push(`- Keys: ${compactKeys(r.group.keys)}${!r.outcome.ok && r.outcome.message ? ` — ${r.outcome.message}` : ""}`);
             if (!r.outcome.ok)
                 lines.push(...problemLines(r.outcome.problems, r.group.keys));

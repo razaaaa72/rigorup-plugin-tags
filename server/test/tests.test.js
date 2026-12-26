@@ -36,7 +36,7 @@ const uuid = (n) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, "0")}`;
  * A fake Rigorup: it keeps saved questions, a bank of the course's older questions, the course's tests, and every test
  * written or published.
  */
-function fakeContext({ bank = [], tests = [] } = {}) {
+function fakeContext({ bank = [], tests = [], courseName = COURSE_NAME } = {}) {
     const sent = { inserts: [], publishes: [] };
     const stored = new Map();
     for (const q of bank)
@@ -49,7 +49,8 @@ function fakeContext({ bank = [], tests = [] } = {}) {
             status: async () => ({ signedIn: true, profile: { userId: "u1", email: "reviewer@example.test", phone: null, role: "teacher", organizationId: "org1" } }),
         },
         api: {
-            getCourseTree: async () => ({ course_id: COURSE, course_name: COURSE_NAME, modules: STRUCTURE.modules }),
+            findCourses: async () => [{ id: COURSE, title: courseName }],
+            getCourseTree: async () => ({ course_id: COURSE, course_name: courseName, modules: STRUCTURE.modules }),
             importQuestions: async (request) => {
                 const saved = request.questions.map((row, i) => {
                     next += 1;
@@ -181,7 +182,11 @@ const reviewCode = (out) => /review_code "(rv-[0-9a-f]{6})"/.exec(out)?.[1];
 
 /** Saves the questions, runs the whole review (every answer agrees and is in syllabus unless wrong lists numbers; every explanation and reference checked), and returns the set code. */
 async function saveAndReview(client, args, { wrong = [] } = {}) {
-    const saved = text(await client.callTool({ name: "save_questions", arguments: { course: COURSE, ...args } }));
+    const result = await client.callTool({ name: "save_questions", arguments: { course: COURSE, ...args } });
+    assert.equal(result.structuredContent?.status, "COMPLETED");
+    assert.equal(result.structuredContent?.confirmed_count, args.questions.length);
+    assert.equal(result.structuredContent?.confirmed_ids.length, args.questions.length);
+    const saved = text(result);
     const code = setCode(saved);
     assert.ok(code, saved);
     const rv = reviewCode(saved);
@@ -270,6 +275,56 @@ test("paper choice groups produce paper-ordered, mutually exclusive test variant
 });
 
 // ── Topic PDF: four focused tests ─────────────────────────────────────────────────────────────
+
+test("Biology 9700 archived course workflow uses real MCP calls and reports only mocked writes", async () => {
+    const courseName = "British Cambridge A Level Biology No Tier (9700)(archived)";
+    const { ctx, sent, stored } = fakeContext({ courseName });
+    const client = await connect(ctx);
+    const call = async (name, args) => client.callTool({ name, arguments: args });
+    try {
+        assert.match(client.getInstructions(), /question server.*advertises whoami, read_pdf and create_tests/i);
+        assert.match(text(await call("whoami", {})), /0\.14\.0/);
+        assert.match(text(await call("find_course", { name: courseName })), /Biology No Tier \(9700\)\(archived\)/);
+        assert.match(text(await call("get_course_tree", { course: COURSE })), /Experiments/);
+        assert.ok(!(await call("workflow_guide", { workflow: "topic" })).isError);
+        const rejected = await call("save_questions", { course: COURSE, payload_json: "{invalid" });
+        assert.equal(rejected.isError, true);
+        assert.equal(stored.size, 0);
+        assert.equal(sent.inserts.length, 0);
+        const questions = topicJob(14, 16, 20).map((q) => ({
+            ...q, content: "In an enzyme experiment, " + q.content,
+        }));
+        const code = await saveAndReview(client, { questions });
+        assert.equal(stored.size, 50);
+        const made = await call("create_tests", { course: COURSE, set_codes_json: JSON.stringify([code]) });
+        assert.ok(!made.isError, text(made));
+        assert.equal(sent.inserts.length, 4);
+        assert.equal(sent.publishes.length, 0);
+        assert.match(text(made), /Draft \(not published\)/);
+    } finally { await client.close(); }
+});
+
+test("create_tests accepts a flat JSON list and rejects ambiguous or invalid lists before writes", async () => {
+    const { ctx, sent } = fakeContext();
+    const client = await connect(ctx);
+    const code = await saveAndReview(client, { questions: topicJob(14, 16, 20) });
+    const call = (args) => client.callTool({ name: "create_tests", arguments: { course: COURSE, ...args } });
+    try {
+        const both = await call({ set_codes: [code], set_codes_json: JSON.stringify([code]) });
+        assert.equal(both.isError, true);
+        assert.match(text(both), /either.*set_codes_json/i);
+        const invalid = await call({ set_codes_json: "[invalid" });
+        assert.equal(invalid.isError, true);
+        assert.match(text(invalid), /valid JSON/);
+        const wrong = await call({ set_codes_json: '["not-a-code"]' });
+        assert.equal(wrong.isError, true);
+        assert.equal(sent.inserts.length, 0);
+        const made = await call({ set_codes_json: JSON.stringify([code]) });
+        assert.ok(!made.isError, text(made));
+        assert.equal(sent.inserts.length, 4);
+        assert.equal(sent.publishes.length, 0);
+    } finally { await client.close(); }
+});
 
 test("create_tests leaves the four Focused tests as drafts unless publication is explicitly requested", async () => {
     const { ctx, sent } = fakeContext();

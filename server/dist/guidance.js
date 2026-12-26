@@ -7,10 +7,11 @@ import { featureCount } from "./questions/quality.js";
 /** Short handshake guidance. Detailed academic rules remain available on demand. */
 export const MCP_ROUTING_INSTRUCTIONS = `RigorUp manages academic questions and tests on the RigorUp platform.
 When the user establishes RigorUp, interpret course, upload, questions, tests and dashboard in that context. Course codes, archived course names, exam question PDFs, revision notes and past papers can indicate a RigorUp request. Preserve explicit requests for local files or unrelated platforms.
-For platform work call the registered RigorUp tools. Start with whoami, then find_course or get_course_tree to verify the course. Use rigorup_readiness for a read-only check. If tools are unavailable, say so and ask the user to enable the RigorUp MCP server.
+For platform work call the registered RigorUp question server. Select the server that advertises whoami, read_pdf and create_tests. The QA server is read-only and has different tools. When the host uses call_mcp_tool, pass the exact registered server and tool names from discovery. Do not guess a server name.
+Start with whoami, then find_course or get_course_tree to verify the course. Use rigorup_readiness for a read-only check. If the required tools are unavailable, say so and ask the user to enable the RigorUp question MCP server.
 Use workflow_guide for the detailed academic rules for topic, paper, diagnostic, QA or correction work. Read the supplied PDFs with read_pdf. Start or resume the appropriate job, save validated questions in batches, complete every review, and create the requested tests with the returned codes. Use job_status after interruptions and before reporting completion.
 Local files are not proof of platform uploads. Never claim a course, save, review, test or publication succeeded without the corresponding tool result. Report partial work and the next action. Never publish without an explicit request.
-Use the same job and question keys on retries. Verify uncertain writes before retrying. If nested arguments fail, use the documented JSON-string fields. If a PDF diagram cannot be inspected, flag it for human review. Never invent tool results or credentials.`;
+Use the same job and question keys on retries. Verify uncertain writes before retrying. If nested arguments fail, use the documented JSON-string fields instead of the corresponding nested fields. For record_inventory use inventory_json, and for create_tests use set_codes_json. If a PDF diagram cannot be inspected, flag it for human review. Never invent tool results or credentials.`;
 export const SERVER_INSTRUCTIONS = `Rigorup MCP helps the Rigorup academic team put questions into a Rigorup course as drafts, using their own AI.
 Four jobs:
 1. New multiple-choice questions written from a topic's exam questions PDF and revision notes PDF (both needed), never copied word for word and never from a past paper (prompt create_questions): read_pdf both -> start_job (the plan: 50 questions, 14 easy, 16 medium, 20 hard, at least 3 picture and 3 table questions, at least 60% mirroring a verified reference question) -> write (draw simple graphs and diagrams, or use generate_similar_picture for a photographic source when the reviewer approves sending that crop to Google) -> save_questions with the job_code -> review in two stages -> create_tests.
@@ -400,7 +401,7 @@ ${REVIEW_RULES}`;
 export function skillMarkdown() {
     return `---
 name: rigorup-questions
-description: Create, upload, review or continue RigorUp questions and tests from course names or syllabus codes, exam question PDFs, revision notes, past papers and mark schemes. Use for MCQs, open-ended questions, Focused and Comprehensive tests when RigorUp is established. Preserve requests for unrelated platforms or local files.
+description: Create, upload, review or continue RigorUp questions and tests from course names or syllabus codes, exam question PDFs, revision notes, past papers and mark schemes. Use for MCQs, open-ended questions, Focused and Comprehensive tests when RigorUp is established. Select the question server rather than the read-only QA server. Preserve requests for unrelated platforms or local files.
 ---
 
 # Rigorup questions

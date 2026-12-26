@@ -234,6 +234,12 @@ For those calls, use the flat JSON-string inputs. Send the whole blueprint objec
 nested fields `null`. The server parses and validates these strings using the same rules as
 the regular nested inputs. For example, `payload_json` should contain
 `{"questions":[...],"passages":[],"paper":null}`.
+For a paper inventory, use `inventory_json` with `{"questions":[...],"choice_groups":[]}`
+and send `total_marks` separately. For `create_tests`, use `set_codes_json` with an array
+of set code strings. Do not send both forms of the same input.
+
+See [runtime compatibility checks](docs/runtime-compatibility.md) for the tested
+model evidence, isolated Antigravity workspace and offline gateway diagnostics.
 
 The official syllabus and source identity still need academic verification. Text matching and
 AI review cannot establish factual correctness, originality or appropriate difficulty. Review

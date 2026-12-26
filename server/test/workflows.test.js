@@ -106,6 +106,26 @@ test("a multiple-choice paper starts an open-ended job and records its inventory
     }
 });
 
+test("paper inventory accepts flat JSON with the same checks and rejects mixed inputs", async () => {
+    const { call, read } = await setup();
+    const paper = writePdf("0610_22.pdf", [["BIOLOGY 0610/22", "The total mark for this paper is 2."],
+        ["1 Which gas do plants take in? [1]", "2 Which gas do plants give out? [1]"]]);
+    const scheme = writePdf("scheme.pdf", [["Question Answer Marks", "1 B 1", "2 A 1"]]);
+    await read(paper, scheme);
+    const start = await call("start_job", { course: COURSE, kind: "paper", paper_pdf: paper, mark_scheme_pdf: scheme, paper: MCQ });
+    assert.ok(start.ok, start.text);
+    const job = /job_code "(jb-[0-9a-f]{6})"/.exec(start.text)[1];
+    const questions = ["1", "2"].map((number) => ({ number, page: 2, marks: 1, question_type: "multiple_choice" }));
+    const base = { job_code: job, total_marks: 2 };
+    const mixed = await call("record_inventory", { ...base, questions, inventory_json: JSON.stringify({ questions }) });
+    assert.equal(mixed.ok, false);
+    assert.match(mixed.text, /either.*inventory_json/i);
+    const invalid = await call("record_inventory", { ...base, inventory_json: '{"questions":[]}' });
+    assert.equal(invalid.ok, false);
+    const recorded = await call("record_inventory", { ...base, inventory_json: JSON.stringify({ questions }) });
+    assert.ok(recorded.ok, recorded.text);
+});
+
 test("reading a multiple-choice paper's cover says to use it as it is, not to look for another paper", async () => {
     const { call } = await setup();
     const mcq = writePdf("0972_11.pdf", [MCQ_COVER, ["1 Which quantity is a vector?"]]);

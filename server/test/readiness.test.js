@@ -35,6 +35,15 @@ test("routing instructions distinguish RigorUp context, local files and observed
   assert.ok(Buffer.byteLength(skillMarkdown()) < 24_000, "Antigravity must load the complete skill");
 });
 
+test("routing distinguishes the question server from the read-only QA server", async () => {
+  const { MCP_ROUTING_INSTRUCTIONS, skillMarkdown } = await import("../dist/guidance.js");
+  for (const guidance of [MCP_ROUTING_INSTRUCTIONS, skillMarkdown()]) {
+    assert.match(guidance, /QA server.*read-only/i);
+    assert.match(guidance, /whoami.*read_pdf.*create_tests/i);
+    assert.match(guidance, /server.*advertises/i);
+  }
+});
+
 test("whoami reports the running version and verifies requested course access", async () => {
   const id = "11111111-1111-4111-8111-111111111111";
   let reads = 0;

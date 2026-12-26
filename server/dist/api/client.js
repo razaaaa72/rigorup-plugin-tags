@@ -127,12 +127,27 @@ export class ApiClient {
     }
     /** Saves a question bank's rows as drafts, all or nothing. A 422 comes back as problems, not as an error. */
     async importQuestions(request) {
-        const res = await this.call(`${this.deps.config.apiUrl}/api/questions/import`, () => jsonInit(request), 120_000);
+        let res;
+        try {
+            res = await this.call(`${this.deps.config.apiUrl}/api/questions/import`, () => jsonInit(request), 120_000);
+        } catch (error) {
+            if (error instanceof SignedOutError) throw error;
+            if (!(error instanceof UserFacingError)) throw error;
+            throw new UserFacingError("The save outcome is unconfirmed. Check the question database before saving again.");
+        }
         const body = await readJson(res);
         if (res.ok) {
             const parsed = importOkSchema.safeParse(body);
             if (!parsed.success)
-                throw new UserFacingError("Rigorup saved the questions but sent an unexpected answer. Check the question database before saving again.");
+                throw new UserFacingError("Rigorup returned an unexpected answer. Check the question database before saving again.");
+            // A successful HTTP response alone does not confirm every write.
+            const confirmed = parsed.data.questions;
+            const indexes = confirmed.map((q, i) => q.index ?? i);
+            const ids = confirmed.map((q) => q.id.trim().toLowerCase());
+            if (confirmed.length !== request.questions.length || ids.some((id) => !id) ||
+                new Set(ids).size !== ids.length || new Set(indexes).size !== indexes.length ||
+                indexes.some((i) => !Number.isInteger(i) || i < 0 || i >= request.questions.length))
+                throw new UserFacingError("Rigorup could not confirm every saved question ID. Check the question database before saving again.");
             return {
                 ok: true,
                 saved: parsed.data.questions.map((q) => ({ index: q.index ?? null, id: q.id, created: q.created !== false })),
@@ -146,6 +161,8 @@ export class ApiClient {
                 return { ok: false, problems: problems.data, message: "Nothing in this group was saved." };
             return { ok: false, problems: [], message: backendDetail(body, "Rigorup could not read these questions.") };
         }
+        if (res.status >= 500)
+            throw new UserFacingError("The save outcome is unconfirmed. Check the question database before saving again.");
         throw new UserFacingError(backendDetail(body, `Rigorup returned an error (${res.status}).`));
     }
     /** Saves one question with its parts. A refusal (422/403/404/409) comes back as problems, not as an error. */
@@ -465,7 +482,7 @@ async function treeOutcome(res) {
     if (res.ok) {
         const parsed = treeOkSchema.safeParse(body);
         if (!parsed.success)
-            throw new UserFacingError("Rigorup saved a question but sent an unexpected answer. Check the question database before saving again.");
+            throw new UserFacingError("Rigorup returned an unexpected answer. Check the question database before saving again.");
         return { ok: true, id: parsed.data.tree?.id ?? null, created: parsed.data.created !== false, warnings: (parsed.data.warnings ?? []).map(warningText) };
     }
     if ([403, 404, 409, 422].includes(res.status)) {
