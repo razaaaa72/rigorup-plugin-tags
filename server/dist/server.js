@@ -2,14 +2,15 @@ import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { envLine } from "./config.js";
+import { fileLock } from "./auth/lock.js";
 import { SignedOutError, UserFacingError } from "./errors.js";
-import { createQuestionsPrompt, diagnosticPrompt, fixQuestionPrompt, importExamPrompt, SERVER_INSTRUCTIONS } from "./guidance.js";
+import { createQuestionsPrompt, diagnosticPrompt, fixQuestionPrompt, importExamPrompt, MCP_ROUTING_INSTRUCTIONS, QUESTION_RULES, REVIEW_RULES, SYLLABUS_RULES, TEST_RULES } from "./guidance.js";
 import { cropPdf, MAX_PAGES_TEXT_ONLY, MAX_PAGES_WITH_IMAGES, readPdf } from "./pdf/reader.js";
 import { drawPicture, MAX_SVG_LENGTH } from "./pictures/draw.js";
 import { generateSimilarPicture } from "./pictures/generate.js";
 import { explanationSheet, findReview, judge, picturePreview, pictureLinks, questionVersion, recordReview, reopenExplanationReview, REVIEW_PAGE, REVIEW_TYPES, reviewSheet, reviewState, reviewSummary, syllabusCount, voidReviews, writtenParts, writtenSheet } from "./questions/review.js";
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
-import { addTests, findSets, recordSet, setKind, setsForJob } from "./questions/sets.js";
+import { addTests, findSets, recordSet, repairSetClassifications, setKind, setPendingTest, setsForJob } from "./questions/sets.js";
 import { diagnosticEvidence, diagnosticPlan, diagnosticProblems, diagnosticSetProblems, DIAGNOSTIC_MINUTES } from "./questions/diagnostics.js";
 import { contentSimilarity, courseMap, distributionLine, duplicateProblems, explanationProblems, fingerprint, hasPicture, hasTable, literalNewlineProblems, mappingProblems, microModuleProblems, mathsProblems, questionExplanation, rowTextProblems, treeExplanationProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
 import { capacityProblems, findJob, jobLine, jobOfQuestion, jobPlan, jobState, paperJobsFor, paperLine, paperState, planText, saveJob, startJob } from "./questions/jobs.js";
@@ -19,8 +20,8 @@ import { courseCodeCheck, courseCodes } from "./questions/syllabus.js";
 import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questions/tags.js";
 import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, paperChoiceVariants, pastPaperName, chooseFocused, testRow, topicNode } from "./questions/tests.js";
 import { registerQaTools } from "./qa/tools.js";
-import { SERVER_INSTRUCTIONS as QA_SERVER_INSTRUCTIONS } from "./qa/guidance.js";
-export const VERSION = "0.13.2";
+import { AUDIT_RULES, SERVER_INSTRUCTIONS as QA_SERVER_INSTRUCTIONS } from "./qa/guidance.js";
+export const VERSION = "0.14.0";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -218,6 +219,8 @@ async function run(getContext, work, notice) {
         const out = await work(getContext());
         if (typeof out === "string")
             return { content: [{ type: "text", text: `${header}\n\n${out}` }] };
+        if (out.structuredContent)
+            return { content: [{ type: "text", text: `${header}\n\n${out.text}` }], structuredContent: out.structuredContent };
         return {
             content: [
                 { type: "text", text: `${header}\n\n${out.text}` },
@@ -658,10 +661,198 @@ function keyReuseProblems(job, rows, keys) {
         return [`${keys[i]}: this key is an earlier question of this job ("${before.fp.content.slice(0, 60)}…"), and sending it again would overwrite that draft. Give a new question a new key; to change the earlier one, use fix_question.`];
     });
 }
+/** Resolve legacy paper sets using the job inventory and current backend ownership.
+ * No record is changed until every supplied set has been checked.
+ */
+async function resolveSetContexts(ctx, sets, courseId, { repair = false } = {}) {
+    const resolved = [];
+    const repairs = [];
+    const jobs = new Map();
+    for (const set of sets) {
+        if (set.course_id !== courseId)
+            throw new UserFacingError("Nothing made. These question sets were saved to another course.");
+        if (!set.job_code) { resolved.push(set); continue; }
+        if (!jobs.has(set.job_code)) jobs.set(set.job_code, await findJob(ctx.config.stateDir, set.job_code));
+        const job = jobs.get(set.job_code);
+        if (job.course_id !== courseId)
+            throw new UserFacingError("Nothing made. The job belongs to another course.");
+        if (job.kind !== "paper") {
+            if (set.kind !== "topic") throw new UserFacingError("Nothing made. The set and job kinds disagree.");
+            resolved.push(set);
+            continue;
+        }
+        if (!["adapted", "exact"].includes(job.mode) || !Array.isArray(job.paper) ||
+            job.paper.length < 4 || !job.paper.slice(0, 4).every((v) => typeof v === "string" && v.trim()) ||
+            !Array.isArray(job.inventory?.questions) || !job.inventory.questions.length)
+            throw new UserFacingError("Nothing made. The paper job has incomplete metadata or inventory.");
+        const kind = job.mode === "exact" ? "past_paper" : "practice";
+        const paper = job.paper.slice(0, 4);
+        if (![kind, "topic"].includes(set.kind) || (set.paper && JSON.stringify(set.paper) !== JSON.stringify(paper)))
+            throw new UserFacingError("Nothing made. The set's paper identity conflicts with its job.");
+        const numbers = job.inventory.questions.map((q) => String(q.number));
+        const saved = Object.entries(job.saved ?? {});
+        const ids = saved.map(([, q]) => q.id);
+        if (new Set(numbers).size !== numbers.length || new Set(ids).size !== ids.length ||
+            saved.some(([n, q]) => !numbers.includes(n) || !q.id) ||
+            !Array.isArray(set.ids) || !set.ids.length || new Set(set.ids).size !== set.ids.length ||
+            set.ids.some((id) => !ids.includes(id)))
+            throw new UserFacingError("Nothing made. The set's question IDs do not uniquely match the paper inventory.");
+        const [rows, trees] = await Promise.all([ctx.api.getQuestionRows(set.ids), ctx.api.getTrees(set.ids)]);
+        const rowById = new Map(rows.map((r) => [r.id, r]));
+        const treeById = new Map(trees.map((t) => [t.id, t]));
+        if (set.ids.some((id) => rowById.get(id)?.course_id !== courseId ||
+            !paper.every((tag) => treeById.get(id)?.tags_jsonb?.includes(tag))))
+            throw new UserFacingError("Nothing made. A paper question is missing, belongs to another course, or has conflicting paper tags.");
+        if (set.kind !== kind || !set.inventory || !set.paper) {
+            repairs.push({ before: set, kind, paper });
+            resolved.push({ ...set, kind, paper, inventory: true });
+        } else resolved.push(set);
+    }
+    if (repair) await repairSetClassifications(ctx.config.stateDir, repairs);
+    return { sets: resolved, repairs: repairs.map((r) => r.before.code) };
+}
+/** Read-only progress from local evidence and the signed-in account's backend view. */
+async function jobProgress(ctx, code) {
+    const profile = (await ctx.session.status());
+    if (!profile.signedIn) throw new SignedOutError("Not signed in to Rigorup. Run sign_in first.");
+    await signedInOrg(ctx);
+    const job = await findJob(ctx.config.stateDir, code);
+    const course = await ctx.api.getCourseTree(job.course_id);
+    if (course.course_id !== job.course_id)
+        throw new UserFacingError("The job's course could not be verified.");
+    const original = await setsForJob(ctx.config.stateDir, job.code);
+    const { sets, repairs } = await resolveSetContexts(ctx, original, job.course_id);
+    const saved = Object.values(job.saved ?? {});
+    const ids = saved.map((q) => q.id);
+    if (new Set(ids).size !== ids.length) throw new UserFacingError("Job contains duplicate question IDs.");
+    const [rows, trees] = await Promise.all([ctx.api.getQuestionRows(ids), ctx.api.getTrees(ids)]);
+    const byId = new Map(trees.map((t) => [t.id, t]));
+    const owned = new Set(rows.filter((r) => r.course_id === job.course_id && byId.has(r.id)).map((r) => r.id));
+    const covered = new Set(), flagged = new Set();
+    const reviewCodes = new Set(sets.flatMap((s) => reviewCodesOf(s)));
+    for (const rc of reviewCodes) {
+        const review = await findReview(ctx.config.stateDir, rc).catch(() => null);
+        if (!review || review.course_id !== job.course_id) continue;
+        const state = reviewState(review);
+        for (const [i, id] of review.ids.entries()) {
+            if (!ids.includes(id) || !owned.has(id) || review.versions?.[i + 1] !== questionVersion(byId.get(id))) continue;
+            if (state.flagged.includes(i + 1)) flagged.add(id);
+            else if (!state.missing.includes(i + 1)) covered.add(id);
+        }
+    }
+    const subModules = new Set(sets.flatMap((s) => s.sub_modules ?? []));
+    const titles = new Map((course.modules ?? []).flatMap((m) => (m.sub_modules ?? []).map((sub) => [sub.id, sub.title?.trim()])));
+    const focusSpecs = new Map(), focusIssues = [];
+    for (const sub of subModules) {
+        const title = titles.get(sub);
+        const own = trees.filter((t) => t.sub_module_id === sub);
+        if (!title) { focusIssues.push(`Sub-module ${sub} has no verified title.`); continue; }
+        for (const spec of FOCUSED_TESTS) {
+            const name = focusedName(spec.level, title);
+            const selection = chooseFocused(spec, own);
+            if (selection.problem) focusIssues.push(`${name}: ${selection.problem}.`);
+            else focusSpecs.set(name, { sub, spec });
+        }
+    }
+    if (!subModules.size) focusIssues.push("No sub-modules are recorded for the job.");
+    const expected = job.kind === "paper"
+        ? (job.inventory ? paperChoiceVariants(job.inventory.questions, job.inventory.choice_groups ?? []).length : null)
+        : job.kind === "diagnostic" ? 1 : Math.max(1, subModules.size) * FOCUSED_TESTS.length;
+    const tracked = new Map(sets.flatMap((s) => s.tests ?? []).map((t) => [t.id, t]));
+    if (job.kind === "diagnostic" && job.diagnostic_test_id)
+        tracked.set(job.diagnostic_test_id, { name: "Diagnostic Test" });
+    const tests = tracked.size ? await ctx.api.getTestEvidence(job.course_id, [...tracked.keys()]) : [];
+    const variants = job.kind === "paper" && job.inventory
+        ? paperChoiceVariants(job.inventory.questions, job.inventory.choice_groups ?? []) : [];
+    const seenNames = new Set();
+    const actual = tests.filter((t) => {
+        const order = t.test_data?.questionOrder;
+        if (seenNames.has(t.description)) return false;
+        if (!tracked.has(t.id) || !["draft", "published"].includes(t.status) ||
+            String(t.description ?? "").trim() !== String(tracked.get(t.id).name ?? "").trim() ||
+            !Array.isArray(order) || !order.length || new Set(order).size !== order.length ||
+            order.some((id) => !owned.has(id))) return false;
+        if (job.kind === "diagnostic")
+            return t.is_diagnostic === true && JSON.stringify(order) === JSON.stringify(
+                Array.from({ length: 20 }, (_, i) => job.saved[`q${i + 1}`]?.id));
+        if (job.kind === "paper")
+            return t.type === "comprehensive" && variants.some((v) => {
+                const name = pastPaperName(job.paper) + (v.optionLabel ? ` (Option ${v.optionLabel})` : "");
+                return t.description === name && JSON.stringify(order) === JSON.stringify(v.questionNumbers.map((n) => job.saved[n]?.id));
+            });
+        const focus = focusSpecs.get(t.description);
+        if (t.type !== "focused" || !focus) return false;
+        const selected = order.map((id) => byId.get(id));
+        if (selected.some((q) => q?.sub_module_id !== focus.sub)) return false;
+        const levels = { easy: 0, medium: 0, hard: 0 };
+        for (const q of selected) {
+            const d = String(q.difficulty ?? "medium").toLowerCase();
+            levels[d === "easy" || d === "hard" ? d : "medium"]++;
+        }
+        return ["easy", "medium", "hard"].every((level) => levels[level] === focus.spec[level]);
+    }).filter((t) => {
+        if (seenNames.has(t.description)) return false;
+        seenNames.add(t.description);
+        return true;
+    }).map((t) => ({ id: t.id, name: t.description, status: t.status }));
+    const expectedQuestions = job.kind === "paper" ? (job.inventory?.questions.length ?? null) : job.plan?.count ?? null;
+    const missing = [];
+    if (expectedQuestions === null) missing.push("record_inventory");
+    if (owned.size !== ids.length) missing.push("verify_saved_questions");
+    if (Object.keys(job.uncertain ?? {}).length) missing.push("verify_uncertain_questions");
+    if (expectedQuestions !== null && owned.size < expectedQuestions) missing.push("save_questions");
+    const registered = new Set(sets.flatMap((s) => s.ids));
+    if (ids.some((id) => !registered.has(id))) missing.push("reconcile_saved_questions");
+    if (covered.size < owned.size || flagged.size) missing.push("finish_reviews");
+    if (job.kind === "diagnostic" && (!job.blueprint?.review ||
+        Object.entries(job.saved).some(([key, q]) => job.blueprint.review.versions?.[key] !== q.validation_version)))
+        missing.push("check_diagnostic_blueprint");
+    if (repairs.length) missing.push("recover_paper_job");
+    if (tracked.size > actual.length || job.diagnostic_test_pending || sets.some((s) => s.pending_test)) missing.push("verify_tests_in_dashboard");
+    else if (expected !== null && actual.length < expected) missing.push(job.kind === "diagnostic" ? "create_diagnostic_test" : "create_tests");
+    if (job.kind === "new_mcqs" && ids.length && focusIssues.length) missing.push("resolve_focused_eligibility");
+    const status = !ids.length || missing.includes("verify_tests_in_dashboard") ? "BLOCKED" : missing.includes("finish_reviews") ? "REVIEW_PENDING"
+        : missing.length ? "PARTIALLY_COMPLETED" : "COMPLETED";
+    return {
+        status, account: profile.profile.email ?? profile.profile.userId, environment: ctx.config.env,
+        course_id: job.course_id, course_name: course.course_name ?? job.course_name, job_code: job.code,
+        workflow: job.kind, paper: job.paper ?? null, expected_question_count: expectedQuestions,
+        saved_count: owned.size, locally_recorded_count: ids.length, question_set_codes: sets.map((s) => s.code),
+        uncertain_question_keys: Object.keys(job.uncertain ?? {}),
+        reviewed_count: covered.size, flagged_count: flagged.size, expected_test_count: expected,
+        actual_test_count: actual.length, tests: actual, classification_repairs: repairs,
+        focused_eligibility_issues: job.kind === "new_mcqs" ? focusIssues : [],
+        missing_operations: missing, next_action: missing[0] ?? "none",
+        next_action_detail: ({
+            record_inventory: "Record the complete paper inventory.",
+            save_questions: "Save the remaining questions using the same job and keys.",
+            verify_saved_questions: "Check missing or inaccessible question IDs in the course.",
+            reconcile_saved_questions: "Retry the original save with the same keys so the server can register the saved questions.",
+            verify_uncertain_questions: "Retry the original tree content to reconcile it. If absent, check Teacher before setting confirm_absent_keys.",
+            finish_reviews: "Complete or correct the current reviews for every saved question.",
+            check_diagnostic_blueprint: "Review the current diagnostic syllabus coverage.",
+            recover_paper_job: "Call recover_paper_job to repair verified local classifications.",
+            verify_tests_in_dashboard: "Check the course Tests tab for existing or changed tests before retrying.",
+            resolve_focused_eligibility: "Check the job's sub-module and difficulty distribution against Focused test requirements.",
+            create_tests: "Call create_tests with every set code for this job.",
+            create_diagnostic_test: "Call create_diagnostic_test for this job."
+        })[missing[0]] ?? "No further action is recorded.",
+        evidence: "Backend course ownership, tracked test IDs and question membership checked. Review verdicts are local records. Untracked tests require dashboard verification."
+    };
+}
 export function createServer(getContext, updates) {
-    const server = new McpServer({ name: "rigorup", version: VERSION }, { instructions: `${SERVER_INSTRUCTIONS}\n\n${QA_SERVER_INSTRUCTIONS}` });
+    const server = new McpServer({ name: "rigorup", version: VERSION }, { instructions: MCP_ROUTING_INSTRUCTIONS });
     /** Every tool reply; the first one after a newer release is found also carries the update notice. */
     const runTool = (work) => run(getContext, work, () => updates?.takeNotice() ?? null);
+    const testTool = (work) => runTool((ctx) => fileLock(ctx.config.stateDir, "test-creation.lock")(() => work(ctx)));
+    const structuredTool = (work) => async () => {
+        let data;
+        const result = await runTool(async (ctx) => {
+            data = await work(ctx);
+            return JSON.stringify(data);
+        });
+        return result.isError || !data ? result : { ...result, structuredContent: data };
+    };
     let activeLogin = null;
     let activeGeminiSetup = null;
     server.registerTool("sign_in", {
@@ -682,15 +873,79 @@ export function createServer(getContext, updates) {
     }));
     server.registerTool("whoami", {
         title: "Who is signed in",
-        description: "Shows which Rigorup account and environment the tools use, and whether a plugin update is out. Does not call the Rigorup backend.",
+        description: "Shows the running plugin version and local RigorUp sign-in. Supply a course to verify read-only backend access.",
+        inputSchema: { course: course.optional() },
         annotations: { readOnlyHint: true },
-    }, () => run(getContext, async (ctx) => {
+    }, ({ course: requested }) => run(getContext, async (ctx) => {
         const status = await ctx.session.status();
         if (!status.signedIn)
-            return "Not signed in. Call sign_in.";
+            return `Running RigorUp plugin ${VERSION}. Not signed in. Call sign_in.`;
         const p = status.profile;
-        return `Signed in as ${p.email ?? p.phone ?? p.userId} (${p.role}).`;
+        const identity = `Running RigorUp plugin ${VERSION}. Signed in as ${p.email ?? p.phone ?? p.userId} (${p.role}).`;
+        if (!requested) return `${identity} Local session only.`;
+        await signedInOrg(ctx);
+        const id = await resolveCourse(ctx, requested);
+        const tree = await ctx.api.getCourseTree(id);
+        if (tree.course_id !== id) throw new UserFacingError("The requested course could not be verified.");
+        return `${identity} Course read verified: ${tree.course_name} [${id}].`;
     }, () => updates?.takeNotice(true) ?? null));
+    server.registerTool("workflow_guide", {
+        title: "Read workflow rules",
+        description: "Read the existing academic rules for a RigorUp workflow. Use the matching guide before creating, reviewing or auditing questions.",
+        inputSchema: { workflow: z.enum(["topic", "paper", "diagnostic", "qa", "correction"]) },
+        annotations: { readOnlyHint: true }
+    }, ({ workflow }) => runTool(async () => {
+        if (workflow === "qa") return `${QA_SERVER_INSTRUCTIONS}\n\n${AUDIT_RULES}`;
+        const guide = { topic: createQuestionsPrompt, paper: importExamPrompt,
+            diagnostic: diagnosticPrompt, correction: fixQuestionPrompt }[workflow];
+        const details = workflow === "diagnostic" ? `\n\n${SYLLABUS_RULES}\n\n${QUESTION_RULES}\n\n${REVIEW_RULES}\n\n${TEST_RULES}` : "";
+        return `${MCP_ROUTING_INSTRUCTIONS}\n\n${guide({})}${details}`;
+    }));
+    server.registerTool("rigorup_readiness", {
+        title: "Check RigorUp readiness",
+        description: "Check the running RigorUp server and local sign-in. Supply a course to verify read-only backend course access. Host model tool calling and vision cannot be detected by this server.",
+        inputSchema: { course: course.optional() },
+        annotations: { readOnlyHint: true }
+    }, ({ course: requested }) => structuredTool(async (ctx) => {
+        const status = await ctx.session.status();
+        const report = { plugin_version: VERSION, server: "available", environment: ctx.config.env,
+            authentication: status.signedIn ? "signed_in" : "required",
+            backend: "not_checked", model_tool_calling: "unknown", vision: "unknown",
+            pdf_processing: "server_tool_available", update_check: updates?.status?.() ?? { state: "unavailable", current: VERSION },
+            next_action: status.signedIn ? "provide_course" : "sign_in" };
+        if (status.signedIn && requested) {
+            await signedInOrg(ctx);
+            const id = await resolveCourse(ctx, requested);
+            const tree = await ctx.api.getCourseTree(id);
+            if (tree.course_id !== id) throw new UserFacingError("The requested course could not be verified.");
+            report.backend = "verified";
+            report.course_id = id;
+            report.course_name = tree.course_name;
+            report.next_action = "none";
+        }
+        return report;
+    })());
+    server.registerTool("job_status", {
+        title: "Verify job progress",
+        description: "Read the saved job, verify backend question ownership and tracked test IDs, and report pending reviews and the next action. Use after interruptions and before claiming completion.",
+        inputSchema: { job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i) },
+        annotations: { readOnlyHint: true }
+    }, ({ job_code }) => structuredTool((ctx) => jobProgress(ctx, job_code))());
+    server.registerTool("recover_paper_job", {
+        title: "Repair paper set classification",
+        description: "Verify a paper job, its inventory, course and backend question ownership, then repair only its local set classifications. Does not create, edit or publish platform data.",
+        inputSchema: { job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i) },
+        annotations: { destructiveHint: false }
+    }, ({ job_code }) => structuredTool(async (ctx) => {
+        await signedInOrg(ctx);
+        const job = await findJob(ctx.config.stateDir, job_code);
+        const course = await ctx.api.getCourseTree(job.course_id);
+        if (course.course_id !== job.course_id) throw new UserFacingError("The job's course could not be verified.");
+        if (job.kind !== "paper") throw new UserFacingError("Only paper jobs can be repaired.");
+        const sets = await setsForJob(ctx.config.stateDir, job.code);
+        const { repairs } = await resolveSetContexts(ctx, sets, job.course_id, { repair: true });
+        return { job_code: job.code, repaired_set_codes: repairs, next_action: "job_status" };
+    })());
     server.registerTool("sign_out", {
         title: "Sign out of Rigorup",
         description: "Signs out and removes the saved sign-in from this computer.",
@@ -1307,7 +1562,7 @@ export function createServer(getContext, updates) {
             questions: z.array(rowSchema).min(1).max(2000).nullable().optional(),
             passages: savePassagesSchema.nullable().optional()
                 .describe("Shared reading passages; questions point to one with passage_key. Only with source pdf_mapping."),
-            paper: paperSchema.nullable().optional().describe("Required with source pdf_mapping (questions copied from a past paper). With ai_generated, send it for the single questions of an adapted paper: they get its details after their sub-module tags. Every question in this call is tagged with these details."),
+            paper: paperSchema.nullable().optional().describe("Optional for paper jobs. If supplied, it must match the job's paper details. The server uses the job's validated metadata for tags."),
             payload_json: z.string().min(2).max(16000000).nullable().optional()
                 .describe('Flat fallback for hosts that cannot send nested objects or arrays. JSON object: {"questions": [...], "passages": [...], "paper": {...}}. The latter two fields are optional.'),
             job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).optional().describe('The job_code start_job gave, e.g. "jb-1a2b3c". Required with source ai_generated.'),
@@ -1317,7 +1572,11 @@ export function createServer(getContext, updates) {
         const payload = structuredPayload(args, "payload_json", ["questions", "passages", "paper"], saveQuestionsPayloadSchema, "save_questions payload");
         const rows = payload.questions;
         const passages = payload.passages;
-        const paper = payload.paper;
+        const job = args.job_code ? await findJob(ctx.config.stateDir, args.job_code) : null;
+        const paper = payload.paper ?? (job?.kind === "paper" && Array.isArray(job.paper) ? {
+            kind: job.paper_kind === "mcq" ? "mcq" : "open_ended",
+            month: job.paper[0], year: job.paper[1], paper_number: job.paper[2], paper_code: job.paper[3]
+        } : null);
         if (passages.length && args.source !== "pdf_mapping")
             throw new UserFacingError("Passages can only be saved with source pdf_mapping.");
         if (args.source === "pdf_mapping" && !paper)
@@ -1328,7 +1587,6 @@ export function createServer(getContext, updates) {
             throw new UserFacingError('Paper imports require a paper job and inventory. Call start_job with kind "paper" and record_inventory first.');
         if (!copied && !args.job_code)
             throw new UserFacingError("Nothing saved. New questions are saved as part of a job: call start_job first (the course, the reference PDFs you read with read_pdf, and the plan), then send its job_code with every save_questions call of the job.");
-        const job = args.job_code ? await findJob(ctx.config.stateDir, args.job_code) : null;
         if (paper && job?.kind !== "paper")
             throw new UserFacingError('Paper imports require a paper job and inventory. Call start_job with kind "paper" and record_inventory first.');
         const diagnostic = job?.kind === "diagnostic";
@@ -1525,7 +1783,7 @@ export function createServer(getContext, updates) {
         const written = fresh.filter((f) => !reviewable(f.sent));
         const review = await reviewLine(ctx, { courseId, courseName: courseTree.course_name, source: args.source, ids: reviewed.map((r) => r.id), points: reviewed.map((r) => r.point), refs: reviewed.map((r) => refOf(r.key)), kind: diagnostic ? "diagnostic" : "mcq" });
         const writtenReview = await reviewLine(ctx, { courseId, courseName: courseTree.course_name, source: args.source, ids: written.map((r) => r.id), points: written.map((r) => r.point), refs: written.map((r) => refOf(r.key)), kind: "open_ended" });
-        const set = await setLine(ctx, { courseId, source: args.source, paper: args.paper ? paperDetails : null, saved: fresh.map((f) => ({ id: f.id, question: f.sent })), reviewCode: review.code ?? writtenReview.code, reviewCodes: [review.code, writtenReview.code], jobCode: job?.code ?? null, inventory: Boolean(paperJob?.inventory) });
+        const set = await setLine(ctx, { courseId, source: args.source, paper: paperJob ? paperJob.paper : null, kind: paperJob ? (paperJob.mode === "exact" ? "past_paper" : "practice") : null, saved: fresh.map((f) => ({ id: f.id, question: f.sent })), reviewCode: review.code ?? writtenReview.code, reviewCodes: [review.code, writtenReview.code], jobCode: job?.code ?? null, inventory: Boolean(paperJob?.inventory) });
         const notes = [...refs.entries()].filter(([, c]) => c.note).map(([k, c]) => `- ${k}: ${c.note}`);
         const out = [
             report.text,
@@ -1542,13 +1800,7 @@ export function createServer(getContext, updates) {
         ];
         return out.join("\n\n");
     }));
-    server.registerTool("save_question_trees", {
-        title: "Save questions with parts as drafts",
-        description: `Saves exam questions with parts ((a), (b)(i)…), mark schemes, pictures and drawing parts to the course as drafts. Up to ${MAX_TREES} questions per call; each question is saved on its own, so one refusal does not stop the others. Every call creates new drafts: after a partial save, send only the refused questions. The server tags every question with the paper's details (and "openendedquestion"); parts get no tags.`,
-        inputSchema: {
-            course,
-            paper: paperSchema,
-            questions: z
+    const treeQuestionsSchema = z
                 .array(z.object({
                 tree: treeNode.describe("The question: root node with type, title, content and parts (see the question rules)."),
                 passage: z.object({ content: z.string().min(1) }).optional().describe("A shared source text or extract the question uses."),
@@ -1564,20 +1816,38 @@ export function createServer(getContext, updates) {
                     .describe("In an adapted paper job (required): the paper question this one adapts: its page, its number and at least 6 of its words as printed. Kept on this computer; not saved in Rigorup."),
             }))
                 .min(1)
-                .max(MAX_TREES),
+                .max(MAX_TREES);
+    const treePayloadSchema = z.object({ paper: paperSchema.optional(), questions: treeQuestionsSchema });
+    server.registerTool("save_question_trees", {
+        title: "Save questions with parts as drafts",
+        description: `Saves exam questions with parts ((a), (b)(i)…), mark schemes, pictures and drawing parts to the course as drafts. Up to ${MAX_TREES} questions per call; each question is saved on its own, so one refusal does not stop the others. Every call creates new drafts: after a partial save, send only the refused questions. The server tags every question with the paper's details (and "openendedquestion"); parts get no tags.`,
+        inputSchema: {
+            course,
+            paper: paperSchema.nullable().optional().describe("Optional when the paper job already records its identity."),
+            questions: treeQuestionsSchema.nullable().optional(),
+            payload_json: z.string().min(2).max(16000000).nullable().optional()
+                .describe('JSON fallback containing paper and questions. Leave the direct fields empty.'),
             job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).optional().describe("The paper job's code from start_job (after record_inventory)."),
+            confirm_absent_keys: z.array(z.string().min(1).max(40)).max(MAX_TREES).optional()
+                .describe("Only after the reviewer confirms in Teacher that these uncertain question keys were not saved."),
         },
         annotations: { destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
+        const payload = structuredPayload(args, "payload_json", ["paper", "questions"], treePayloadSchema, "save_question_trees payload");
         const name = (tree, i) => typeof tree.title === "string" && tree.title.trim() ? tree.title.trim().slice(0, 80) : `question ${i + 1}`;
         if (!args.job_code)
             throw new UserFacingError('Paper imports require a paper job and inventory. Call start_job with kind "paper" and record_inventory first.');
-        const tags = paperTags(args.paper);
         const job = args.job_code ? await findJob(ctx.config.stateDir, args.job_code) : null;
         if (job && job.kind !== "paper")
             throw new UserFacingError(`Nothing saved. Job ${job.code} is not a paper job: questions with parts from a paper are saved in a paper job (start_job kind "paper").`);
         if (job && !job.inventory)
             throw new UserFacingError(`Nothing saved. Record the paper's inventory first: record_inventory with job_code "${job.code}", every question with its page, marks and parts.`);
+        const paper = payload.paper ?? (Array.isArray(job?.paper) ? {
+            kind: job.paper_kind === "mcq" ? "mcq" : "open_ended",
+            month: job.paper[0], year: job.paper[1], paper_number: job.paper[2], paper_code: job.paper[3]
+        } : null);
+        if (!paper) throw new UserFacingError("Nothing saved. The paper's metadata is missing from the job.");
+        const tags = paperTags(paper);
         if (job && JSON.stringify(tags.slice(0, 4)) !== JSON.stringify(job.paper.slice(0, 4)))
             throw new UserFacingError(`Nothing saved. These paper details (${tags.slice(0, 4).join(" ")}) are not job ${job.code}'s paper (${job.paper.slice(0, 4).join(" ")}).`);
         const adapted = job?.mode === "adapted";
@@ -1586,7 +1856,7 @@ export function createServer(getContext, updates) {
         const before = [];
         const skipped = [];
         const items = [];
-        for (const [i, item] of args.questions.entries()) {
+        for (const [i, item] of payload.questions.entries()) {
             const { tree } = item;
             const missing = ["type", "title"].filter((k) => typeof tree[k] !== "string" || !tree[k].trim());
             if (missing.length)
@@ -1647,7 +1917,7 @@ export function createServer(getContext, updates) {
         // A past paper must be for the course's own syllabus code: refused before anything is saved.
         const codeLine = courseCodeCheck(courseName, tags[3]);
         const map = courseMap(courseTree);
-        const mapping = args.questions.flatMap(({ tree }, i) => [...treeMappingProblems(map, tree, name(tree, i)), ...microModuleProblems(map, tree, name(tree, i))]);
+        const mapping = payload.questions.flatMap(({ tree }, i) => [...treeMappingProblems(map, tree, name(tree, i)), ...microModuleProblems(map, tree, name(tree, i))]);
         if (mapping.length)
             throw new UserFacingError(`Nothing saved. Fix these module ids first:\n${mapping.slice(0, 40).map((p) => `- ${p}`).join("\n")}`);
         // Tags: an exact copy keeps the paper's details (then picture and table tags, nested parts included); an adapted
@@ -1690,27 +1960,37 @@ export function createServer(getContext, updates) {
             // Reconcile only a unique content match created during the interrupted save.
             const unsure = job && key ? job.uncertain?.[key] : null;
             if (unsure) {
+                if (!sameTreeIdentity(unsure.tree, item.tree))
+                    throw new UserFacingError(`Question ${key}: retry the original content while its earlier save is uncertain. Check Teacher before changing it.`);
                 const rows = await ctx.api.findQuestions(org, unsure.title, courseId);
                 const matches = [];
+                const recent = [];
                 for (const row of rows) {
                     if (row.title !== unsure.title || !row.created_at || !Number.isFinite(Date.parse(row.created_at)) ||
                         Date.parse(row.created_at) < Date.parse(unsure.at) - 5_000) continue;
+                    recent.push(row);
                     const candidate = await ctx.api.getQuestion(row.id);
                     const passage = candidate?.paragraph?.content ?? candidate?.passage?.content;
                     if (candidate && unsure.tree && sameTreeIdentity(unsure.tree, candidate) &&
                         (!unsure.passage || passage === unsure.passage.content)) matches.push(candidate);
                 }
-                if (matches.length !== 1)
-                    throw new UserFacingError(`Question ${key}: the earlier save is uncertain and could not be uniquely matched by full content. Check the course in Teacher before retrying. No new copy was sent.`);
-                const id = matches[0].id;
-                delete job.uncertain[key];
-                job.saved[key] = { id, title: unsure.title, reference_verified: ref?.verified === true, scheme_verified: schemeTextVerified(item.tree, key, schemePages) };
-                savedTrees.push({ id, question: item.tree });
-                if (reviewable(item.tree)) { mcqIds.push(id); mcqRefs.push(ref); }
-                else { writtenIds.push(id); writtenRefs.push(ref); }
-                found.push(`- Question ${key} recovered [${id}] for review without saving a duplicate.`);
-                await keep();
-                continue;
+                if (!matches.length && !recent.length && args.confirm_absent_keys?.includes(key)) {
+                    delete job.uncertain[key];
+                    await keep();
+                } else if (matches.length !== 1) {
+                    throw new UserFacingError(`Question ${key}: the earlier save is uncertain and could not be uniquely matched by full content. Check the course in Teacher before retrying. Use confirm_absent_keys only after confirming the question was not saved. No new copy was sent.`);
+                }
+                if (matches.length === 1) {
+                    const id = matches[0].id;
+                    delete job.uncertain[key];
+                    job.saved[key] = { id, title: unsure.title, reference_verified: ref?.verified === true, scheme_verified: schemeTextVerified(item.tree, key, schemePages) };
+                    savedTrees.push({ id, question: item.tree });
+                    if (reviewable(item.tree)) { mcqIds.push(id); mcqRefs.push(ref); }
+                    else { writtenIds.push(id); writtenRefs.push(ref); }
+                    found.push(`- Question ${key} recovered [${id}] for review without saving a duplicate.`);
+                    await keep();
+                    continue;
+                }
             }
             // Record the uncertain outcome before sending, so process termination cannot cause a blind retry.
             job.uncertain = { ...(job.uncertain ?? {}), [key]: { title: item.tree.title, tree: item.tree, passage: item.passage ?? null, at: new Date().toISOString() } };
@@ -1761,7 +2041,7 @@ export function createServer(getContext, updates) {
                 break;
             }
         }
-        const out = [`Saved ${saved.length} of ${args.questions.length} questions as drafts.`, ...saved, "", codeLine];
+        const out = [`Saved ${saved.length} of ${payload.questions.length} questions as drafts.`, ...saved, "", codeLine];
         await snapshotSaved(ctx, job, savedTrees.map((t) => t.id));
         if (found.length || skipped.length)
             out.push("", "Already saved:", ...found, ...skipped);
@@ -2142,16 +2422,33 @@ export function createServer(getContext, updates) {
         inputSchema: {
             job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i),
             name: z.string().min(1).max(200).optional().describe('Ignored for compatibility. Diagnostic tests are always named "Diagnostic Test".'),
+            confirm_absent: z.boolean().default(false).describe("Only after the reviewer confirms in the course Tests tab that an uncertain earlier creation did not occur."),
         },
         annotations: { destructiveHint: false, openWorldHint: true },
-    }, (args) => runTool(async (ctx) => {
+    }, (args) => testTool(async (ctx) => {
         await diagnosticOrg(ctx);
         const job = await findJob(ctx.config.stateDir, args.job_code);
         if (job.kind !== "diagnostic") throw new UserFacingError("This is not a diagnostic job.");
         if (job.diagnostic_test_id)
             return `Diagnostic draft already created [${job.diagnostic_test_id}]. Check the course Tests tab.`;
-        if (job.diagnostic_test_pending)
-            throw new UserFacingError("The earlier test creation did not return a confirmed result. Check the course Tests tab before retrying. No new test was sent.");
+        if (job.diagnostic_test_pending) {
+            const matches = (await ctx.api.listTests(job.course_id)).filter((t) =>
+                t.status !== "archived" && String(t.description ?? "").trim().toLowerCase() === "diagnostic test");
+            if (matches.length === 1) {
+                const [found] = await ctx.api.getTestEvidence(job.course_id, [matches[0].id]);
+                const order = Array.from({ length: 20 }, (_, i) => job.saved[`q${i + 1}`]?.id);
+                if (!found?.is_diagnostic || JSON.stringify(found.test_data?.questionOrder) !== JSON.stringify(order))
+                    throw new UserFacingError("The existing diagnostic test does not match this job. Check the course Tests tab.");
+                job.diagnostic_test_id = found.id;
+                job.diagnostic_test_pending = false;
+                await saveJob(ctx.config.stateDir, job);
+                return `Diagnostic draft recovered [${found.id}]. Check the course Tests tab.`;
+            }
+            if (matches.length || !args.confirm_absent)
+                throw new UserFacingError("The earlier test creation is unconfirmed. Check the course Tests tab. Set confirm_absent only after confirming no test was created.");
+            job.diagnostic_test_pending = false;
+            await saveJob(ctx.config.stateDir, job);
+        }
         await refreshJob(ctx, job);
         if (!jobState(job).complete) throw new UserFacingError(`Diagnostic job is incomplete: ${jobLine(job)}`);
         const ids = Array.from({ length: 20 }, (_, i) => job.saved[`q${i + 1}`]?.id);
@@ -2231,15 +2528,17 @@ export function createServer(getContext, updates) {
                 .min(1)
                 .max(200)
                 .describe("The question set codes of this job's saves (one per save call), in the order saved."),
+            confirm_absent: z.boolean().default(false).describe("Only after the reviewer has checked the course Tests tab and confirmed an uncertain earlier creation did not occur."),
             publish: z.boolean().default(false).describe("Leave all eligible tests as drafts unless true. Set true only when publication is explicitly requested."),
         },
         annotations: { destructiveHint: false, openWorldHint: true },
-    }, (args) => runTool(async (ctx) => {
+    }, (args) => testTool(async (ctx) => {
         await signedInOrg(ctx);
         const { profile } = await ctx.session.status();
         const courseId = await resolveCourse(ctx, args.course);
         const codes = [...new Set(args.set_codes.map((c) => c.trim().toLowerCase()))];
-        const sets = await findSets(ctx.config.stateDir, codes);
+        const originalSets = await findSets(ctx.config.stateDir, codes);
+        const { sets } = await resolveSetContexts(ctx, originalSets, courseId, { repair: true });
         for (const code of new Set(sets.map((s) => s.job_code).filter(Boolean))) {
             const job = await findJob(ctx.config.stateDir, code);
             if (job.kind === "diagnostic")
@@ -2252,6 +2551,8 @@ export function createServer(getContext, updates) {
             throw new UserFacingError("Nothing made. The question sets are not of the same kind (topic PDF, past paper on its own, copied past paper): make each job's tests from its own sets.");
         if (kind !== "topic" && sets.some((s) => JSON.stringify(s.paper) !== JSON.stringify(sets[0].paper)))
             throw new UserFacingError("Nothing made. The question sets are not from the same paper: make each paper's test from its own sets.");
+        if (new Set(sets.map((s) => s.job_code ?? null)).size > 1)
+            throw new UserFacingError("Nothing made. Send question sets from one job at a time.");
         if (kind !== "topic" && !(Array.isArray(sets[0].paper) && sets[0].paper.length >= 4 && sets[0].paper.every((d) => String(d ?? "").trim())))
             throw new UserFacingError("Nothing made. These question sets have no paper details (month, year, paper number, code) to name the test by: make it on the Teacher dashboard.");
         const unreviewed = sets.filter((s) => !reviewCodesOf(s).length).map((s) => s.code);
@@ -2263,7 +2564,7 @@ export function createServer(getContext, updates) {
             .map((tree) => `- "${String(tree.title ?? "").trim() || "(no title)"}" [${tree.id}]`);
         if (unassigned.length)
             throw new UserFacingError(`Nothing made. Every question must be assigned a micro-module, and ${unassigned.length === 1 ? "this one is" : `these ${unassigned.length} are`} not. For each: get_question, then fix_question with the whole tree and its micro_module_id (from get_course_tree), review it again, then call create_tests again.\n${unassigned.join("\n")}`);
-        const before = sets.flatMap((s) => s.tests ?? []);
+        let before = sets.flatMap((s) => s.tests ?? []);
         // A paper's test accounts for every question of its inventory, in the paper's order.
         const paperJobs = [];
         if (kind !== "topic" && sets.some((s) => !s.job_code || !s.inventory))
@@ -2353,6 +2654,23 @@ export function createServer(getContext, updates) {
         const [course, existing] = await Promise.all([ctx.api.getCourseForTests(courseId), ctx.api.listTests(courseId)]);
         const norm = (name) => String(name ?? "").trim().toLowerCase();
         const taken = new Set(existing.filter((t) => t.status !== "archived").map((t) => norm(t.description)));
+        const pending = [...new Map(sets.filter((s) => s.pending_test).map((s) => [JSON.stringify(s.pending_test), s.pending_test])).values()];
+        if (pending.length > 1) throw new UserFacingError("Conflicting pending test creations. Check the course Tests tab.");
+        if (pending.length) {
+            const intent = pending[0];
+            const matches = existing.filter((t) => t.status !== "archived" && norm(t.description) === norm(intent.name));
+            if (matches.length === 1) {
+                const evidence = await ctx.api.getTestEvidence(courseId, [matches[0].id]);
+                const found = evidence[0];
+                if (!found || found.type !== intent.type || JSON.stringify(found.test_data?.questionOrder) !== JSON.stringify(intent.order))
+                    throw new UserFacingError("An uncertain test has conflicting backend evidence. Check the course Tests tab.");
+                const recovered = { id: found.id, name: intent.name, status: found.status };
+                await addTests(ctx.config.stateDir, codes, [recovered]);
+                before = [...before, recovered];
+            } else if (!matches.length && args.confirm_absent) {
+                await setPendingTest(ctx.config.stateDir, codes, null);
+            } else throw new UserFacingError("A previous test creation is unconfirmed. Check the course Tests tab. Set confirm_absent only after the reviewer confirms no test was created.");
+        }
         const now = new Date().toISOString();
         const lines = [];
         const made = [];
@@ -2383,8 +2701,12 @@ export function createServer(getContext, updates) {
         /** Saves a test as a draft and publishes it only when requested and no review issue requires a draft. */
         const make = async ({ name, type, minutes, trees, draftReasons }) => {
             const testData = buildTestData(trees, courseId);
+            await setPendingTest(ctx.config.stateDir, codes, { name, type, order: trees.map((t) => t.id) });
             const { id } = await ctx.api.insertTest(testRow({ course, courseId, name, type, minutes, testData, profile, now }));
-            made.push({ id, name });
+            const result = { id, name, status: "draft" };
+            made.push(result);
+            // Persist the confirmed ID immediately, before publishing or creating another test.
+            await addTests(ctx.config.stateDir, codes, [result]);
             taken.add(norm(name));
             const what = `${name} (${trees.length} question${trees.length === 1 ? "" : "s"}, ${minutes} minutes)`;
             if (draftReasons.length) {
@@ -2397,12 +2719,21 @@ export function createServer(getContext, updates) {
             }
             try {
                 await ctx.api.publishTest(id, courseId);
+                result.status = "published";
                 lines.push(`- Published: ${what}`);
             }
-            catch (error) {
-                if (!(error instanceof UserFacingError) || error instanceof SignedOutError)
-                    throw error;
-                lines.push(`- Draft (not published): ${what}. Why: ${error.message}`);
+            catch {
+                // A timed-out publish may have succeeded. Re-read before reporting its state.
+                const current = await ctx.api.listTests(courseId).then((rows) => rows.find((r) => r.id === id)).catch(() => null);
+                if (current?.status === "published") {
+                    result.status = "published";
+                    lines.push(`- Published: ${what}`);
+                } else if (current?.status === "draft") {
+                    lines.push(`- Draft (not published): ${what}. Publication failed; check the Teacher dashboard.`);
+                } else {
+                    result.status = "unknown";
+                    lines.push(`- Publication unconfirmed: ${what}. Check the course Tests tab before retrying.`);
+                }
             }
         };
         try {
@@ -2511,9 +2842,15 @@ export function createServer(getContext, updates) {
                 }
             }
         }
+        catch (error) {
+            if (!made.length) throw error;
+            lines.push("- Not made: a later test could not be confirmed. Check the course Tests tab before retrying.");
+        }
         finally {
-            if (made.length)
-                await addTests(ctx.config.stateDir, codes, made).catch(() => { });
+            if (made.length) {
+                try { await addTests(ctx.config.stateDir, codes, made); }
+                catch { lines.push("- Warning: created test IDs could not be recorded locally. Verify the course Tests tab before retrying."); }
+            }
         }
         const heading = { topic: "Focused tests", practice: "Comprehensive test (adapted past paper)", past_paper: "Comprehensive test (copied past paper)" }[kind];
         const out = [`${heading}: ${made.length} made.`, ...lines];
@@ -2521,7 +2858,12 @@ export function createServer(getContext, updates) {
             out.push("", "Tests marked Published are live: teachers can assign them now.");
         if (lines.some((line) => line.startsWith("- Draft (not published):")))
             out.push("", "Draft tests wait on the course's Tests tab for a person to check and publish them.");
-        return out.join("\n");
+        const partialResult = lines.some((line) => /^- (Not made|Skipped|Already recorded|Warning|Publication unconfirmed):/.test(line));
+        return { text: out.join("\n"), structuredContent: {
+            status: partialResult || !made.length ? "PARTIALLY_COMPLETED" : "COMPLETED",
+            course_id: courseId, question_set_codes: codes, created_count: made.length,
+            tests: made, outstanding: lines.filter((line) => /^- (Not made|Skipped|Already recorded|Warning|Publication unconfirmed):/.test(line))
+        } };
     }));
     server.registerPrompt("create_diagnostic_test", {
         title: "Create a diagnostic test",
@@ -2547,7 +2889,7 @@ export function createServer(getContext, updates) {
     }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: createQuestionsPrompt(args) } }] }));
     server.registerPrompt("import_exam_questions", {
         title: "Create open-ended questions from a past paper",
-        description: "Make open-ended questions from a past paper and its mark scheme, as drafts in the paper's own format: every question and part accounted for, with marks, mark schemes and pictures. By default the paper is adapted with new wording, values and context, redrawn pictures and an AI-drafted scheme; an exact copy is made only when asked. The test uses the paper's month, year, paper number and code. Multiple-choice papers are not used.",
+        description: "Make open-ended questions from a past paper and its mark scheme, as drafts in the paper's own format: every question and part accounted for, with marks, mark schemes and pictures. By default the paper is adapted with new wording, values and context, redrawn pictures and an AI-drafted scheme; an exact copy is made only when asked. The test uses the paper's month, year, paper number and code. Multiple-choice papers retain their multiple-choice format.",
         argsSchema: {
             course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
             paper: z.string().optional().describe("Full path of the question paper PDF (or attach it in chat)"),
@@ -2568,4 +2910,3 @@ export function createServer(getContext, updates) {
     registerQaTools(server, { runTool, resolveCourse, signedInOrg, idIn });
     return server;
 }
-//# sourceMappingURL=server.js.map

@@ -69,20 +69,32 @@ export class UpdateChecker {
     opts;
     info = null;
     shown = false;
+    checkState;
     constructor(opts) {
         this.opts = opts;
+        this.checkState = { state: opts.repo?.trim() ? "pending" : "disabled", current: opts.current };
+    }
+    status() {
+        return { ...this.checkState };
     }
     /** Starts the check; resolves when it is done (callers don't need to wait). */
     start() {
         const repo = this.opts.repo?.trim();
         if (!repo)
             return Promise.resolve();
-        return (this.opts.listTags ?? gitListTags)(repo).then((out) => {
+        return Promise.resolve().then(() => (this.opts.listTags ?? gitListTags)(repo)).then((out) => {
             const latest = latestTag(out);
-            if (latest && isNewer(latest, this.opts.current)) {
-                this.info = { latest, current: this.opts.current, sourceDir: (this.opts.sourceDir ?? readSourceDir)() };
+            if (!latest) {
+                this.checkState = { state: "unavailable", current: this.opts.current };
+                return;
             }
-        }, () => undefined);
+            const newer = isNewer(latest, this.opts.current);
+            this.checkState = { state: newer ? "update_available" : "current", current: this.opts.current, latest };
+            if (newer)
+                this.info = { latest, current: this.opts.current, sourceDir: (this.opts.sourceDir ?? readSourceDir)() };
+        }, () => {
+            this.checkState = { state: "unavailable", current: this.opts.current };
+        });
     }
     /**
      * The notice for the first tool reply after a newer release is found, then null.
@@ -95,4 +107,3 @@ export class UpdateChecker {
         return updateNotice(this.info);
     }
 }
-//# sourceMappingURL=update.js.map

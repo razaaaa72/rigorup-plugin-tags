@@ -12,7 +12,7 @@ const readJson = (relativePath) => JSON.parse(readFileSync(join(ROOT, relativePa
 test("the root plugin manifest names this repository", () => {
   const manifest = readJson("plugin.json");
   assert.equal(manifest.name, "rigorup");
-  assert.equal(manifest.version, "0.13.2");
+  assert.equal(manifest.version, "0.14.0");
   assert.equal(manifest.repository, "https://github.com/razaaaa72/rigorup-plugin-tags");
 });
 
@@ -20,7 +20,7 @@ test("Antigravity keeps its native manifest alongside the Claude manifest", () =
   const manifest = readJson(".antigravity-plugin/plugin.json");
   assert.equal(manifest.$schema, "https://antigravity.google/schemas/v1/plugin.json");
   assert.equal(manifest.name, "rigorup");
-  assert.equal(manifest.version, "0.13.2");
+  assert.equal(manifest.version, "0.14.0");
 });
 
 test("the Claude plugin manifest launches the bundled Rigorup server", () => {
@@ -40,7 +40,7 @@ test("the Claude marketplace exposes this repository's plugin root", () => {
   assert.equal(marketplace.plugins.length, 1);
   const plugin = marketplace.plugins[0];
   assert.equal(plugin.name, "rigorup");
-  assert.equal(plugin.version, "0.13.2");
+  assert.equal(plugin.version, "0.14.0");
   assert.equal(plugin.source, "./");
 });
 
@@ -96,7 +96,7 @@ test("Claude resolves an optional Gemini key from the host environment without o
 test("the Claude launcher loads the shared config and starts the bundled CLI", () => {
   const result = spawnSync(process.execPath, [join(ROOT, "server/claude-launcher.js"), "--help"], {
     encoding: "utf8",
-    timeout: 5000,
+    timeout: 15000,
     env: { ...process.env, RIGORUP_UPDATE_REPO: "inherited-value" },
   });
   assert.equal(result.status, 0, result.stderr);

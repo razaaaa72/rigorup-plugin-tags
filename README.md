@@ -4,8 +4,16 @@ Create and review questions, make open-ended questions from past papers, build d
 with your own AI, then make Focused and Comprehensive tests.
 Works on Windows and Mac.
 
-This is the combined Rigorup plugin 0.13.2. One installation includes question authoring, paper imports,
+This is the combined RigorUp plugin 0.14.0. One installation includes question authoring, paper imports,
 diagnostic tests and read-only course QA.
+
+**0.14.0** fixes adapted paper classification for JSON inputs, repairs verified legacy
+set records, and adds read-only readiness and job verification. Use
+`workflow_guide`, `rigorup_readiness`, `job_status` and `recover_paper_job`
+when a host supports MCP tool calls. Local files never establish platform uploads.
+See [team installation and recovery](docs/team-installation.md) and the
+[compatibility investigation](docs/compatibility-investigation.md).
+
 
 - **The plugin tags every question by the academic team's rules** (see [Tags](#tags)).
 - **Read-only QA audits check every course question** and export a workbook containing only questions

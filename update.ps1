@@ -1,5 +1,6 @@
 # Installs or updates the Rigorup plugin from this folder (Windows).
 # Run it with Antigravity closed: double-click update.cmd, or run .\update.ps1 in PowerShell.
+param([switch]$Local)
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 
@@ -17,18 +18,28 @@ foreach ($tool in 'git', 'node', 'agy') {
   }
 }
 
-Write-Host 'Downloading the latest version...'
-git -C $here pull --ff-only
-if ($LASTEXITCODE -ne 0) {
-  Stop-WithMessage 'Could not download the update. Check the internet connection and your GitHub sign-in, then run update again.'
+if (-not $Local) {
+  Write-Host 'Downloading the latest version on this branch...'
+  git -C $here pull --ff-only
+  if ($LASTEXITCODE -ne 0) {
+    Stop-WithMessage 'Could not download the update. Check the branch upstream, internet connection and GitHub sign-in, or use -Local.'
+  }
 }
-
-# Install from a clean copy without the .git folder, which Antigravity would otherwise copy too.
 $stage = Join-Path ([IO.Path]::GetTempPath()) ("rigorup-plugin-" + [Guid]::NewGuid().ToString('N'))
 $target = Join-Path $stage 'rigorup'
 try {
-  robocopy $here $target /E /XD (Join-Path $here '.git') /NFL /NDL /NJH /NJS /NP | Out-Null
-  if ($LASTEXITCODE -ge 8) { Stop-WithMessage 'Could not prepare the plugin files. Run update again.' }
+  git -C $here diff --quiet
+  if ($LASTEXITCODE -ne 0) { Stop-WithMessage 'Commit or save tracked changes before installing.' }
+  git -C $here diff --cached --quiet
+  if ($LASTEXITCODE -ne 0) { Stop-WithMessage 'Commit or save staged changes before installing.' }
+  New-Item -ItemType Directory -Path $stage -Force | Out-Null
+  $archive = Join-Path $stage 'plugin.zip'
+  git -C $here archive --format=zip --output=$archive HEAD
+  if ($LASTEXITCODE -ne 0) { Stop-WithMessage 'Could not prepare the plugin archive.' }
+  Expand-Archive -Path $archive -DestinationPath $target
+  Remove-Item $archive
+  node (Join-Path $target 'server/scripts/check-runtime.js')
+  if ($LASTEXITCODE -ne 0) { Stop-WithMessage 'The staged plugin runtime did not pass validation.' }
   # Tells the plugin where this folder is, so its update notice can point here.
   [IO.File]::WriteAllText((Join-Path $target 'install-source.json'), (@{ dir = $here } | ConvertTo-Json))
   agy plugin install $target
@@ -38,4 +49,8 @@ try {
 }
 
 $version = (Get-Content (Join-Path $here 'plugin.json') -Raw | ConvertFrom-Json).version
-Write-Host "Rigorup plugin $version is installed. Open Antigravity again; you stay signed in." -ForegroundColor Green
+$listed = & agy plugin list --json
+if ($LASTEXITCODE -ne 0) { Stop-WithMessage 'Could not list installed plugins.' }
+$listed | node (Join-Path $here 'server/scripts/verify-install.js') $version
+if ($LASTEXITCODE -ne 0) { Stop-WithMessage 'Installation could not be verified. Check agy plugin list.' }
+Write-Host 'Open Antigravity again and run RigorUp readiness. Your sign-in and job records are preserved.' -ForegroundColor Green

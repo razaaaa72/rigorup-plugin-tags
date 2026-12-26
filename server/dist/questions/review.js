@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { UserFacingError } from "../errors.js";
+import { fileLock } from "../auth/lock.js";
 import { questionExplanation } from "./quality.js";
 /**
  * The review after saving (review_questions, check_review_answers). The AI is shown each saved multiple-choice
@@ -35,33 +36,38 @@ export function questionVersion(tree) {
 export const REVIEW_PAGE = 8;
 const FILE = "reviews.json";
 /** As many as the question sets kept (sets.js): a paper saved one question per call makes a review for each. */
-const KEEP = 200;
+
 const LETTERS = ["P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"];
 const PICTURE_WIDTH = 900;
 export const letterAt = (position) => LETTERS[position] ?? `Z${position - LETTERS.length + 2}`;
 async function readAll(stateDir) {
     try {
         const data = JSON.parse(await readFile(join(stateDir, FILE), "utf8"));
-        return Array.isArray(data?.reviews) ? data.reviews : [];
+        if (!Array.isArray(data?.reviews)) throw new Error("Invalid reviews file");
+        return data.reviews;
     }
-    catch {
-        return [];
+    catch (error) {
+        if (error.code === "ENOENT") return [];
+        throw new UserFacingError("The local review records could not be read. Preserve the file and inspect it before retrying.");
     }
 }
 async function writeAll(stateDir, reviews) {
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     const file = join(stateDir, FILE);
     const temp = `${file}.${randomBytes(4).toString("hex")}.tmp`;
-    await writeFile(temp, `${JSON.stringify({ reviews: reviews.slice(-KEEP) }, null, 1)}\n`, { mode: 0o600 });
+    await writeFile(temp, `${JSON.stringify({ reviews: reviews }, null, 1)}\n`, { mode: 0o600 });
     await rename(temp, file);
 }
 /** Keeps the saved question ids, the course name and the syllabus points under a new review code and returns the code. */
 export async function recordReview(stateDir, { courseId, courseName, source, ids, points = [], refs = [], kind = "mcq" }) {
-    const code = `rv-${randomBytes(3).toString("hex")}`;
-    const reviews = await readAll(stateDir);
-    reviews.push({ code, created_at: new Date().toISOString(), course_id: courseId, course_name: courseName ?? null, source, ids, points, refs, kind, stage2: true, results: {}, syllabus: {}, checks: {} });
-    await writeAll(stateDir, reviews);
-    return code;
+    return fileLock(stateDir, "reviews.lock")(async () => {
+        const reviews = await readAll(stateDir);
+        let code;
+        do { code = `rv-${randomBytes(3).toString("hex")}`; } while (reviews.some((r) => r.code === code));
+        reviews.push({ code, created_at: new Date().toISOString(), course_id: courseId, course_name: courseName ?? null, source, ids, points, refs, kind, stage2: true, results: {}, syllabus: {}, checks: {} });
+        await writeAll(stateDir, reviews);
+        return code;
+    });
 }
 export async function findReview(stateDir, code) {
     const wanted = String(code).trim().toLowerCase();
@@ -72,23 +78,25 @@ export async function findReview(stateDir, code) {
 }
 /** Clears only completed MCQ Stage 2 verdicts, after its caller verifies the saved questions are unchanged. */
 export async function reopenExplanationReview(stateDir, code, expectedVersions) {
-    const wanted = String(code).trim().toLowerCase();
-    const reviews = await readAll(stateDir);
-    const review = reviews.find((r) => r.code === wanted);
-    if (!review)
-        throw new UserFacingError(`No review ${wanted} on this computer. Use the review_code that save_questions gave.`);
-    if (review.kind === "open_ended")
-        throw new UserFacingError(`Review ${wanted} is for open-ended questions. Use its part-by-part marking review instead.`);
-    const state = reviewState(review);
-    if (!review.stage2 || state.answers.length)
-        throw new UserFacingError(`Review ${wanted} has not finished its blind-answer stage. Continue with review_questions and check_review_answers first.`);
-    if (state.explanations.length)
-        throw new UserFacingError(`Review ${wanted} already has explanation checks to finish. Continue with review_questions and check_explanations.`);
-    if (!expectedVersions || review.ids.some((_, i) => review.versions?.[i + 1] !== expectedVersions[i + 1]))
-        throw new UserFacingError(`Review ${wanted} changed while Stage 2 was being reopened. Check the question versions again before retrying.`);
-    review.checks = {};
-    await writeAll(stateDir, reviews);
-    return review;
+    return fileLock(stateDir, "reviews.lock")(async () => {
+        const wanted = String(code).trim().toLowerCase();
+        const reviews = await readAll(stateDir);
+        const review = reviews.find((r) => r.code === wanted);
+        if (!review)
+            throw new UserFacingError(`No review ${wanted} on this computer. Use the review_code that save_questions gave.`);
+        if (review.kind === "open_ended")
+            throw new UserFacingError(`Review ${wanted} is for open-ended questions. Use its part-by-part marking review instead.`);
+        const state = reviewState(review);
+        if (!review.stage2 || state.answers.length)
+            throw new UserFacingError(`Review ${wanted} has not finished its blind-answer stage. Continue with review_questions and check_review_answers first.`);
+        if (state.explanations.length)
+            throw new UserFacingError(`Review ${wanted} already has explanation checks to finish. Continue with review_questions and check_explanations.`);
+        if (!expectedVersions || review.ids.some((_, i) => review.versions?.[i + 1] !== expectedVersions[i + 1]))
+            throw new UserFacingError(`Review ${wanted} changed while Stage 2 was being reopened. Check the question versions again before retrying.`);
+        review.checks = {};
+        await writeAll(stateDir, reviews);
+        return review;
+    });
 }
 /** The verdict of a second-stage check that flags its question. */
 const checkFlag = (check) => Boolean(check) && (check.parts
@@ -120,42 +128,46 @@ export function reviewState(review) {
     };
 }
 async function saveResults(stateDir, code, results, syllabus, checks = {}, versions = {}) {
-    const reviews = await readAll(stateDir);
-    const review = reviews.find((r) => r.code === code);
-    if (!review)
-        return null;
-    for (const [n, result] of Object.entries(results))
-        if ((JSON.stringify(review.results?.[n]) !== JSON.stringify(result) ||
-            (versions[n] && review.versions?.[n] !== versions[n])) && review.checks) delete review.checks[n];
-    review.results = { ...review.results, ...results };
-    review.syllabus = { ...review.syllabus, ...syllabus };
-    review.checks = { ...review.checks, ...checks };
-    review.versions = { ...review.versions, ...versions };
-    await writeAll(stateDir, reviews);
-    return review;
+    return fileLock(stateDir, "reviews.lock")(async () => {
+        const reviews = await readAll(stateDir);
+        const review = reviews.find((r) => r.code === code);
+        if (!review)
+            return null;
+        for (const [n, result] of Object.entries(results))
+            if ((JSON.stringify(review.results?.[n]) !== JSON.stringify(result) ||
+                (versions[n] && review.versions?.[n] !== versions[n])) && review.checks) delete review.checks[n];
+        review.results = { ...review.results, ...results };
+        review.syllabus = { ...review.syllabus, ...syllabus };
+        review.checks = { ...review.checks, ...checks };
+        review.versions = { ...review.versions, ...versions };
+        await writeAll(stateDir, reviews);
+        return review;
+    });
 }
 /**
  * After a fix: every review that holds this question forgets its verdicts for it (answer, syllabus and explanation
  * check), so it is reviewed again before its tests are made. Returns [{code, number}].
  */
 export async function voidReviews(stateDir, id) {
-    const reviews = await readAll(stateDir);
-    const voided = [];
-    for (const review of reviews) {
-        const at = review.ids.findIndex((x) => String(x).toLowerCase() === String(id).toLowerCase());
-        if (at < 0)
-            continue;
-        const n = at + 1;
-        const had = review.results?.[n] || review.syllabus?.[n] || review.checks?.[n];
-        for (const field of ["results", "syllabus", "checks", "versions"])
-            if (review[field])
-                delete review[field][n];
-        if (had)
-            voided.push({ code: review.code, number: n });
-    }
-    if (voided.length)
-        await writeAll(stateDir, reviews);
-    return voided;
+    return fileLock(stateDir, "reviews.lock")(async () => {
+        const reviews = await readAll(stateDir);
+        const voided = [];
+        for (const review of reviews) {
+            const at = review.ids.findIndex((x) => String(x).toLowerCase() === String(id).toLowerCase());
+            if (at < 0)
+                continue;
+            const n = at + 1;
+            const had = review.results?.[n] || review.syllabus?.[n] || review.checks?.[n];
+            for (const field of ["results", "syllabus", "checks", "versions"])
+                if (review[field])
+                    delete review[field][n];
+            if (had)
+                voided.push({ code: review.code, number: n });
+        }
+        if (voided.length)
+            await writeAll(stateDir, reviews);
+        return voided;
+    });
 }
 /**
  * The order the options are shown in: shown[k] is the saved position of the option at letter k. Fixed for a

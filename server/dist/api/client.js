@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { backendDetail, readJson, SignedOutError, UserFacingError } from "../errors.js";
 const named = z.object({ id: z.string(), title: z.string().nullish() });
@@ -340,6 +341,19 @@ export class ApiClient {
             out.push(...rows);
         }
     }
+    /** Read only the tests referenced by a job, including their question order. */
+    async getTestEvidence(courseId, ids) {
+        const out = [];
+        for (let i = 0; i < ids.length; i += 100) {
+            const params = new URLSearchParams({ select: "id,description,status,type,is_diagnostic,test_data",
+                course_id: `eq.${courseId}`, id: `in.(${ids.slice(i, i + 100).join(",")})` });
+            out.push(...await this.rest("test_papers_v2", params, z.array(z.object({
+                id: z.string(), description: z.string().nullish(), status: z.string().nullish(),
+                type: z.string().nullish(), is_diagnostic: z.boolean().nullish(), test_data: z.unknown()
+            }))));
+        }
+        return out;
+    }
     /** Saves a new test row as the dashboard does (Supabase test_papers_v2, under the reviewer's own row rules). */
     async insertTest(row) {
         const rows = await this.restWrite("POST", "test_papers_v2", null, row);
@@ -386,9 +400,28 @@ export class ApiClient {
             throw new UserFacingError("The picture is larger than 20 MB.");
         return data;
     }
-    /** Sends once; on an expired sign-in, refreshes and sends once more. A second refusal signs the reviewer out. */
+    /** Retry transient reads only. Writes are reconciled by their callers. */
     async call(url, init, timeoutMs, auth = "backend") {
-        let res = await this.send(url, init(), await this.deps.session.getAccessToken(), timeoutMs, auth);
+        const request = init();
+        const readOnly = (request.method ?? "GET").toUpperCase() === "GET";
+        const token = await this.deps.session.getAccessToken();
+        let res;
+        for (let attempt = 0; ; attempt++) {
+            try {
+                res = await this.send(url, request, token, timeoutMs, auth);
+            } catch (error) {
+                if (!readOnly || attempt >= 2 || !(error instanceof UserFacingError)) throw error;
+                await sleep([250, 750][attempt]);
+                continue;
+            }
+            if (!readOnly || attempt >= 2 || ![429, 502, 503, 504].includes(res.status)) break;
+            const retryAfter = res.headers.get("retry-after");
+            const delay = retryAfter === null ? (res.status === 429 ? null : [250, 750][attempt])
+                : /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : null;
+            if (delay === null || delay > 2000) break;
+            await res.body?.cancel().catch(() => undefined);
+            await sleep(delay);
+        }
         if (await isExpired(res, auth)) {
             res = await this.send(url, init(), await this.deps.session.forceRefresh(), timeoutMs, auth);
             if (await isExpired(res, auth)) {
@@ -453,4 +486,3 @@ function titleFilter(params, text) {
 function jsonInit(body) {
     return { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } };
 }
-//# sourceMappingURL=client.js.map

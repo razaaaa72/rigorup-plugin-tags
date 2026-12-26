@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { UserFacingError } from "../errors.js";
+import { fileLock } from "../auth/lock.js";
 import { compactNumbers } from "./papers.js";
 import { featureCount, REFERENCE_SHARE } from "./quality.js";
 /**
@@ -15,21 +16,23 @@ import { featureCount, REFERENCE_SHARE } from "./quality.js";
  * (question_import.derived_id): a retry after an error or a time-out updates the draft instead of copying it.
  */
 const FILE = "jobs.json";
-const KEEP = 100;
+
 async function readAll(stateDir) {
     try {
         const data = JSON.parse(await readFile(join(stateDir, FILE), "utf8"));
-        return Array.isArray(data?.jobs) ? data.jobs : [];
+        if (!Array.isArray(data?.jobs)) throw new Error("Invalid jobs file");
+        return data.jobs;
     }
-    catch {
-        return [];
+    catch (error) {
+        if (error.code === "ENOENT") return [];
+        throw new UserFacingError("The local job records could not be read. Preserve the file and inspect it before retrying.");
     }
 }
 async function writeAll(stateDir, jobs) {
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     const file = join(stateDir, FILE);
     const temp = `${file}.${randomBytes(4).toString("hex")}.tmp`;
-    await writeFile(temp, `${JSON.stringify({ jobs: jobs.slice(-KEEP) }, null, 1)}\n`, { mode: 0o600 });
+    await writeFile(temp, `${JSON.stringify({ jobs: jobs }, null, 1)}\n`, { mode: 0o600 });
     await rename(temp, file);
 }
 export const LEVELS = ["easy", "medium", "hard"];
@@ -86,13 +89,17 @@ export async function startJob(stateDir, { courseId, courseName, kind = "new_mcq
         plan,
         reference_pdfs: referencePdfs,
         upload_id: randomUUID(),
+        revision: 0,
         saved: {},
         ...extra,
     };
-    const jobs = await readAll(stateDir);
-    jobs.push(job);
-    await writeAll(stateDir, jobs);
-    return job;
+    return fileLock(stateDir, "jobs.lock")(async () => {
+        const jobs = await readAll(stateDir);
+        while (jobs.some((j) => j.code === job.code)) job.code = `jb-${randomBytes(3).toString("hex")}`;
+        jobs.push(job);
+        await writeAll(stateDir, jobs);
+        return job;
+    });
 }
 export async function findJob(stateDir, code) {
     const wanted = String(code).trim().toLowerCase();
@@ -109,13 +116,16 @@ export async function paperJobsFor(stateDir, { courseId, paper, mode }) {
 }
 /** Writes the job back (a newer copy of the same code replaces the older). */
 export async function saveJob(stateDir, job) {
-    const jobs = await readAll(stateDir);
-    const at = jobs.findIndex((j) => j.code === job.code);
-    if (at >= 0)
-        jobs[at] = job;
-    else
-        jobs.push(job);
-    await writeAll(stateDir, jobs);
+    return fileLock(stateDir, "jobs.lock")(async () => {
+        const jobs = await readAll(stateDir);
+        const at = jobs.findIndex((j) => j.code === job.code);
+        if (at < 0 || (jobs[at].revision ?? 0) !== (job.revision ?? 0))
+            throw new UserFacingError("This job changed in another session. Check job_status before retrying; do not resend under new keys.");
+        const updated = { ...job, revision: (job.revision ?? 0) + 1 };
+        jobs[at] = updated;
+        await writeAll(stateDir, jobs);
+        job.revision = updated.revision;
+    });
 }
 /** The counts of a job's saved questions (saved: key -> {difficulty, image, table, verified}). */
 export function jobTotals(saved) {

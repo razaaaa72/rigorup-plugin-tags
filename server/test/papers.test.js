@@ -518,9 +518,14 @@ test("a paper with an either-or section is reviewed in full and creates one draf
 
     hooks.failInsertAfter = 1;
     const interrupted = await call(client, "create_tests", { course: COURSE, set_codes: [setCode] });
-    assert.equal(interrupted.ok, false);
+    assert.equal(interrupted.ok, true);
+    assert.match(interrupted.text, /could not be confirmed/);
     assert.equal(sent.inserts.length, 1, "the first choice draft saved before the simulated failure");
-    const made = await call(client, "create_tests", { course: COURSE, set_codes: [setCode] });
+    const blocked = await call(client, "create_tests", { course: COURSE, set_codes: [setCode] });
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.text, /confirm_absent/);
+    assert.equal(sent.inserts.length, 1, "an unresolved insert must not be retried blindly");
+    const made = await call(client, "create_tests", { course: COURSE, set_codes: [setCode], confirm_absent: true });
     assert.ok(made.ok, made.text);
     assert.equal(sent.inserts.length, 2);
     assert.match(sent.inserts[0].description, /October\/November 2024 Paper 4 0610\/42.*Q4/i);
@@ -659,6 +664,25 @@ test("a tree save that timed out is reconciled by content and registered for rev
     assert.equal(sent.trees.length, 1);
 });
 
+test("an unsubmitted tree requires reviewer-confirmed absence before retry", async () => {
+    const { ctx, sent } = fakeContext();
+    const client = await connect(ctx);
+    const { job, pdf } = await paperJob(client);
+    await call(client, "record_inventory", { job_code: job, questions: THEORY_INVENTORY, total_marks: 9 });
+    const saveTree = ctx.api.saveTree;
+    ctx.api.saveTree = async () => { throw new UserFacingError("Connection failed before submission."); };
+    const args = { course: COURSE, paper: THEORY, job_code: job, questions: [withPdf(adaptedQ1(), pdf)] };
+    assert.equal((await call(client, "save_question_trees", args)).ok, false);
+    const status = await client.callTool({ name: "job_status", arguments: { job_code: job } });
+    assert.deepEqual(status.structuredContent?.uncertain_question_keys, ["1"]);
+    ctx.api.saveTree = saveTree;
+    assert.equal((await call(client, "save_question_trees", args)).ok, false);
+    assert.equal(sent.trees.length, 0);
+    const retried = await call(client, "save_question_trees", { ...args, confirm_absent_keys: ["1"] });
+    assert.ok(retried.ok, retried.text);
+    assert.equal(sent.trees.length, 1);
+});
+
 test("a same-title question cannot resolve an uncertain save, and the recovered question completes review and testing", async () => {
     const { ctx, stored, sent, hooks } = fakeContext();
     const client = await connect(ctx);
@@ -672,6 +696,9 @@ test("a same-title question cannot resolve an uncertain save, and the recovered 
     const refused = await save(adaptedQ1());
     assert.equal(refused.ok, false);
     assert.match(refused.text, /uncertain.*uniquely matched/);
+    const confirmed = await call(client, "save_question_trees", { course: COURSE, paper: THEORY, job_code: job,
+        questions: [withPdf(adaptedQ1(), pdf)], confirm_absent_keys: ["1"] });
+    assert.equal(confirmed.ok, false, "a conflicting recent title blocks even a confirmed-absent retry");
     assert.equal(sent.trees.length, 1);
     stored.set(id, original);
     stored.set("cccccccc-cccc-4ccc-8ccc-000000000001", { ...original, id: "cccccccc-cccc-4ccc-8ccc-000000000001", content: "A different question with the same title." });
@@ -961,7 +988,8 @@ const mcqPdf = () => writePdf("0610_22_mcq.pdf", [["BIOLOGY 0610/22", "Paper 2 M
 const mcqKeyPdf = () => writePdf("0610_22_ms.pdf", [["0610/22 Mark Scheme May/June 2025", "Question Answer Marks", "1 A 1", "2 B 1", "3 C 1", "4 D 1"]]);
 
 for (const mode of ["adapted", "exact"])
-    test(`a wholly multiple-choice paper becomes one open-ended paper test, its questions still multiple choice (${mode})`, async () => {
+  for (const input of ["direct", "json", "legacy", "resume"])
+    test(`a multiple-choice paper makes one Comprehensive test (${mode}, ${input})`, async () => {
         const { ctx, sent } = fakeContext();
         const client = await connect(ctx);
         const pdf = mcqPdf();
@@ -979,7 +1007,9 @@ for (const mode of ["adapted", "exact"])
                 answer_options: options.map((t) => ({ text: t })), correct_answers: [n - 1], explanation: explained(options, [n - 1]),
                 ...(mode === "exact" ? {} : { syllabus_point: "2.1 Cell structure", reference: { pdf, page: 2, question: String(n), quote: `Which structure in cell number ${n} controls` } }) };
         });
-        const saved = await call(client, "save_questions", { course: COURSE, source: mode === "exact" ? "pdf_mapping" : "ai_generated", paper: MCQ_PAPER, job_code: job, questions });
+        const saved = await call(client, "save_questions", { course: COURSE, source: mode === "exact" ? "pdf_mapping" : "ai_generated", job_code: job,
+            ...(input === "json" ? { payload_json: JSON.stringify({ paper: MCQ_PAPER, questions }) }
+                : input === "resume" ? { questions } : { paper: MCQ_PAPER, questions }) });
         assert.ok(saved.ok, saved.text);
         for (const q of sent.imports[0].questions) {
             assert.equal(q.question_type, "multiple_choice");
@@ -987,6 +1017,10 @@ for (const mode of ["adapted", "exact"])
         }
         const rv = /review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1];
         const set = /"(qs-[0-9a-f]{6})"/.exec(saved.text)[1];
+        const progress = await client.callTool({ name: "job_status", arguments: { job_code: job } });
+        assert.equal(progress.structuredContent?.saved_count, 4);
+        assert.equal(progress.structuredContent?.expected_question_count, 4);
+        assert.equal(progress.structuredContent?.status, "REVIEW_PENDING");
         const review = await findReview(ctx.config.stateDir, rv);
         const answers = [];
         for (const [i, id] of review.ids.entries()) {
@@ -999,12 +1033,140 @@ for (const mode of ["adapted", "exact"])
         await call(client, "review_questions", { review_code: rv });
         const explanations = await call(client, "check_explanations", { review_code: rv, checks: answers.map(({ number }) => ({ number, explanation: "consistent", reference: mode === "exact" ? "none" : "similar" })) });
         assert.ok(explanations.ok, explanations.text);
-        const made = await call(client, "create_tests", { course: COURSE, set_codes: [set], publish: true });
-        assert.ok(made.ok, made.text);
+        if (input === "legacy") {
+            const { writeFileSync } = await import("node:fs");
+            const file = join(ctx.config.stateDir, "sets.json");
+            const data = JSON.parse(readFileSync(file, "utf8"));
+            const record = data.sets.find((s) => s.code === set);
+            record.kind = "topic";
+            record.paper = null;
+            record.inventory = false;
+            writeFileSync(file, JSON.stringify(data));
+            const getRows = ctx.api.getQuestionRows;
+            ctx.api.getQuestionRows = async (ids) => (await getRows(ids)).map((r) => ({ ...r, course_id: "another-course" }));
+            const refused = await call(client, "recover_paper_job", { job_code: job });
+            assert.equal(refused.ok, false);
+            assert.equal(JSON.parse(readFileSync(file, "utf8")).sets.find((s) => s.code === set).kind, "topic");
+            assert.equal(sent.inserts.length, 0);
+            ctx.api.getQuestionRows = getRows;
+        }
+        ctx.api.getTestEvidence = async (_course, ids) => sent.inserts.map((row, i) => ({ ...row, id: `test-${i + 1}` })).filter((row) => ids.includes(row.id));
+        const attempts = await Promise.all([1, 2].map(() => call(client, "create_tests", { course: COURSE, set_codes: [set], publish: true })));
+        const made = attempts.find((r) => r.ok);
+        assert.ok(made, JSON.stringify(attempts));
+        const completed = await client.callTool({ name: "job_status", arguments: { job_code: job.toUpperCase() } });
+        assert.equal(completed.structuredContent?.status, "COMPLETED");
+        assert.equal(completed.structuredContent?.actual_test_count, 1);
         // Nothing holds it back as a draft: the answer key was matched to the mark scheme's own rows.
         assert.match(made.text, /Published: May\/June 2025 Paper 2 0610\/22 \(4 questions/);
         assert.equal(sent.inserts.length, 1);
     });
+
+test("0972/11 recovers four reviewed JSON batches after restart without re-importing or publishing", async (t) => {
+    const { ctx, sent, stored } = fakeContext();
+    const subs = Array.from({ length: 35 }, (_, i) => ({
+        id: SUB.slice(0, -12) + String(i + 1).padStart(12, "0"), title: "Physics topic " + (i + 1),
+        micro_modules: [{ id: MICRO.slice(0, -12) + String(i + 1).padStart(12, "0"), title: "Measurement " + (i + 1) }],
+    }));
+    const modules = [{ id: MODULE, title: "Physics", sub_modules: subs }];
+    ctx.api.getCourseTree = async () => ({ course_id: COURSE, course_name: "British Cambridge IGCSE Physics Core (0625 and 0972)", modules });
+    ctx.api.getCourseForTests = async () => ({ id: COURSE, subject: "Physics", course_structure: { modules } });
+    const paper = { kind: "mcq", month: "May/June", year: "2023", paper_number: "Paper 1", paper_code: "0972/11" };
+    const items = Array.from({ length: 40 }, (_, i) => ({ number: String(i + 1), page: 2 + Math.floor(i / 10), marks: 1 }));
+    const movers = [
+        "tortoise", "toddler", "dog", "cat", "cyclist", "runner", "badger", "kayak", "skater", "horse",
+        "truck", "deer", "fox", "taxi", "tram", "scooter", "motorcycle", "hawk", "bus", "train",
+        "speedboat", "car", "falcon", "van", "cheetah", "lorry", "sailplane", "drone", "glider", "bobsled",
+        "helicopter", "sprinter on skis", "hydrofoil", "rally driver", "locomotive", "powerboat", "jet", "shuttle", "plane", "rocket",
+    ];
+    const quote = (n) => "What is the speed of trolley number " + n + " on the track?";
+    const pdf = writePdf("0972_s23_qp_11.pdf", [
+        ["Cambridge IGCSE Physics 0972/11", "Paper 1 Multiple Choice (Core) May/June 2023", "The total mark for this paper is 40."],
+        ...[2, 3, 4, 5].map((p) => items.filter((q) => q.page === p).map((q) => q.number + " " + quote(q.number))),
+    ]);
+    const mark_scheme_pdf = writePdf("0972_s23_ms_11.pdf", [
+        ["0972/11 Mark Scheme May/June 2023", "Question Answer Marks", ...items.map(({ number }) => number + " A 1")],
+    ]);
+    const client = await connect(ctx);
+    const { job } = await paperJob(client, { pdf, paper, extra: { mark_scheme_pdf } });
+    const inventory = await call(client, "record_inventory", { job_code: job, questions: items, total_marks: 40 });
+    assert.ok(inventory.ok, inventory.text);
+    const ids = [];
+    const codes = [];
+    for (const page of [2, 3, 4, 5]) {
+        const questions = items.filter((q) => q.page === page).map(({ number }) => {
+            const n = Number(number);
+            const sub = subs[(n - 1) % subs.length];
+            const options = [n, n + 1, n + 2, n + 3].map((v) => v + " metres per second");
+            return { key: number, title: "Speed trial " + n, micro_module_id: sub.micro_modules[0].id, sub_module_id: sub.id,
+                difficulty: "easy", question_type: "multiple_choice", syllabus_point: "1.2 Speed",
+                content: "A " + movers[n - 1] + " travels " + (n * 5) + " metres in 5 seconds. What is the average speed?",
+                answer_options: options.map((text) => ({ text })), correct_answers: [0], explanation: explained(options),
+                reference: { pdf, page, question: number, quote: quote(number) } };
+        });
+        const saved = await call(client, "save_questions", { course: COURSE, source: "ai_generated", job_code: job,
+            payload_json: JSON.stringify({ paper, questions }), questions: null, paper: null });
+        assert.ok(saved.ok, saved.text);
+        assert.match(saved.text, /comprehensive test/i);
+        codes.push(/"(qs-[0-9a-f]{6})"/.exec(saved.text)[1]);
+        const review_code = /review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1];
+        const review = await findReview(ctx.config.stateDir, review_code);
+        assert.equal(review.ids.length, 10);
+        ids.push(...review.ids);
+        const answers = review.ids.map((id, i) => ({ number: i + 1, choice: letterAt(optionOrder(id, 4).indexOf(0)), syllabus: "in" }));
+        for (const from of [1, 9]) {
+            const sheet = await call(client, "review_questions", { review_code, from });
+            assert.ok(sheet.ok, sheet.text);
+            const checked = await call(client, "check_review_answers", { review_code, answers_json: JSON.stringify(answers.slice(from - 1, from + 7)) });
+            assert.ok(checked.ok, checked.text);
+        }
+        for (const from of [1, 9]) {
+            const sheet = await call(client, "review_questions", { review_code, from });
+            assert.ok(sheet.ok, sheet.text);
+        }
+        const checks = answers.map(({ number }) => ({ number, explanation: "consistent", reference: "similar" }));
+        const done = await call(client, "check_explanations", { review_code, checks_json: JSON.stringify(checks) });
+        assert.ok(done.ok, done.text);
+        assert.match(done.text, /Nothing flagged/);
+    }
+    await client.close();
+    const path = join(ctx.config.stateDir, "sets.json");
+    const data = JSON.parse(readFileSync(path, "utf8"));
+    assert.deepEqual(data.sets.map((s) => s.code), codes);
+    assert.equal(new Set(data.sets.flatMap((s) => s.sub_modules)).size, 35);
+    for (const set of data.sets) {
+        assert.equal(set.kind, "practice");
+        assert.deepEqual(set.paper, ["May/June", "2023", "Paper 1", "0972/11"]);
+        // Reproduce the two bad fields left on disk by the old JSON path.
+        set.kind = "topic";
+        set.paper = null;
+    }
+    writeFileSync(path, JSON.stringify(data));
+    const resumed = await connect(ctx);
+    t.after(() => resumed.close());
+    const make = (set_codes) => call(resumed, "create_tests", { course: COURSE, set_codes, publish: false });
+    const incomplete = await make(codes.slice(0, 3));
+    assert.equal(incomplete.ok, false);
+    assert.equal(sent.inserts.length, 0);
+    const made = await make([...codes].reverse());
+    assert.ok(made.ok, made.text);
+    assert.match(made.text, /Draft \(not published\)/);
+    assert.equal(sent.inserts.length, 1);
+    const row = sent.inserts[0];
+    assert.equal(row.type, "comprehensive");
+    assert.equal(row.status, "draft");
+    assert.equal(row.description, "May/June 2023 Paper 1 0972/11");
+    assert.equal(row.test_data.totalMarks, 40);
+    assert.deepEqual(row.test_data.questionOrder, ids);
+    const retry = await make(codes);
+    assert.equal(retry.ok, false);
+    assert.match(retry.text, /already made|already recorded/i);
+    assert.equal(sent.inserts.length, 1);
+    assert.equal(sent.imports.length, 4);
+    assert.equal(stored.size, 40);
+    assert.equal(sent.publishes.length, 0);
+});
+
 
 test("a 55-question paper saved one question per call still gets its one test", async () => {
     const { ctx } = fakeContext();
@@ -1060,4 +1222,17 @@ test("a fix to a paper question keeps its parts and marks, and a mark scheme tha
     const short = await call(client, "fix_question", { question: id, if_updated_at: "2026-12-20T00:00:00Z", parts: [{ id: "pppp-2", marking_scheme: [{ description: "one point", marks: 1 }] }] });
     assert.equal(short.ok, false);
     assert.match(short.text, /part ii: the mark scheme gives 1 mark; the part is worth 2/);
+});
+
+test("paper trees accept a validated JSON fallback and reject conflicting input", async () => {
+    const { ctx, sent } = fakeContext();
+    const client = await connect(ctx);
+    const { job, pdf } = await paperJob(client);
+    assert.ok((await call(client, "record_inventory", { job_code: job, questions: THEORY_INVENTORY, total_marks: 9 })).ok);
+    const payload = { paper: THEORY, questions: [withPdf(adaptedQ1(), pdf)] };
+    const bad = await call(client, "save_question_trees", { course: COURSE, job_code: job, ...payload, payload_json: JSON.stringify(payload) });
+    assert.equal(bad.ok, false);
+    const saved = await call(client, "save_question_trees", { course: COURSE, job_code: job, payload_json: JSON.stringify(payload) });
+    assert.ok(saved.ok, saved.text);
+    assert.equal(sent.trees.length, 1);
 });

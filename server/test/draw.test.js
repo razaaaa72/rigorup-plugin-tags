@@ -1,6 +1,9 @@
 // draw_picture: pictures for new questions, drawn on this computer and checked in code before upload.
 // Runs offline: the Rigorup API is faked. Run from the repository root: node --test server/test/
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { loadImage } from "@napi-rs/canvas";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -12,7 +15,7 @@ const STORAGE = "https://sb.example.test/storage/v1/object";
 function fakeContext() {
     const uploads = [];
     const ctx = {
-        config: { env: "test", apiHost: "api.example.test", apiUrl: "https://api.example.test", supabaseUrl: "https://sb.example.test", supabaseAnonKey: "anon", stateDir: "/nonexistent" },
+        config: { env: "test", apiHost: "api.example.test", apiUrl: "https://api.example.test", supabaseUrl: "https://sb.example.test", supabaseAnonKey: "anon", stateDir: mkdtempSync(join(tmpdir(), "rigorup-draw-")) },
         session: {
             status: async () => ({ signedIn: true, profile: { userId: "u1", email: "reviewer@example.test", phone: null, role: "teacher", organizationId: "org1" } }),
         },

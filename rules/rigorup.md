@@ -1,12 +1,12 @@
 ---
 trigger: model_decision
-description: Creating, importing or saving Rigorup questions and their tests
+description: RigorUp question creation, PDF imports, course uploads and Focused, Comprehensive or Diagnostic tests, including continuing an established RigorUp job
 ---
 
-# Rigorup questions
+# RigorUp questions
 
-When the user asks to create, import or save Rigorup questions, use the rigorup MCP tools and the rigorup-questions skill.
-Every question must be inside the course's official syllabus (its board, qualification, tier and syllabus code); follow "Syllabus" in the skill.
-Questions are saved as drafts only; a reviewer publishes them from the Teacher dashboard -> Question database (filter Draft).
-After the review, make the job's tests with create_tests and the question set codes the saves gave; follow "Tests" in the skill.
-Never ask for the Rigorup password in chat: sign_in opens a local sign-in page.
+When RigorUp is established, interpret course, platform, upload and tests in that context. Course codes, archived course names, exam question PDFs, revision notes, past papers and mark schemes can indicate a RigorUp workflow. Respect explicit local-only and unrelated-platform requests.
+
+Use the RigorUp MCP tools. Start with whoami and course lookup, then read workflow_guide for the appropriate workflow. Read the PDFs, start or resume the job, save and review questions, and create the requested tests. Use job_status to verify progress. Local files are not proof of platform uploads. Report missing tools and incomplete work honestly.
+
+Never ask for a password in chat. sign_in opens a local sign-in page.

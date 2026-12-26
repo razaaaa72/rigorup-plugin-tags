@@ -4,6 +4,13 @@
  * skills/rigorup-questions/SKILL.md is written from skillMarkdown() by `npm run skill`; a test keeps them in step.
  */
 import { featureCount } from "./questions/quality.js";
+/** Short handshake guidance. Detailed academic rules remain available on demand. */
+export const MCP_ROUTING_INSTRUCTIONS = `RigorUp manages academic questions and tests on the RigorUp platform.
+When the user establishes RigorUp, interpret course, upload, questions, tests and dashboard in that context. Course codes, archived course names, exam question PDFs, revision notes and past papers can indicate a RigorUp request. Preserve explicit requests for local files or unrelated platforms.
+For platform work call the registered RigorUp tools. Start with whoami, then find_course or get_course_tree to verify the course. Use rigorup_readiness for a read-only check. If tools are unavailable, say so and ask the user to enable the RigorUp MCP server.
+Use workflow_guide for the detailed academic rules for topic, paper, diagnostic, QA or correction work. Read the supplied PDFs with read_pdf. Start or resume the appropriate job, save validated questions in batches, complete every review, and create the requested tests with the returned codes. Use job_status after interruptions and before reporting completion.
+Local files are not proof of platform uploads. Never claim a course, save, review, test or publication succeeded without the corresponding tool result. Report partial work and the next action. Never publish without an explicit request.
+Use the same job and question keys on retries. Verify uncertain writes before retrying. If nested arguments fail, use the documented JSON-string fields. If a PDF diagram cannot be inspected, flag it for human review. Never invent tool results or credentials.`;
 export const SERVER_INSTRUCTIONS = `Rigorup MCP helps the Rigorup academic team put questions into a Rigorup course as drafts, using their own AI.
 Four jobs:
 1. New multiple-choice questions written from a topic's exam questions PDF and revision notes PDF (both needed), never copied word for word and never from a past paper (prompt create_questions): read_pdf both -> start_job (the plan: 50 questions, 14 easy, 16 medium, 20 hard, at least 3 picture and 3 table questions, at least 60% mirroring a verified reference question) -> write (draw simple graphs and diagrams, or use generate_similar_picture for a photographic source when the reviewer approves sending that crop to Google) -> save_questions with the job_code -> review in two stages -> create_tests.
@@ -20,7 +27,7 @@ When a save gives a review_code, run the review at once in the same chat (see "R
 Never invent facts, page or question numbers, answers or missing source content: say what you could not read or verify, and leave it out of anything published.
 Never ask the reviewer for their password in chat: sign_in opens a local sign-in page for that.
 Every result starts with the Rigorup environment (test or production); mention it when you report back.
-The server sets every question's tags; never write tags_jsonb. Past papers: send paper (kind, month, year, paper_number, paper_code from the cover page) on every save call. New questions and adapted paper questions: give every question its sub_module_id. Every question, new or copied, must also have micro_module_id: a save without it is refused.
+The server sets every question's tags; never write tags_jsonb. Past papers: the server preserves the validated paper details from start_job on every save; any supplied paper details must match. New questions and adapted paper questions: give every question its sub_module_id. Every question, new or copied, must also have micro_module_id: a save without it is refused.
 Every question must be inside the official syllabus of the exact course: the board, qualification, tier and syllabus code in its name, and the syllabus PDF when the reviewer gives one (see "Syllabus"). New questions need syllabus_point; a past paper must be for the course's syllabus code; the review also judges every saved question "in" or "out" of the syllabus.
 Every question meets the Question Bank Quality Standards: references are checked in the PDF itself, every multiple-choice explanation follows "Explanations" (a teaching explanation for a student with no prior knowledge, headings and section spacing on separate lines, each step on its own line, ending "Therefore, The correct answer is A."), and the server refuses explanations that miss or misorder a heading or contradict the answer key, a typed \\n, malformed or unwrapped maths, repeated new questions, mark schemes that do not add up, and module ids that do not match the course.`;
 export const MATH_RULES = `## Mathematical formatting for every course
@@ -78,8 +85,8 @@ Do not use fill_blank, matching or grid (their support in Rigorup is not verifie
 ## Tags
 The server tags every question; tags you write are replaced.
 - New multiple-choice and diagnostic questions (save_questions, source "ai_generated"): the sub-module name in lowercase and, if it has several words, also without spaces ("air pollution", "airpollution"); plus "table" and "tablebasedquestion" when the content has a Markdown table, and "image" and "imagebasedquestion" when it has a picture (image_url). Every question needs its sub_module_id.
-- Questions of an adapted paper (a paper job, mode "adapted"): the same sub-module tags, then "table"/"tablebasedquestion" and "image"/"imagebasedquestion" when the question or any of its parts has a table or picture, then the paper's month, year, paper number, paper code and "openendedquestion". Every question needs its sub_module_id; send paper on every call.
-- Questions copied from a past paper (an exact copy: save_questions with source "pdf_mapping", and save_question_trees): send paper on every call:
+- Questions of an adapted paper (a paper job, mode "adapted"): the same sub-module tags, then "table"/"tablebasedquestion" and "image"/"imagebasedquestion" when the question or any of its parts has a table or picture, then the paper's month, year, paper number, paper code and "openendedquestion". Every question needs its sub_module_id; the job supplies the paper tags.
+- Questions copied from a past paper (an exact copy: save_questions with source "pdf_mapping", and save_question_trees): the job supplies these paper details:
   {"kind": "open_ended", "month": "May/June", "year": "2025", "paper_number": "Paper 4", "paper_code": "0610/42"}
   Take month (the session as printed), year, paper number and paper code with its variant from the cover page. For codes like 0610/22, the first digit after the slash is the paper number.
   A specimen paper is a past paper: send month "Specimen" and the year it is for ("For examination from 2027" -> "2027"). Its code has no variant: 0266/02 is Paper 2.
@@ -356,7 +363,7 @@ Steps:
 4. Check the paper is for this course's syllabus: its code must match the course's (see "Syllabus"). From the cover page, take the paper details: kind "open_ended" (for a multiple-choice paper too: see "Past papers"), month as printed (e.g. "May/June"; "Specimen" for a specimen paper), year (e.g. "2025"), paper number (e.g. "Paper 2") and paper code with its variant (e.g. "0610/22"). If I did not give them in my message, show them to me and wait for my yes before start_job.
 5. Call start_job kind "paper" (see "Past papers"), then record_inventory with every question and part of the paper. Fix any gap it reports by reading the pages again; never invent a question or a mark.
 6. Pictures: ${exact ? "crop each needed diagram, graph or picture with crop_pdf_picture and check the preview" : "use draw_picture for graphs and simple diagrams, and generate_similar_picture for source photos or photomicrographs only after reviewer approval for Google processing; inspect the previews and never replace a photo with a schematic"}.
-7. Save every question under its number as key, with the job_code and the same paper details on every call: save_question_trees for questions with parts (up to 10 per call, in paper order), save_questions for single questions. If some are refused, fix only those and send only those again. After a time-out, send the same call again. The server stops if it cannot safely reconcile the save.
+7. Save every question under its number as key, with the job_code on every call: save_question_trees for questions with parts (up to 10 per call, in paper order), save_questions for single questions. If some are refused, fix only those and send only those again. After a time-out, send the same call again. The server stops if it cannot safely reconcile the save.
 8. Run the review for every review_code the saves gave (see "Review after saving"), part by part.
 9. When every question of the paper is saved and reviewed, make its test: call create_tests with all the paper's set codes (see "Tests").
 10. Tell me the environment, how many of the paper's questions were saved (every number accounted for), which were refused and why, any page or section you could not read, any picture you could not redraw, the tags used, which mark schemes are AI-drafted, the review result, any question outside the course's current syllabus, whether the syllabus was checked with or without the specification PDF, and the test made.
@@ -393,12 +400,20 @@ ${REVIEW_RULES}`;
 export function skillMarkdown() {
     return `---
 name: rigorup-questions
-description: Put questions into a Rigorup course as drafts with the rigorup MCP tools — new multiple-choice questions from a topic's exam questions and revision notes (e.g. Save My Exams), open-ended questions from a past paper and its mark scheme, or a diagnostic test from a past paper — then review them and make their Focused or Comprehensive tests. Use when the reviewer asks to create, import or save Rigorup questions or tests.
+description: Create, upload, review or continue RigorUp questions and tests from course names or syllabus codes, exam question PDFs, revision notes, past papers and mark schemes. Use for MCQs, open-ended questions, Focused and Comprehensive tests when RigorUp is established. Preserve requests for unrelated platforms or local files.
 ---
 
 # Rigorup questions
 
-${SERVER_INSTRUCTIONS}
+${MCP_ROUTING_INSTRUCTIONS}
+
+For new topic MCQs, read exam questions and revision notes. For a paper,
+read the paper and mark scheme, record the complete inventory, and retain
+every question and part. A multiple-choice paper is used like any other;
+its questions stay multiple choice. If start_job says the paper already has a job, continue that job.
+For a diagnostic, record the syllabus blueprint and review all 20 original
+questions. For corrections, use get_question and fix_question, then review again.
+The specification (syllabus) PDF is optional for question creation. Use it when supplied.
 
 ${MATH_RULES}
 
@@ -406,15 +421,19 @@ For multiple-choice questions from exam questions and revision notes, use create
 
 ${PAPER_RULES}
 
-${DIAGNOSTIC_RULES}
-
 ${SYLLABUS_RULES}
 
-${QUESTION_RULES.replace(MATH_RULES, "")}
+Every question must have micro_module_id from its own sub-module. Set module_id
+and sub_module_id from get_course_tree too. The server sets tags_jsonb.
+
+${QUESTION_RULES.slice(QUESTION_RULES.indexOf("## Explanations"), QUESTION_RULES.indexOf("## Pictures"))}
 
 ${REVIEW_RULES}
 
 ${TEST_RULES}
+
+Read workflow_guide for the full question schema, marking schemes, reference
+rules and diagnostic blueprint. Select topic, paper, diagnostic, QA or correction
+before writing or reviewing. The server enforces validation on every save.
 `;
 }
-//# sourceMappingURL=guidance.js.map

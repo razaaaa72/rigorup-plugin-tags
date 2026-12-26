@@ -1,4 +1,4 @@
-import { mkdir, rmdir, stat } from "node:fs/promises";
+import { mkdir, rmdir, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 /** A lock older than this belongs to a process that died mid-refresh. */
@@ -29,16 +29,22 @@ export function fileLock(stateDir, name = "refresh.lock") {
                     continue;
                 }
                 if (Date.now() > deadline)
-                    throw new Error("Another Rigorup sign-in refresh is stuck. Try again.");
+                    throw new Error("Another RigorUp operation holds the local lock. Wait for it to finish and retry.");
                 await sleep(POLL_MS);
             }
         }
+        // Long backend operations must not be mistaken for an abandoned lock.
+        const heartbeat = setInterval(() => {
+            const now = new Date();
+            void utimes(path, now, now).catch(() => undefined);
+        }, 10_000);
+        heartbeat.unref();
         try {
             return await work();
         }
         finally {
+            clearInterval(heartbeat);
             await rmdir(path).catch(() => undefined);
         }
     };
 }
-//# sourceMappingURL=lock.js.map

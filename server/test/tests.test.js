@@ -536,3 +536,58 @@ test("every test of a course is read when the database caps a page, so a used na
     assert.equal(tests.at(-1).description, "Practice Paper 1230 (P1)");
     assert.ok(urls.every((q) => q.get("order") === "id.asc"), "pages need a fixed order, or a row can be skipped");
 });
+
+test("an uncertain publication is reported as unknown until the backend confirms it", async () => {
+    const { ctx, sent } = fakeContext();
+    const client = await connect(ctx);
+    const code = await saveAndReview(client, { questions: topicJob(10, 10, 10) });
+    ctx.api.publishTest = async () => { throw new Error("timeout"); };
+    ctx.api.listTests = async () => [];
+    const result = await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code], publish: true } });
+    assert.equal(result.structuredContent.status, "PARTIALLY_COMPLETED");
+    assert.equal(result.structuredContent.created_count, 4);
+    assert.ok(result.structuredContent.tests.every((t) => t.status === "unknown"));
+    assert.equal(sent.inserts.length, 4);
+    assert.match(text(result), /Publication unconfirmed/);
+});
+
+test("job status checks focused test composition and reports unfillable requested tests", async () => {
+    const { ctx, sent } = fakeContext();
+    const client = await connect(ctx);
+    const code = await saveAndReview(client, { questions: topicJob(10, 10, 0) });
+    const created = await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code] } });
+    assert.equal(created.structuredContent.created_count, 2);
+    // Read the job code from its persisted set, as a resumed client would.
+    const { findSets } = await import("../dist/questions/sets.js");
+    const job = (await findSets(ctx.config.stateDir, [code]))[0].job_code;
+    ctx.api.getTestEvidence = async (_course, ids) => sent.inserts.map((row, i) => ({ ...row, id: `test-${i + 1}` })).filter((row) => ids.includes(row.id));
+    const status = await client.callTool({ name: "job_status", arguments: { job_code: job } });
+    assert.equal(status.structuredContent.status, "PARTIALLY_COMPLETED");
+    assert.equal(status.structuredContent.expected_test_count, 4);
+    assert.ok(status.structuredContent.focused_eligibility_issues.length);
+    sent.inserts[0].test_data.questionOrder.pop();
+    const changed = await client.callTool({ name: "job_status", arguments: { job_code: job } });
+    assert.equal(changed.structuredContent.status, "BLOCKED");
+    assert.equal(changed.structuredContent.actual_test_count, 1);
+});
+
+test("an uncertain insert is reconciled by backend membership before another test is created", async () => {
+    const { ctx, sent } = fakeContext();
+    const client = await connect(ctx);
+    const code = await saveAndReview(client, { questions: topicJob(10, 10, 10) });
+    const insert = ctx.api.insertTest;
+    let timeout = true;
+    ctx.api.insertTest = async (row) => {
+        const result = await insert(row);
+        if (timeout) { timeout = false; throw new Error("timeout after insert"); }
+        return result;
+    };
+    ctx.api.getTestEvidence = async (_course, ids) => sent.inserts.map((row, i) => ({ ...row, id: `test-${i + 1}` })).filter((row) => ids.includes(row.id));
+    const first = await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code] } });
+    assert.equal(first.isError, true);
+    assert.equal(sent.inserts.length, 1);
+    const resumed = await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code] } });
+    assert.equal(resumed.isError, undefined, text(resumed));
+    assert.equal(sent.inserts.length, 4);
+    assert.equal(new Set(sent.inserts.map((t) => t.description)).size, 4);
+});

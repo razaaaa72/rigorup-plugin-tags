@@ -98,6 +98,7 @@ function fake() {
             updateTree: async ({ tree }) => { stored.set(tree.id, tree); return { ok: true, warnings: [] }; },
             getCourseForTests: async () => ({ id: COURSE, subject: "Biology", course_structure: { modules: MODULES } }),
             listTests: async () => sent.tests.map((t, i) => ({ id: `test-${i + 1}`, description: t.description, status: t.status })),
+            getTestEvidence: async (_course, ids) => sent.tests.map((t, i) => ({ ...t, id: `test-${i + 1}` })).filter((t) => ids.includes(t.id)),
             insertTest: async (row) => { sent.tests.push(row); return { id: `test-${sent.tests.length}` }; },
             publishTest: async (id) => { sent.published.push(id); },
         },
@@ -278,7 +279,14 @@ test("20 reviewed questions create one draft diagnostic with correct contract; e
     assert.equal(sent.tests.length, 0);
     stored.get(id).micro_module_id = micro;
     await recheck();
-    const made = await call(client, "create_diagnostic_test", { job_code: job });
+    const { findJob, saveJob } = await import("../dist/questions/jobs.js");
+    const pending = await findJob(ctx.config.stateDir, job);
+    pending.diagnostic_test_pending = true;
+    await saveJob(ctx.config.stateDir, pending);
+    const blocked = await call(client, "create_diagnostic_test", { job_code: job });
+    assert.equal(blocked.ok, false);
+    assert.equal(sent.tests.length, 0);
+    const made = await call(client, "create_diagnostic_test", { job_code: job, confirm_absent: true });
     assert.ok(made.ok, made.text);
     const row = sent.tests[0];
     assert.equal(row.is_diagnostic, true);
@@ -292,6 +300,18 @@ test("20 reviewed questions create one draft diagnostic with correct contract; e
     assert.deepEqual(row.test_data.analytics.difficultyDistribution, { easy: 0, medium: 8, hard: 12 });
     assert.equal(row.metadata.questionCount, 20);
     assert.equal(sent.published.length, 0);
+    const status = await client.callTool({ name: "job_status", arguments: { job_code: job.toUpperCase() } });
+    assert.equal(status.structuredContent?.status, "COMPLETED");
+    assert.equal(status.structuredContent?.actual_test_count, 1);
+    sent.tests[0].status = "archived";
+    const archived = await client.callTool({ name: "job_status", arguments: { job_code: job } });
+    assert.equal(archived.structuredContent?.actual_test_count, 0);
+    sent.tests[0].status = "draft";
+    sent.tests[0].test_data.questionOrder.reverse();
+    const changed = await client.callTool({ name: "job_status", arguments: { job_code: job } });
+    assert.equal(changed.structuredContent?.status, "BLOCKED");
+    assert.equal(changed.structuredContent?.next_action, "verify_tests_in_dashboard");
+    sent.tests[0].test_data.questionOrder.reverse();
     assert.match((await call(client, "create_diagnostic_test", { job_code: job })).text, /already created/);
     assert.equal(sent.tests.length, 1);
     assert.equal((await call(client, "create_tests", { course: COURSE, set_codes: [/"(qs-[0-9a-f]{6})"/.exec(first.text)[1]] })).ok, false);
