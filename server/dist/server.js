@@ -17,6 +17,7 @@ import { capacityProblems, findJob, jobLine, jobOfQuestion, jobPlan, jobState, p
 import { checkReference, comparable, examImageEstimate, isMcqPaper, isPastPaper, pageText, pdfKey, questionNumberFromText, recordRead, findSource } from "./questions/sources.js";
 import { compactNumbers, inventoryProblems, labelTokens, paperTypeProblems, questionNumber, sameTreeIdentity, schemeProblems, schemeTextVerified, showLabel, structureProblems, visualTags } from "./questions/papers.js";
 import { courseCodeCheck, courseCodes } from "./questions/syllabus.js";
+import { recordCandidates, checkCourseConfirmation } from "./questions/course-selection.js";
 import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questions/tags.js";
 import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, paperChoiceVariants, pastPaperName, chooseFocused, testRow, topicNode } from "./questions/tests.js";
 import { registerQaTools } from "./qa/tools.js";
@@ -36,14 +37,28 @@ export function courseLine(c) {
  */
 export async function resolveCourse(ctx, input) {
     const id = idIn(input);
-    if (id)
+    if (id) {
+        if ((input.match(new RegExp(UUID.source, "gi")) ?? []).length !== 1)
+            throw new UserFacingError("Provide one confirmed course ID or link.");
+        const org = await signedInOrg(ctx);
+        if (ctx.api.getCourseById) {
+            const row = await ctx.api.getCourseById(org, id);
+            if (!row || row.id.toLowerCase() !== id || !row.title?.trim())
+                throw new UserFacingError("The course ID could not be verified for this organisation.");
+            await recordCandidates(ctx.config?.stateDir, org, [row]);
+        }
+        await checkCourseConfirmation(ctx.config?.stateDir, org, id);
         return id;
+    }
     const org = await signedInOrg(ctx);
     const rows = await ctx.api.findCourses(org, input);
+    await recordCandidates(ctx.config?.stateDir, org, rows);
     const wanted = input.trim().toLowerCase();
     if (rows.length === 1 && rows[0].title?.trim().toLowerCase() === wanted &&
-        rows[0].status?.trim().toLowerCase() !== "archived")
+        rows[0].status?.trim().toLowerCase() !== "archived") {
+        await checkCourseConfirmation(ctx.config?.stateDir, org, rows[0].id.toLowerCase());
         return rows[0].id;
+    }
     if (!rows.length)
         throw new UserFacingError(`No course of this account's school has a title with "${input.trim().slice(0, 100)}". Check the name, or paste the course link from the Teacher dashboard.`);
     throw new UserFacingError([`${rows.length}${rows.length === 20 ? "+" : ""} courses match "${input.trim().slice(0, 100)}". Ask the reviewer to confirm the exact title, board, qualification, tier, status and ID, then send the confirmed ID:`, ...rows.map(courseLine)].join("\n"));
@@ -1023,7 +1038,9 @@ export function createServer(getContext, updates) {
         inputSchema: { name: z.string().min(1).max(200).describe('Part of the course title, e.g. "IGCSE Biology".') },
         annotations: { readOnlyHint: true, openWorldHint: true },
     }, ({ name }) => runTool(async (ctx) => {
-        const rows = await ctx.api.findCourses(await signedInOrg(ctx), name);
+        const org = await signedInOrg(ctx);
+        const rows = await ctx.api.findCourses(org, name);
+        await recordCandidates(ctx.config?.stateDir, org, rows);
         if (!rows.length)
             return `No course of this account's school has a title with "${name.trim()}". Try fewer words.`;
         return [`${rows.length}${rows.length === 20 ? "+ (first 20)" : ""} courses:`, ...rows.map(courseLine)].join("\n");

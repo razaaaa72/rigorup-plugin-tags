@@ -204,6 +204,16 @@ export class ApiClient {
         titleFilter(params, name);
         return this.rest("courses", params, z.array(courseRowSchema));
     }
+    async getCourseById(organizationId, id) {
+        const params = new URLSearchParams({
+            select: "id,title,board,subject,qualification,tier,status",
+            organization_id: `eq.${organizationId}`,
+            id: `eq.${id}`,
+            limit: "1",
+        });
+        const rows = await this.rest("courses", params, z.array(courseRowSchema));
+        return rows[0] ?? null;
+    }
     /** Top-level questions of the reviewer's school whose title has every word, newest first. */
     async findQuestions(organizationId, title, courseId) {
         const params = new URLSearchParams({

@@ -16,6 +16,7 @@ import { featureCount, REFERENCE_SHARE } from "./quality.js";
  * (question_import.derived_id): a retry after an error or a time-out updates the draft instead of copying it.
  */
 const FILE = "jobs.json";
+export const JOB_VERSION = "0.14.0";
 
 async function readAll(stateDir) {
     try {
@@ -86,6 +87,7 @@ export async function startJob(stateDir, { courseId, courseName, kind = "new_mcq
         course_id: courseId,
         course_name: courseName ?? null,
         kind,
+        plugin_version: JOB_VERSION,
         plan,
         reference_pdfs: referencePdfs,
         upload_id: randomUUID(),
@@ -106,16 +108,23 @@ export async function findJob(stateDir, code) {
     const job = (await readAll(stateDir)).find((j) => j.code === wanted);
     if (!job)
         throw new UserFacingError(`No job ${wanted} on this computer. Use the job_code start_job gave (or start the job again on this computer).`);
+    if (job.plugin_version !== JOB_VERSION)
+        throw new UserFacingError(`Job ${wanted} belongs to ${job.plugin_version ? "RigorUp " + job.plugin_version : "an unverified version"}. Preserve its records and verify the original version before continuing.`);
     return job;
 }
 /** The paper jobs of one course for the same paper (its four details) and mode that recorded an inventory, newest first. */
 export async function paperJobsFor(stateDir, { courseId, paper, mode }) {
-    return (await readAll(stateDir))
+    const matches = (await readAll(stateDir))
         .filter((j) => j.kind === "paper" && j.course_id === courseId && j.mode === mode && j.inventory && JSON.stringify(j.paper) === JSON.stringify(paper))
         .reverse();
+    if (matches.some(j => j.plugin_version !== JOB_VERSION))
+        throw new UserFacingError("A matching paper job belongs to another or unverified plugin version. Preserve it and verify the original version before continuing.");
+    return matches;
 }
 /** Writes the job back (a newer copy of the same code replaces the older). */
 export async function saveJob(stateDir, job) {
+    if (job.plugin_version !== JOB_VERSION)
+        throw new UserFacingError("This job has no verified version for this installation. Preserve its records and verify the original version before continuing.");
     return fileLock(stateDir, "jobs.lock")(async () => {
         const jobs = await readAll(stateDir);
         const at = jobs.findIndex((j) => j.code === job.code);
@@ -204,10 +213,12 @@ export function paperLine(job) {
 /** The paper job that saved a question, if one did on this computer. */
 export async function paperJobOf(stateDir, id) {
     const wanted = String(id).toLowerCase();
-    return (await readAll(stateDir)).find((job) => job.kind === "paper" && Object.values(job.saved ?? {}).some((q) => String(q.id).toLowerCase() === wanted)) ?? null;
+    const job = (await readAll(stateDir)).find((job) => job.kind === "paper" && Object.values(job.saved ?? {}).some((q) => String(q.id).toLowerCase() === wanted));
+    return job ? findJob(stateDir, job.code) : null;
 }
 
 export async function jobOfQuestion(stateDir, id) {
     const wanted = String(id).toLowerCase();
-    return (await readAll(stateDir)).find((job) => Object.values(job.saved ?? {}).some((q) => String(q.id).toLowerCase() === wanted)) ?? null;
+    const job = (await readAll(stateDir)).find((job) => Object.values(job.saved ?? {}).some((q) => String(q.id).toLowerCase() === wanted));
+    return job ? findJob(stateDir, job.code) : null;
 }
