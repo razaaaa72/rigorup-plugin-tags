@@ -134,3 +134,46 @@ or missing returned results and violations of a tool choice. It cannot prove the
 complete or that an upstream provider received it. Streaming and other API
 formats need separate inspection. Never send proprietary captures to a
 third-party service.
+
+## Registration audit and updated isolated check
+
+The global plugin directories contain `rigorup` 0.13.0 with server
+`questions` and `rigorup-qa` with server `qa`. The latter is registered by
+Antigravity as `rigorup-qa_qa`. Both expose identity and course tools, so a
+successful identity or course call cannot establish authoring capability.
+The displayed status report selected the QA server. Its summary alone cannot
+establish which server the host would select for a later request.
+
+A private backup of the relevant configuration and manifests was made in the
+system temporary directory with restricted permissions. Authentication and
+installed plugins were left untouched. Backups may contain credentials and
+should remain private.
+
+Generate a new test workspace with the command above. The workspace now
+registers `rigorup_authoring` directly in `.agents/mcp_config.json`, with
+synthetic endpoints and separate state. It does not register a second server
+inside the plugin manifest directory. From the repository root run
+
+```sh
+node server/scripts/check-workspace-authoring.js /path/to/generated/workspace
+```
+
+The direct stdio handshake checks the server version, all 39 tools and the
+required authoring and QA capabilities. This is independent of host discovery.
+The desktop folder picker showed a disabled Open button for the new folder.
+The updated workspace has not been verified inside Antigravity. Global
+registrations may still be visible in the host. The host must select the
+workspace authoring server by its capabilities and readiness version.
+
+Course resolution now requires a confirmed ID for archived, partial or
+ambiguous name matches. The returned candidate lines include available
+metadata and IDs. The course tree prints counts computed from the returned
+arrays and labels the full returned module list. The host can still shorten
+its response, so routing instructions require it to label partial lists.
+
+The build and full regression suite passed 258 tests. The mocked Biology
+workflow exercises real MCP calls against a fake backend. The updated
+workspace handshake discovered all 39 tools with no missing required tools.
+Live model selection, host discovery and autonomous workflow execution for
+this new workspace remain unverified. Previous direct provider probes do not
+establish host execution.

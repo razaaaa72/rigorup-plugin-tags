@@ -32,8 +32,7 @@ export function courseLine(c) {
     return `- ${c.title?.trim() || "(no title)"}${facts ? ` (${facts})` : ""}${c.status ? `, ${c.status}` : ""} [${c.id}]`;
 }
 /**
- * A course from its link, id or name. A name must match one course of the reviewer's school: an exact
- * title wins; otherwise several matches are listed so the AI asks the reviewer which one.
+ * A course from its link, id or exact name. Ambiguous or partial names require confirmation.
  */
 export async function resolveCourse(ctx, input) {
     const id = idIn(input);
@@ -42,14 +41,12 @@ export async function resolveCourse(ctx, input) {
     const org = await signedInOrg(ctx);
     const rows = await ctx.api.findCourses(org, input);
     const wanted = input.trim().toLowerCase();
-    const exact = rows.filter((r) => r.title?.trim().toLowerCase() === wanted);
-    if (exact.length === 1)
-        return exact[0].id;
-    if (rows.length === 1)
+    if (rows.length === 1 && rows[0].title?.trim().toLowerCase() === wanted &&
+        rows[0].status?.trim().toLowerCase() !== "archived")
         return rows[0].id;
     if (!rows.length)
         throw new UserFacingError(`No course of this account's school has a title with "${input.trim().slice(0, 100)}". Check the name, or paste the course link from the Teacher dashboard.`);
-    throw new UserFacingError([`${rows.length}${rows.length === 20 ? "+" : ""} courses match "${input.trim().slice(0, 100)}". Ask the reviewer which one, then send its id:`, ...rows.map(courseLine)].join("\n"));
+    throw new UserFacingError([`${rows.length}${rows.length === 20 ? "+" : ""} courses match "${input.trim().slice(0, 100)}". Ask the reviewer to confirm the exact title, board, qualification, tier, status and ID, then send the confirmed ID:`, ...rows.map(courseLine)].join("\n"));
 }
 const course = z.string().min(1).max(2000).describe("Course name (as on the Teacher dashboard), link or id.");
 const pdfPath = z.string().min(1).max(2000).describe("Full path of the PDF on this computer, e.g. C:\\Users\\me\\Downloads\\paper.pdf");
@@ -1007,6 +1004,7 @@ export function createServer(getContext, updates) {
         const lines = [
             `Course: ${tree.course_name ?? "(no title)"} [${tree.course_id}]`,
             `${tree.modules.length} modules, ${subs.length} sub-modules, ${micros.length} micro-modules.`,
+            `Full returned list: ${tree.modules.length} modules shown.`,
             "",
         ];
         for (const m of tree.modules) {

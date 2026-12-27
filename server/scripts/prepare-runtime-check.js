@@ -31,10 +31,12 @@ const env = {
   RIGORUP_SUPABASE_ANON_KEY: "synthetic", RIGORUP_ENV: "test", RIGORUP_STATE_DIR: join(workspace, "state"),
   RIGORUP_UPDATE_REPO: "", GEMINI_API_KEY: "",
 };
-writeJson(join(plugin, "mcp_config.json"), { mcpServers: { q: {
+const authoring = {
   command: process.execPath, args: [join(plugin, "server", "dist", "cli.js")], env,
-} } });
-writeJson(join(workspace, ".agents", "mcp_config.json"), { mcpServers: { rigorup_control: {
+};
+// Register the server directly with the workspace so its identity is visible
+// even when the host does not load workspace plugin manifests.
+writeJson(join(workspace, ".agents", "mcp_config.json"), { mcpServers: { rigorup_authoring: authoring, rigorup_control: {
   command: process.execPath, args: [control, "--mcp", root],
 } } });
 console.log(workspace);

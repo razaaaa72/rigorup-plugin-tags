@@ -23,7 +23,7 @@ test("isolated workspace starts the local server with test-only configuration", 
     const plugin = join(workspace, ".agents", "plugins", "rucheck");
     const manifest = JSON.parse(readFileSync(join(plugin, ".antigravity-plugin", "plugin.json"), "utf8"));
     assert.equal(manifest.version, "0.14.0");
-    const server = JSON.parse(readFileSync(join(plugin, "mcp_config.json"), "utf8")).mcpServers.q;
+    const server = JSON.parse(readFileSync(join(workspace, ".agents", "mcp_config.json"), "utf8")).mcpServers.rigorup_authoring;
     assert.equal(server.env.RIGORUP_ENV, "test");
     assert.equal(server.env.RIGORUP_API_URL, "https://api.example.test");
     assert.equal(server.env.RIGORUP_UPDATE_REPO, "");
