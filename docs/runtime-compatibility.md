@@ -1,48 +1,36 @@
 # Runtime compatibility check
 
-## Findings
+## Runtime findings
 
-The installed Antigravity RigorUp plugin remains **0.13.0**. The development
-checkout and isolated workspace bundle remain **0.14.0**. No installed plugin,
-authentication settings, or production data were changed.
-
-The user reported that native Gemini returned the correct synthetic PDF code
-and GPT-OSS-120B returned `TOOL_UNAVAILABLE` with the same prompt. The
-Antigravity plugin panel confirmed the installed version and its one configured
-MCP server. The separate RigorUp QA plugin was also installed.
-
-An isolated CLI trace with GPT-OSS-120B requested `read_pdf` from
-`rigorup-qa`. Antigravity rejected that call as `invalid_args` because
-`read_pdf` was not enabled for that server. This is evidence of server
-misselection in that trace. It does not establish the cause of the earlier
-GUI response. A separate single-tool control reached a permission check and
-was denied before execution. No control result was obtained.
-
-The local BYOM configuration advertised tool support for three FreeLLMAPI
-models. Direct `test-tools` checks for GPT-OSS-120B, Qwen 3.6 27B and
-Llama 3.3 70B all failed with a connection refusal at the configured local
-gateway. Consequently, the provider request, `tool_choice`, `tool_calls`
-and returned tool messages could not be inspected at the gateway. A selected
-model name or configured capability flag does not prove the upstream route.
-Fallback routing was enabled in the observed configuration.
-
-The isolated plugin passed static Antigravity validation. Its server was
-connected over stdio in an offline MCP test, which reported version 0.14.0,
-discovered 39 tools and read a synthetic PDF. The interactive CLI requested
-sign-in, and the desktop folder picker timed out before opening the workspace.
-Discovery of all 39 tools **inside the Antigravity app** remains unverified.
-The desktop installation was left unchanged.
+The installed plugin remains 0.13.0 and the checkout remains 0.14.0.
+The isolated project was created in Antigravity without replacing the
+installed plugin. The local FreeLLMAPI desktop app was stopped. Starting
+the existing app restored its listener on port 31415. An unauthenticated
+model-list request returned 401. The existing BYOM client could reach the
+gateway and run authenticated tool probes without exporting credentials.
 
 ## Compatibility matrix
 
-| Model or surface | Observed evidence | Status |
+| Model or surface | Evidence | Status |
 |---|---|---|
-| Native Gemini in Antigravity | User reports correct synthetic code on installed 0.13.0 | User-reported result; full tool trace not independently verified |
-| GPT-OSS-120B through FreeLLMAPI | User reports TOOL_UNAVAILABLE; separate CLI trace selected the QA server and received invalid_args | No successful tool execution established; upstream route unverified |
-| Qwen 3.6 27B through FreeLLMAPI | Direct tool check failed to connect to the local gateway | Not verified |
-| Llama 3.3 70B through FreeLLMAPI | Direct tool check failed to connect to the local gateway | Not verified |
-| Claude | Existing offline launcher and MCP regression tests | Live model execution not verified |
-| Local 0.14.0 MCP server | Stdio discovery of 39 tools and successful synthetic read_pdf | Verified offline only |
+| GPT-OSS-120B | Authenticated BYOM tool probe returned HTTP 429 with cooldown | Blocked |
+| Qwen 3.6 27B | Same probe returned HTTP 429 with cooldown | Blocked |
+| Llama 3.3 70B | Same probe returned HTTP 429 with cooldown | Blocked |
+| Qwen 3.8 27B | BYOM tool probe returned HTTP 200 and ok=true | Partially working |
+| Nemotron 3.5 Lightning | BYOM tool probe returned HTTP 200 and ok=true | Partially working |
+| Qwen 3.8 Flash Next, Qwen 3.6 35B A3B, Gemma 4 26B A4B, Nemotron 3.5 Super VL, Nemotron 3 Nano Omni Reasoning | HTTP 422 on tool probe | Blocked |
+| Qwen 3.5 397B, Mistral Small 3.2 24B | HTTP 429 with cooldown | Blocked |
+| Nemotron 3 Ultra 550B A55B | HTTP 404 on tool probe | Blocked |
+| Native Gemini | Isolated Antigravity conversation returned the matching fresh synthetic PDF code and a 0.13.0 update notice | Partially working; installed server indicated, workspace tool trace unverified |
+| Claude | Offline regression coverage only | Unverified |
+| Local 0.14.0 MCP | Offline stdio discovery of 39 tools and synthetic PDF read | Working offline |
+
+A successful BYOM probe establishes a direct tool-calling response only.
+It does not establish automatic selection of RigorUp tools, a completed
+MCP exchange, or the upstream route when fallback is enabled. HTTP 422
+and 404 do not establish that the model lacks function calling. No model
+was conclusively classified as unsupported. The authenticated catalog
+could not be independently enumerated through the available client.
 
 ## Changes and boundaries
 
@@ -70,7 +58,9 @@ The Biology 9700 regression uses a representative archived course and real MCP
 calls against a fake backend and synthetic PDFs. It checks course discovery, 50 saved questions, review,
 four draft Focused tests, and rejection of an invalid save. The test driver
 chooses tools explicitly. The original conversation was not replayed verbatim,
-and autonomous model activation remains unverified.
+and autonomous model activation remains unverified. The full suite also covers
+past-paper comprehensive tests, QA audits, duplicate rejection and interrupted
+job recovery against mocked services.
 
 ## Engineering validation
 
