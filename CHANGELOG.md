@@ -2,6 +2,7 @@
 
 ## 0.14.0
 
+- Upgrade note: finish open jobs before updating. A job started in another version cannot be resumed, and its questions cannot be corrected, in 0.14.0.
 - Classify paper sets using the validated job and recover verified legacy sets.
 - Preserve paper identity across batches and accept JSON-string tree payloads.
 - Add readiness, workflow guidance, job verification and local paper recovery tools.

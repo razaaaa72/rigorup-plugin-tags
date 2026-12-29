@@ -1,7 +1,7 @@
 # RigorUp 0.14.0 release candidate
 
-This candidate is local and has not been released. Keep the installed plugin
-and its authentication unchanged until a release is approved.
+Released on 2026-12-29 as v0.14.0. The checks below were recorded before the
+release.
 
 ## Server ownership
 
