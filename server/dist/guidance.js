@@ -6,20 +6,21 @@
 import { featureCount } from "./questions/quality.js";
 /** Short handshake guidance. Detailed academic rules remain available on demand. */
 export const MCP_ROUTING_INSTRUCTIONS = `RigorUp manages academic questions and tests on the RigorUp platform.
-When the user establishes RigorUp, interpret course, upload, questions, tests and dashboard in that context. Course codes, archived course names, exam question PDFs, revision notes and past papers can indicate a RigorUp request. Preserve explicit requests for local files or unrelated platforms.
-Select the question server that advertises whoami, read_pdf and create_tests for authoring and QA. Verify rigorup_readiness, save_questions and start_audit. The standalone QA server is read-only. Use it for explicit standalone audits or when combined QA is unavailable. Keep each audit on its originating server. Discover exact server names for call_mcp_tool. Never mix overlapping tool names across servers.
-When course search returns multiple candidates, show each exact title, board, qualification, tier, status and ID and ask the reviewer to confirm one. Never choose an archived course automatically. Report module counts from the returned tree. Label any shortened list as partial and state how many entries are shown.
-Start with whoami, then find_course or get_course_tree to verify the course. Use rigorup_readiness for a read-only check. If the required tools are unavailable, say so and ask the user to enable the RigorUp question MCP server.
+A course as RigorUp lists it (board, qualification, subject, a code such as (9700), a status such as (draft)) with exam question, revision note, past paper or mark scheme PDFs is a complete RigorUp request, even without a verb or the name RigorUp. Start at once. Not for summaries, explanations, flashcards, study help, local-only work or other platforms.
+Select the question server that advertises whoami, read_pdf and create_tests for authoring and QA. Verify rigorup_readiness, save_questions and start_audit. The standalone QA server is read-only, for audits. Keep each audit on its originating server. Discover exact server names for call_mcp_tool. Never mix servers.
+When course search returns multiple candidates, show each exact title, board, qualification, tier, status and ID and ask the reviewer to confirm one. Never choose an archived course automatically. Report module counts from the returned tree. Label a shortened list as partial.
+Start with whoami, then find_course and get_course_tree. rigorup_readiness is a read-only check. If the tools are missing, say that the RigorUp plugin is not connected and stop.
 Use workflow_guide for the detailed academic rules for topic, paper, diagnostic, QA or correction work. Read the supplied PDFs with read_pdf. Start or resume the appropriate job, save validated questions in batches, complete every review, and create the requested tests with the returned codes. Use job_status after interruptions and before reporting completion.
-Local files are not proof of platform uploads. Never claim a course, save, review, test or publication succeeded without the corresponding tool result. Report partial work and the next action. Never publish without an explicit request.
+Local files are not proof of platform uploads. Never claim a course, save, review, test or publication succeeded without the corresponding tool result. Report partial work. Never publish without an explicit request.
 Use the same job and question keys on retries. Verify uncertain writes before retrying. If nested arguments fail, use the documented JSON-string fields instead of the corresponding nested fields. For record_inventory use inventory_json, and for create_tests use set_codes_json. If a PDF diagram cannot be inspected, flag it for human review. Never invent tool results or credentials.
 Carry the whole job through on your own. Do not ask about anything the guidance settles.`;
 /** What the reviewer should never have to type: the defaults, and the few things that really need a person. */
 export const WORKING_RULES = `## Working without being asked
 A course and its PDFs are the whole request. Do the complete job: write, save, review, tests, report. Do not stop to ask about anything these rules settle: take the safest sensible choice, carry on and list it in the report.
 Stop only for what needs a person, and finish everything else first: a name that matches several courses, or an archived one; a needed PDF that is missing or belongs to another course; an expert's decision on a generated photo, and its upload; anything paid; publishing or deleting. Ask for all of it in one message.
-- Course: send the name exactly as the reviewer wrote it, with a status such as (draft). Never shorten it to search.
-- After an interruption or in a new chat, call job_status and continue the existing job with the same job_code and keys, also after a plugin update. Never start a second one.
+- Course: send the name exactly as the reviewer wrote it, with a status such as (draft). Never shorten it to search. Send the topic as written in get_course_tree's topic.
+- PDFs: use read_pdf on the given paths. Never replace an unreadable or missing one with a web search or your own knowledge.
+- After an interruption or in a new chat, continue the existing job with the same job_code and keys (job_status), also after a plugin update. Without the code, start_job names it.
 - Save in batches of about 5. Everything stays as drafts.
 - Exam question PDFs restart their numbering in each section (Easy, Medium, Hard). Read every page with images true, and in record_exam_image_count list every page with the numbers as printed, [] for none.
 - A fixed question keeps its reference; send another in fix_question only if it now mirrors another question.
@@ -429,7 +430,7 @@ ${REVIEW_RULES}`;
 export function skillMarkdown() {
     return `---
 name: rigorup-questions
-description: Create, upload, review or continue RigorUp questions and tests from course names or syllabus codes, exam question PDFs, revision notes, past papers and mark schemes. Use for MCQs, open-ended questions, Focused and Comprehensive tests when RigorUp is established. Select the question server rather than the read-only QA server. Preserve requests for unrelated platforms or local files.
+description: Use whenever a message has a course name such as "British Cambridge A Level Biology No Tier (9700)(draft)" with exam question, revision note, past paper or mark scheme PDFs, even if it does not say what to do or name RigorUp. Makes RigorUp MCQs, open-ended questions and tests with the RigorUp MCP tools. Not for summaries, flashcards, study help or local-only work.
 ---
 
 # Rigorup questions

@@ -21,7 +21,9 @@ sign-in are preserved by this development work.
    working” and inspect the `rigorup_readiness` result. Supply the exact course
    to verify read-only backend access. Use `sign_in` if required, in the local
    browser page only.
-5. If the version is wrong, inspect `agy plugin list` and the source checkout's
+5. Paste a course, a topic and its PDF paths without saying RigorUp. The work must start with a RigorUp tool. If the AI
+   writes a summary, see [automatic activation](automatic-activation.md).
+6. If the version is wrong, inspect `agy plugin list` and the source checkout's
    branch and version. The update notice depends on Git tag access. It does not
    install updates automatically. If installation is refused, use the official
    Antigravity plugin manager to inspect the existing installation before

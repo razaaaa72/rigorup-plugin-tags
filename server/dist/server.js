@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { withArgumentHints } from "./arguments.js";
 import { envLine } from "./config.js";
 import { fileLock } from "./auth/lock.js";
 import { SignedOutError, UserFacingError } from "./errors.js";
@@ -16,16 +17,17 @@ import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./qu
 import { addTests, findSets, recordSet, repairSetClassifications, setKind, setPendingTest, setsForJob } from "./questions/sets.js";
 import { diagnosticEvidence, diagnosticPlan, diagnosticProblems, diagnosticSetProblems, DIAGNOSTIC_MINUTES } from "./questions/diagnostics.js";
 import { contentSimilarity, courseMap, distributionLine, duplicateProblems, explanationProblems, fingerprint, hasPicture, hasTable, literalNewlineProblems, mappingProblems, microModuleProblems, mathsProblems, questionExplanation, rowTextProblems, treeExplanationProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
-import { capacityProblems, findJob, jobLine, jobOfQuestion, jobPlan, jobState, paperJobsFor, paperLine, paperState, planText, saveJob, startJob } from "./questions/jobs.js";
+import { capacityProblems, findJob, jobLine, jobOfQuestion, jobPlan, jobState, paperJobsFor, paperLine, paperState, planText, saveJob, startJob, topicJobsFor } from "./questions/jobs.js";
 import { checkReference, comparable, countPictureQuestions, examImageEstimate, isMcqPaper, isPastPaper, pageText, pdfKey, questionNumberFromText, recordRead, findSource } from "./questions/sources.js";
+import { topicLines } from "./questions/topics.js";
 import { compactNumbers, inventoryProblems, labelTokens, paperTypeProblems, questionNumber, sameTreeIdentity, schemeProblems, schemeTextVerified, showLabel, structureProblems, visualTags } from "./questions/papers.js";
 import { courseCodeCheck, courseCodes } from "./questions/syllabus.js";
-import { recordCandidates, checkCourseConfirmation, parseCourseSelector, matchingCourses } from "./questions/course-selection.js";
+import { recordCandidates, checkCourseConfirmation, parseCourseSelector, matchingCourses, searchCourses } from "./questions/course-selection.js";
 import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questions/tags.js";
 import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, paperChoiceVariants, pastPaperName, chooseFocused, testRow, topicNode } from "./questions/tests.js";
 import { registerQaTools } from "./qa/tools.js";
 import { AUDIT_RULES, SERVER_INSTRUCTIONS as QA_SERVER_INSTRUCTIONS } from "./qa/guidance.js";
-export const VERSION = "0.15.0";
+export const VERSION = "0.15.1";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -60,7 +62,7 @@ export async function resolveCourse(ctx, input) {
         return id;
     }
     const org = await signedInOrg(ctx);
-    const rows = await ctx.api.findCourses(org, selector.query);
+    const rows = await searchCourses(ctx.api, org, selector);
     const matches=matchingCourses(rows,selector);
     if(rows.length<20 && matches.length===1 && matches[0].status?.trim().toLowerCase()!=="archived") {
         await recordCandidates(ctx.config?.stateDir,org,matches);
@@ -674,6 +676,22 @@ async function refuseSecondPaperJob(ctx, courseId, tags, mode) {
         ].join("\n"));
     }
 }
+/** The same exam questions PDF for the same course: a new chat continues that job, it does not save 50 more drafts. */
+async function refuseSecondTopicJob(ctx, courseId, examPdf) {
+    for (const job of await topicJobsFor(ctx.config.stateDir, { courseId, examPdf })) {
+        const ids = Object.values(job.saved).map((q) => q.id);
+        if (!(await ctx.api.getTrees(ids)).length)
+            continue;
+        const sets = await setsForJob(ctx.config.stateDir, job.code);
+        const tests = sets.flatMap((set) => (set.tests ?? []).map((t) => t?.name)).filter(Boolean);
+        throw new UserFacingError([
+            `Not started. These exam questions already have job ${job.code} in this course, so a new job would save the topic's questions twice.`,
+            jobLine(job),
+            ...(tests.length ? [`Tests already made: ${tests.join(", ")}.`] : []),
+            `Call job_status with job_code "${job.code}" and continue it: save only what is missing, finish the reviews, then call create_tests. If everything is made, report that. Only if the reviewer asked for more questions, or for another topic, from the same PDF, call start_job again with again_reason: their request.`,
+        ].join("\n"));
+    }
+}
 /** start_job kind "paper": the paper (and its scheme) read, the details checked against the course, the mode clear. */
 async function startPaperJob(ctx, args) {
     if (!args.paper_pdf || !args.paper)
@@ -907,7 +925,7 @@ async function jobProgress(ctx, code) {
     };
 }
 export function createServer(getContext, updates) {
-    const server = new McpServer({ name: "rigorup", version: VERSION }, { instructions: MCP_ROUTING_INSTRUCTIONS });
+    const server = withArgumentHints(new McpServer({ name: "rigorup", version: VERSION }, { instructions: MCP_ROUTING_INSTRUCTIONS }));
     /** Every tool reply; the first one after a newer release is found also carries the update notice. */
     const runTool = (work) => run(getContext, work, () => updates?.takeNotice() ?? null);
     const testTool = (work) => runTool((ctx) => fileLock(ctx.config.stateDir, "test-creation.lock")(() => work(ctx)));
@@ -1043,9 +1061,12 @@ export function createServer(getContext, updates) {
     server.registerTool("get_course_tree", {
         title: "Get course topics",
         description: "Lists a course's modules, sub-modules and micro-modules with their ids. Put these ids in module_id, sub_module_id and micro_module_id.",
-        inputSchema: { course },
+        inputSchema: {
+            course,
+            topic: z.string().max(300).optional().describe("The topic exactly as the reviewer wrote it, even with missing spaces or mistakes: the reply names the module or sub-module it is."),
+        },
         annotations: { readOnlyHint: true, openWorldHint: true },
-    }, ({ course }) => runTool(async (ctx) => {
+    }, ({ course, topic }) => runTool(async (ctx) => {
         const tree = await ctx.api.getCourseTree(await resolveCourse(ctx, course));
         const subs = tree.modules.flatMap((m) => m.sub_modules);
         const micros = subs.flatMap((s) => s.micro_modules);
@@ -1053,6 +1074,7 @@ export function createServer(getContext, updates) {
             `Course: ${tree.course_name ?? "(no title)"} [${tree.course_id}]`,
             `${tree.modules.length} modules, ${subs.length} sub-modules, ${micros.length} micro-modules.`,
             `Full returned list: ${tree.modules.length} modules shown.`,
+            ...(topic?.trim() ? topicLines(tree, topic) : []),
             "",
         ];
         for (const m of tree.modules) {
@@ -1073,7 +1095,7 @@ export function createServer(getContext, updates) {
     }, ({ name }) => runTool(async (ctx) => {
         const org = await signedInOrg(ctx);
         const selector = parseCourseSelector(name);
-        const rows = await ctx.api.findCourses(org, selector.query);
+        const rows = await searchCourses(ctx.api, org, selector);
         // A name given with its status can identify one course among several: that one needs no further confirmation.
         const matches = selector.status && rows.length < 20 ? matchingCourses(rows, selector) : [];
         const exact = matches.length === 1 && matches[0].status?.trim().toLowerCase() !== "archived" ? matches[0] : null;
@@ -1513,7 +1535,7 @@ export function createServer(getContext, updates) {
             paper: paperSchema.optional().describe('kind "paper" (required): the paper\'s details from its cover page.'),
             mode: z.enum(["adapted", "exact"]).default("adapted").describe('kind "paper": "adapted" (default) or "exact" (only when the reviewer asked for an exact copy).'),
             exact_reason: z.string().max(500).optional().describe('mode "exact": the reviewer\'s request for an exact copy, in their words.'),
-            again_reason: z.string().max(500).optional().describe('kind "paper": only when the reviewer wants a paper that already has a job made a second time: their request, in their words.'),
+            again_reason: z.string().max(500).optional().describe('Only when the reviewer wants a paper or topic that already has a job made a second time: their request, in their words.'),
             count: z.number().int().min(1).max(500).default(50).describe("How many questions (default 50, the standard)."),
             easy: z.number().int().min(0).max(500).optional().describe("Only when the reviewer asks for another split: easy, medium and hard together, adding up to count."),
             medium: z.number().int().min(0).max(500).optional(),
@@ -1553,6 +1575,8 @@ export function createServer(getContext, updates) {
         await signedInOrg(ctx);
         const courseId = await resolveCourse(ctx, args.course);
         const courseTree = await ctx.api.getCourseTree(courseId);
+        if (!args.again_reason?.trim())
+            await refuseSecondTopicJob(ctx, courseId, examPdf);
         const job = await startJob(ctx.config.stateDir, { courseId, courseName: courseTree.course_name, plan, referencePdfs: pdfs,
             extra: { exam_image_count: { pdf: examPdf, detected: estimate.count, declared: args.exam_images ?? null, needs_review: true } } });
         return [

@@ -30,8 +30,8 @@ test("routing instructions distinguish RigorUp context, local files and observed
   assert.match(MCP_ROUTING_INSTRUCTIONS, /whoami/);
   assert.match(MCP_ROUTING_INSTRUCTIONS, /job_status/);
   assert.match(MCP_ROUTING_INSTRUCTIONS, /local files are not proof/i);
-  assert.match(skillMarkdown(), /course codes/i);
-  assert.match(skillMarkdown(), /unrelated platforms/i);
+  assert.match(skillMarkdown(), /a code such as \(9700\)/);
+  assert.match(skillMarkdown(), /Not for summaries[^\n]*local-only work or other platforms/);
   assert.ok(Buffer.byteLength(skillMarkdown()) < 24_000, "Antigravity must load the complete skill");
 });
 
@@ -57,7 +57,7 @@ test("whoami reports the running version and verifies requested course access", 
   await client.connect(b);
   try {
     const local = await client.callTool({ name: "whoami" });
-    assert.match(local.content[0].text, /0\.15\.0.*Local session only/);
+    assert.match(local.content[0].text, /0\.15\.1.*Local session only/);
     assert.equal(reads, 0);
     const verified = await client.callTool({ name: "whoami", arguments: { course: id } });
     assert.match(verified.content[0].text, /Course read verified/);

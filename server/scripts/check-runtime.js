@@ -33,4 +33,11 @@ function walk(dir) {
 }
 check(existsSync(join(root, "server/dist/cli.js")), "Missing CLI entrypoint");
 walk(join(root, "server/dist"));
+walk(join(root, "server/hooks"));
+// The host drops a rule with an unknown trigger, and a hook that fails, without a word: check both here.
+check(/^---\r?\ntrigger: always_on\r?\n/.test(readFileSync(join(root, "rules/rigorup.md"), "utf8")), "rules/rigorup.md must be always_on");
+const { command } = readJson("hooks.json")["rigorup-routing"].PreInvocation[0];
+const hook = spawnSync(process.execPath, command.split(" ").slice(1), { cwd: root, encoding: "utf8",
+  input: JSON.stringify({ invocationNum: 0, lastUserInput: "Cambridge IGCSE Biology (0610)(draft)\n/tmp/a.pdf exam questions\n/tmp/b.pdf revision notes" }) });
+check(hook.status === 0 && /whoami/.test(hook.stdout), "The routing hook did not answer");
 console.log(`RigorUp ${VERSION} runtime verified, ${checked} JavaScript files checked.`);

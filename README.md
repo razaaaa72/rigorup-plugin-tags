@@ -4,8 +4,12 @@ Create and review questions, make open-ended questions from past papers, build d
 with your own AI, then make Focused and Comprehensive tests.
 Works on Windows and Mac.
 
-This is the combined RigorUp plugin 0.15.0. One installation includes question authoring, paper imports,
+This is the combined RigorUp plugin 0.15.1. One installation includes question authoring, paper imports,
 diagnostic tests and read-only course QA.
+
+**0.15.1** starts by itself in Antigravity: a message with only the course, the topic and the PDFs is enough, with
+spelling mistakes and without the word RigorUp. Flashcards, summaries and study help stay ordinary requests. See
+[automatic activation](docs/automatic-activation.md).
 
 **0.15.0** carries a job through on its own: give it the course and the PDFs, and it stops only for what needs a
 person (a name that matches several courses, a missing PDF, an expert's approval of a generated photo, anything paid,

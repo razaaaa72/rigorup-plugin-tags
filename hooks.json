@@ -1,0 +1,23 @@
+{
+  "rigorup-routing": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./server/hooks/route.js",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "read_file|search_web",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./server/hooks/route.js",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

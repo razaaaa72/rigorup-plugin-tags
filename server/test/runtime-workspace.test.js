@@ -22,7 +22,7 @@ test("isolated workspace starts the local server with test-only configuration", 
     workspace = prepared.stdout.trim();
     const plugin = join(workspace, ".agents", "plugins", "rucheck");
     const manifest = JSON.parse(readFileSync(join(plugin, ".antigravity-plugin", "plugin.json"), "utf8"));
-    assert.equal(manifest.version, "0.15.0");
+    assert.equal(manifest.version, "0.15.1");
     const server = JSON.parse(readFileSync(join(workspace, ".agents", "mcp_config.json"), "utf8")).mcpServers.rigorup_authoring;
     assert.equal(server.env.RIGORUP_ENV, "test");
     assert.equal(server.env.RIGORUP_API_URL, "https://api.example.test");
@@ -31,7 +31,7 @@ test("isolated workspace starts the local server with test-only configuration", 
     client = new Client({ name: "workspace-test", version: "1" });
     await client.connect(new StdioClientTransport({ command: server.command, args: server.args,
       env: { PATH: process.env.PATH ?? "", HOME: fixture, ...server.env }, stderr: "pipe" }));
-    assert.equal(client.getServerVersion().version, "0.15.0");
+    assert.equal(client.getServerVersion().version, "0.15.1");
     const tools=(await client.listTools()).tools;
     assert.ok(tools.some(t=>t.name==="upload_picture_candidate"));
     assert.ok(tools.some(t=>t.name==="save_question_trees"));

@@ -6,6 +6,8 @@ import { UserFacingError } from "../errors.js";
 
 const file = dir => join(dir, "course-selection.json");
 const normalize = value => String(value ?? "").trim().toLowerCase().replace(/\s+/g," ");
+/** Letters and digits only, in any script: "Biology No Tier (9700)" and "biologyNoTier 9700" are the same name. */
+const squash = value => String(value ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu,"");
 const fields = new Set(["title","board","qualification","tier","status","code","id"]);
 
 /** A course name, with the status people paste after it from a course list, e.g. "... (9700)(draft)". */
@@ -29,10 +31,17 @@ export function parseCourseSelector(input) {
         throw new UserFacingError("Include an exact course title, syllabus code or ID.");
     return {...selector,query:selector.title??selector.code??selector.id};
 }
+/** Searches by the words of the name; when joined words find nothing, by its syllabus code. */
+export async function searchCourses(api,org,selector) {
+    const rows=await api.findCourses(org,selector.query);
+    const code=/\(([a-z]{0,4}\d[a-z0-9]{1,5})\)|\b(\d{4})\b/i.exec(selector.query);
+    if(rows.length || !code || selector.id) return rows;
+    return api.findCourses(org,code[1]??code[2]);
+}
 export function matchingCourses(rows,selector) {
     const title=selector.explicit?selector.title:selector.query;
     return rows.filter(row=>{
-        if(title && normalize(row.title)!==normalize(title)) return false;
+        if(title && normalize(row.title)!==normalize(title) && squash(row.title)!==squash(title)) return false;
         for(const key of ["board","qualification","tier","status"])
             if(selector[key] && normalize(row[key])!==normalize(selector[key])) return false;
         if(selector.id && normalize(row.id)!==normalize(selector.id)) return false;

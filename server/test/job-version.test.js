@@ -33,6 +33,8 @@ test("a job from an earlier compatible release continues, and keeps the version 
       delete data.jobs[0].started_version;
       await writeFile(file, JSON.stringify(data));
     };
+    await write("0.15.0");
+    assert.equal((await findJob(dir, job.code)).code, job.code);
     await write("0.14.0");
     const resumed = await findJob(dir, job.code);
     await saveJob(dir, resumed);

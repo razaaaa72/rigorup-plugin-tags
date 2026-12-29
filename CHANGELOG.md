@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.15.1
+
+A course, a topic and its PDFs now start the RigorUp work in Antigravity, without a verb and without the word RigorUp. In 0.15.0 the same message could be answered with a web summary.
+
+- The routing rule is always loaded (`trigger: always_on`). Before, Antigravity showed the model only its one-line description, and Claude Opus 4.5 never opened it.
+- A plugin hook (`hooks.json`, `server/hooks/route.js`) recognises such a message before the model first answers and adds the first steps with their exact arguments. It copes with missing spaces, spelling mistakes, quotes, spaces in paths, Windows and macOS paths and several PDFs on a line. It works for every model, reads only the message, and sends nothing anywhere.
+- In a RigorUp request, the host's own file reader and automatic web search are turned back to `read_pdf`.
+- Flashcards, summaries, explanations, study help, local-only work and "do not upload" stay ordinary requests. When such a message names a course or a PDF, the hook tells the model that it is not a RigorUp request.
+- `get_course_tree` takes the `topic` as the reviewer wrote it and names the sub-module it is. A misspelt topic is offered, an unknown one is never guessed.
+- A course name is found whatever its spacing or capitals. Equal matches and archived courses still need the reviewer.
+- A wrong argument name is answered with the right ones, and a "corrected" file name with the real file.
+- A second topic job from the same exam questions PDF is refused and the existing job named, as paper jobs already did. `again_reason` starts another on request.
+- Jobs started in 0.14.0 and 0.15.0 continue.
+
 ## 0.15.0
 
 The problems met in real 0.14.0 jobs, fixed in the plugin so that nobody has to explain them in chat.

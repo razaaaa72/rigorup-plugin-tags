@@ -16,7 +16,7 @@ import { featureCount, REFERENCE_SHARE } from "./quality.js";
  * (question_import.derived_id): a retry after an error or a time-out updates the draft instead of copying it.
  */
 const FILE = "jobs.json";
-export const JOB_VERSION = "0.15.0";
+export const JOB_VERSION = "0.15.1";
 /** The first release whose job records this one can continue. Raise it only when the record format changes. */
 const OLDEST_JOB_VERSION = "0.14.0";
 const versionParts = (version) => /^(\d+)\.(\d+)\.(\d+)$/.exec(String(version ?? ""))?.slice(1).map(Number) ?? null;
@@ -133,6 +133,12 @@ export async function paperJobsFor(stateDir, { courseId, paper, mode }) {
     if (matches.some(j => !continues(j.plugin_version)))
         throw new UserFacingError("A matching paper job belongs to another or unverified plugin version. Preserve it and verify the original version before continuing.");
     return matches;
+}
+/** The jobs of one course made from the same exam questions PDF that saved something and can continue, newest first. */
+export async function topicJobsFor(stateDir, { courseId, examPdf }) {
+    return (await readAll(stateDir))
+        .filter((j) => j.kind === "new_mcqs" && j.course_id === courseId && j.exam_image_count?.pdf === examPdf && Object.keys(j.saved ?? {}).length && continues(j.plugin_version))
+        .reverse();
 }
 /** Writes the job back (a newer copy of the same code replaces the older). */
 export async function saveJob(stateDir, job) {

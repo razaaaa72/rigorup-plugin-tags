@@ -14,7 +14,7 @@ const writeJson = (path, data) => {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
 };
-for (const relative of ["plugin.json", ".antigravity-plugin/plugin.json", "skills", "rules", "server/package.json", "server/dist"]) {
+for (const relative of ["plugin.json", ".antigravity-plugin/plugin.json", "skills", "rules", "hooks.json", "server/package.json", "server/dist", "server/hooks"]) {
   mkdirSync(dirname(join(plugin, relative)), { recursive: true });
   cpSync(join(root, relative), join(plugin, relative), { recursive: true });
 }

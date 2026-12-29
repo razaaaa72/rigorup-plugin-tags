@@ -283,7 +283,7 @@ test("Biology 9700 archived course workflow uses real MCP calls and reports only
     const call = async (name, args) => client.callTool({ name, arguments: args });
     try {
         assert.match(client.getInstructions(), /question server.*advertises whoami, read_pdf and create_tests/i);
-        assert.match(text(await call("whoami", {})), /0\.15\.0/);
+        assert.match(text(await call("whoami", {})), /0\.15\.1/);
         assert.match(text(await call("find_course", { name: courseName })), /Biology No Tier \(9700\)\(archived\)/);
         assert.match(text(await call("get_course_tree", { course: COURSE })), /Experiments/);
         assert.ok(!(await call("workflow_guide", { workflow: "topic" })).isError);

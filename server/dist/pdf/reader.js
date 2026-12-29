@@ -1,6 +1,6 @@
-import { stat, readFile } from "node:fs/promises";
+import { readdir, stat, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { createCanvas } from "@napi-rs/canvas";
 import { UserFacingError } from "../errors.js";
 /** A PDF bigger than this is refused (a module PDF or past paper is a few MB). */
@@ -34,6 +34,13 @@ export function normalisePdfPath(input) {
         throw new UserFacingError("Only .pdf files can be read.");
     return resolve(path);
 }
+/** A model often "corrects" the spacing of a file name. The file is named in the error, never opened instead. */
+async function sameNamedPdf(path) {
+    const plain = (name) => name.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+    const names = await readdir(dirname(path)).catch(() => []);
+    const same = names.filter((name) => extname(name).toLowerCase() === ".pdf" && plain(name) === plain(basename(path)));
+    return same.length === 1 ? join(dirname(path), same[0]) : null;
+}
 /** The last few opened PDFs, so reading page by page does not re-parse the file. */
 const cache = new Map();
 const CACHE_SIZE = 3;
@@ -44,7 +51,8 @@ async function openPdf(input) {
         info = await stat(path);
     }
     catch {
-        throw new UserFacingError(`No PDF found at ${path}.`);
+        const meant = await sameNamedPdf(path);
+        throw new UserFacingError(`No PDF found at ${path}.${meant ? ` The folder has a file whose name differs only in spaces, capitals or punctuation. If that is the file the reviewer gave, send its path exactly: ${meant}` : " Send the path exactly as the reviewer wrote it, spaces and spelling included."}`);
     }
     if (!info.isFile())
         throw new UserFacingError(`${path} is not a file.`);
