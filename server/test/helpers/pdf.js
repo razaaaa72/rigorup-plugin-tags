@@ -43,3 +43,14 @@ export function writePdf(name, pages) {
     writeFileSync(path, pdfBytes(pages));
     return path;
 }
+
+/** A one-page PDF covered by grey bands from dark to light: continuous tones, as in a shaded diagram or a photograph. */
+export function pdfWithGradient() {
+    const plain = pdfBytes([["x"]]).toString("latin1");
+    const bands = Array.from({ length: 60 }, (_, i) => `${(0.1 + i / 75).toFixed(3)} g ${i * 10} 0 10 842 re f`).join("\n");
+    const stream = `<< /Length ${bands.length} >>\nstream\n${bands}\nendstream`;
+    const path = join(mkdtempSync(join(tmpdir(), "rigorup-pdf-")), "shaded.pdf");
+    // Offsets move; PDF readers rebuild the table when the declared one does not fit.
+    writeFileSync(path, Buffer.from(plain.replace(/<< \/Length \d+ >>\nstream[\s\S]*?endstream/, stream), "latin1"));
+    return path;
+}

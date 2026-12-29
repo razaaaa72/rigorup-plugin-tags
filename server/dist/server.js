@@ -7,22 +7,25 @@ import { SignedOutError, UserFacingError } from "./errors.js";
 import { createQuestionsPrompt, diagnosticPrompt, fixQuestionPrompt, importExamPrompt, MCP_ROUTING_INSTRUCTIONS, QUESTION_RULES, REVIEW_RULES, SYLLABUS_RULES, TEST_RULES } from "./guidance.js";
 import { cropPdf, MAX_PAGES_TEXT_ONLY, MAX_PAGES_WITH_IMAGES, readPdf } from "./pdf/reader.js";
 import { drawPicture, MAX_SVG_LENGTH } from "./pictures/draw.js";
-import { generateSimilarPicture } from "./pictures/generate.js";
-import { explanationSheet, findReview, judge, picturePreview, pictureLinks, questionVersion, recordReview, reopenExplanationReview, REVIEW_PAGE, REVIEW_TYPES, reviewSheet, reviewState, reviewSummary, syllabusCount, voidReviews, writtenParts, writtenSheet } from "./questions/review.js";
+import { registerImageTools, generateReference } from "./pictures/tools.js";
+import { assertDrawingKind, classifyReference, REFERENCE_KINDS, rasterEvidence } from "./pictures/workflow.js";
+import { approvalProblems, registerPicture } from "./pictures/approval.js";
+import { registerPictureRequests } from "./pictures/requests.js";
+import { explanationSheet, findReview, judge, picturePreview, pictureLinks, questionVersion, recordReview, reopenExplanationReview, REVIEW_PAGE, REVIEW_TYPES, reviewReference, reviewSheet, reviewState, reviewSummary, setReviewReference, syllabusCount, voidReviews, writtenParts, writtenSheet } from "./questions/review.js";
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
 import { addTests, findSets, recordSet, repairSetClassifications, setKind, setPendingTest, setsForJob } from "./questions/sets.js";
 import { diagnosticEvidence, diagnosticPlan, diagnosticProblems, diagnosticSetProblems, DIAGNOSTIC_MINUTES } from "./questions/diagnostics.js";
 import { contentSimilarity, courseMap, distributionLine, duplicateProblems, explanationProblems, fingerprint, hasPicture, hasTable, literalNewlineProblems, mappingProblems, microModuleProblems, mathsProblems, questionExplanation, rowTextProblems, treeExplanationProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
 import { capacityProblems, findJob, jobLine, jobOfQuestion, jobPlan, jobState, paperJobsFor, paperLine, paperState, planText, saveJob, startJob } from "./questions/jobs.js";
-import { checkReference, comparable, examImageEstimate, isMcqPaper, isPastPaper, pageText, pdfKey, questionNumberFromText, recordRead, findSource } from "./questions/sources.js";
+import { checkReference, comparable, countPictureQuestions, examImageEstimate, isMcqPaper, isPastPaper, pageText, pdfKey, questionNumberFromText, recordRead, findSource } from "./questions/sources.js";
 import { compactNumbers, inventoryProblems, labelTokens, paperTypeProblems, questionNumber, sameTreeIdentity, schemeProblems, schemeTextVerified, showLabel, structureProblems, visualTags } from "./questions/papers.js";
 import { courseCodeCheck, courseCodes } from "./questions/syllabus.js";
-import { recordCandidates, checkCourseConfirmation } from "./questions/course-selection.js";
+import { recordCandidates, checkCourseConfirmation, parseCourseSelector, matchingCourses } from "./questions/course-selection.js";
 import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questions/tags.js";
 import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, paperChoiceVariants, pastPaperName, chooseFocused, testRow, topicNode } from "./questions/tests.js";
 import { registerQaTools } from "./qa/tools.js";
 import { AUDIT_RULES, SERVER_INSTRUCTIONS as QA_SERVER_INSTRUCTIONS } from "./qa/guidance.js";
-export const VERSION = "0.14.0";
+export const VERSION = "0.15.0";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -36,34 +39,40 @@ export function courseLine(c) {
  * A course from its link, id or exact name. Ambiguous or partial names require confirmation.
  */
 export async function resolveCourse(ctx, input) {
-    const id = idIn(input);
+    const selector=parseCourseSelector(input);
+    const id = idIn(selector.explicit ? selector.id ?? "" : input);
+    if(selector.id && !id) throw new UserFacingError("Provide a valid course ID.");
     if (id) {
-        if ((input.match(new RegExp(UUID.source, "gi")) ?? []).length !== 1)
+        if ((String(selector.explicit ? selector.id : input).match(new RegExp(UUID.source, "gi")) ?? []).length !== 1)
             throw new UserFacingError("Provide one confirmed course ID or link.");
         const org = await signedInOrg(ctx);
+        if(selector.explicit && !ctx.api.getCourseById)
+            throw new UserFacingError("Course details cannot be verified for this selector.");
         if (ctx.api.getCourseById) {
             const row = await ctx.api.getCourseById(org, id);
             if (!row || row.id.toLowerCase() !== id || !row.title?.trim())
                 throw new UserFacingError("The course ID could not be verified for this organisation.");
+            if(selector.explicit && !matchingCourses([row],selector).length)
+                throw new UserFacingError("The course ID does not match the supplied course details.");
             await recordCandidates(ctx.config?.stateDir, org, [row]);
         }
         await checkCourseConfirmation(ctx.config?.stateDir, org, id);
         return id;
     }
     const org = await signedInOrg(ctx);
-    const rows = await ctx.api.findCourses(org, input);
-    await recordCandidates(ctx.config?.stateDir, org, rows);
-    const wanted = input.trim().toLowerCase();
-    if (rows.length === 1 && rows[0].title?.trim().toLowerCase() === wanted &&
-        rows[0].status?.trim().toLowerCase() !== "archived") {
-        await checkCourseConfirmation(ctx.config?.stateDir, org, rows[0].id.toLowerCase());
-        return rows[0].id;
+    const rows = await ctx.api.findCourses(org, selector.query);
+    const matches=matchingCourses(rows,selector);
+    if(rows.length<20 && matches.length===1 && matches[0].status?.trim().toLowerCase()!=="archived") {
+        await recordCandidates(ctx.config?.stateDir,org,matches);
+        await checkCourseConfirmation(ctx.config?.stateDir, org, matches[0].id.toLowerCase());
+        return matches[0].id;
     }
+    await recordCandidates(ctx.config?.stateDir, org, rows);
     if (!rows.length)
         throw new UserFacingError(`No course of this account's school has a title with "${input.trim().slice(0, 100)}". Check the name, or paste the course link from the Teacher dashboard.`);
     throw new UserFacingError([`${rows.length}${rows.length === 20 ? "+" : ""} courses match "${input.trim().slice(0, 100)}". Ask the reviewer to confirm the exact title, board, qualification, tier, status and ID, then send the confirmed ID:`, ...rows.map(courseLine)].join("\n"));
 }
-const course = z.string().min(1).max(2000).describe("Course name (as on the Teacher dashboard), link or id.");
+const course = z.string().min(1).max(2000).describe("Course name exactly as the reviewer wrote it (a status after it, such as (draft), is understood), link or id.");
 const pdfPath = z.string().min(1).max(2000).describe("Full path of the PDF on this computer, e.g. C:\\Users\\me\\Downloads\\paper.pdf");
 /** The backend checks every field; these descriptions steer the AI towards a first-time pass. */
 const rowSchema = z
@@ -80,7 +89,7 @@ const rowSchema = z
     sub_module_id: z.string().optional(),
     micro_module_id: z.string().optional().describe("Required on every question: the micro-module it tests, from get_course_tree."),
     tags_jsonb: z.array(z.string()).optional().describe("Leave out: the server sets every question's tags."),
-    image_url: z.string().optional().describe("A link returned by crop_pdf_picture, draw_picture or generate_similar_picture."),
+    image_url: z.string().optional().describe("A link returned by crop_pdf_picture, draw_picture or upload_picture_candidate."),
     passage_key: z.string().optional().describe("Key of the passage in passages that this question uses."),
     syllabus_point: z.string().max(600).optional().describe('New questions (source ai_generated) only, and required there: the syllabus statement the question tests, quoted from the syllabus PDF with its section number when you have it, e.g. "1.1 Experiments: laboratory experiments". Kept for the review; not saved in Rigorup.'),
     reference: z
@@ -255,7 +264,8 @@ async function run(getContext, work, notice) {
         if (typeof out === "string")
             return { content: [{ type: "text", text: `${header}\n\n${out}` }] };
         if (out.structuredContent)
-            return { content: [{ type: "text", text: `${header}\n\n${out.text}` }], structuredContent: out.structuredContent };
+            return { content: [{ type: "text", text: `${header}\n\n${out.text}` },
+                ...(out.images ?? []).map(i => ({type:"image",data:i.data.toString("base64"),mimeType:i.mimeType}))], structuredContent: out.structuredContent };
         return {
             content: [
                 { type: "text", text: `${header}\n\n${out.text}` },
@@ -505,7 +515,27 @@ function fixProblems(current, args, paperJob = null) {
     }
     return out;
 }
-/** Refresh cached job totals from the stored questions. Changed content loses its reference verification. */
+/** The reference a job's question was saved with; before 0.15.0 only its review kept it. */
+async function savedReference(ctx, entry) {
+    const ref = entry?.reference ?? await reviewReference(ctx.config.stateDir, entry?.id);
+    return ref ? { pdf: ref.pdf, page: ref.page, question: ref.question, quote: ref.quote } : null;
+}
+/**
+ * Checks in the PDF the references that do not count: of questions changed since, or refused by an earlier release's
+ * check. One counts only when its quote is found under its question. Whether the question mirrors it is judged in the review.
+ */
+async function recheckReferences(ctx, job) {
+    if (job.kind === "diagnostic") return;
+    for (const saved of Object.values(job.saved ?? {})) {
+        if (saved.reference_verified) continue;
+        const reference = await savedReference(ctx, saved);
+        if (!reference) continue;
+        const checked = await checkReference(ctx.config.stateDir, reference, job.reference_pdfs ?? []);
+        saved.reference = reference;
+        saved.verified = saved.reference_verified = checked.verified === true;
+    }
+}
+/** Refresh cached job totals from the stored questions; a changed question's reference is checked again. */
 async function refreshJob(ctx, job) {
     const entries = Object.entries(job.saved ?? {});
     const trees = await ctx.api.getTrees(entries.map(([, q]) => q.id));
@@ -534,6 +564,7 @@ async function refreshJob(ctx, job) {
             saved.table = visualTags(tree).includes("table");
         }
     }
+    await recheckReferences(ctx, job);
     await saveJob(ctx.config.stateDir, job);
     return job;
 }
@@ -888,6 +919,8 @@ export function createServer(getContext, updates) {
         });
         return result.isError || !data ? result : { ...result, structuredContent: data };
     };
+    registerImageTools(server, runTool);
+    registerPictureRequests(server, runTool);
     let activeLogin = null;
     let activeGeminiSetup = null;
     server.registerTool("sign_in", {
@@ -1035,12 +1068,19 @@ export function createServer(getContext, updates) {
     server.registerTool("find_course", {
         title: "Find a course by name",
         description: "Lists the courses of the reviewer's school whose title has every word given, with their ids. Other tools also take the course name directly; use this when the reviewer is unsure of the exact name.",
-        inputSchema: { name: z.string().min(1).max(200).describe('Part of the course title, e.g. "IGCSE Biology".') },
+        inputSchema: { name: z.string().min(1).max(200).describe('Part of the course title, e.g. "IGCSE Biology". When the reviewer wrote the full name, send it exactly as written, with its status if given, e.g. "... Biology (0610)(draft)".') },
         annotations: { readOnlyHint: true, openWorldHint: true },
     }, ({ name }) => runTool(async (ctx) => {
         const org = await signedInOrg(ctx);
-        const rows = await ctx.api.findCourses(org, name);
-        await recordCandidates(ctx.config?.stateDir, org, rows);
+        const selector = parseCourseSelector(name);
+        const rows = await ctx.api.findCourses(org, selector.query);
+        // A name given with its status can identify one course among several: that one needs no further confirmation.
+        const matches = selector.status && rows.length < 20 ? matchingCourses(rows, selector) : [];
+        const exact = matches.length === 1 && matches[0].status?.trim().toLowerCase() !== "archived" ? matches[0] : null;
+        await recordCandidates(ctx.config?.stateDir, org, rows.filter((row) => row !== exact));
+        if (exact)
+            return ["Exact match for the name and status given. Use this course and its id:", courseLine(exact),
+                ...(rows.length > 1 ? ["Other courses with these words, not chosen:", ...rows.filter((row) => row !== exact).map(courseLine)] : [])].join("\n");
         if (!rows.length)
             return `No course of this account's school has a title with "${name.trim()}". Try fewer words.`;
         return [`${rows.length}${rows.length === 20 ? "+ (first 20)" : ""} courses:`, ...rows.map(courseLine)].join("\n");
@@ -1097,6 +1137,8 @@ export function createServer(getContext, updates) {
                 .max(500)
                 .optional(),
             tree: treeNode.optional().describe("The whole edited tree, ids kept. Only for shape or picture changes."),
+            reference: z.object({ pdf: z.string().max(2000).optional(), page: z.number().int().min(1), question: z.string().min(1).max(40), quote: z.string().min(1).max(400) })
+                .optional().describe("Leave out to keep the question's reference: it is checked again and still counts. Send {pdf, page, question, quote} only when the changed question now mirrors another reference question of the job's PDFs."),
         },
         annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
@@ -1131,6 +1173,27 @@ export function createServer(getContext, updates) {
         }
         if (problems.length)
             throw new UserFacingError(`Not saved. Fix these first (Quality Standards), then send the fix again:\n${problems.slice(0, 60).map((p) => `- ${p}`).join("\n")}`);
+        const proposed=args.tree ?? structuredClone(current);
+        if(args.parts) {
+            const changes=new Map(args.parts.map(p=>[p.id,p]));
+            const apply=n=>{ if(!n || typeof n!=='object') return; if(changes.has(n.id)) Object.assign(n,changes.get(n.id));
+                if(Array.isArray(n.parts)) n.parts.forEach(apply); };
+            apply(proposed);
+        }
+        let newReference = null;
+        if (args.reference) {
+            if (!job || job.kind === "diagnostic")
+                throw new UserFacingError("Not saved. reference is only for a question saved in a topic or paper job on this computer.");
+            const checked = await checkReference(ctx.config.stateDir, { ...args.reference, pdf: args.reference.pdf ?? job.reference_pdfs?.[0] }, job.reference_pdfs ?? []);
+            const key = Object.entries(job.saved).find(([, q]) => q.id === (current.id ?? id))?.[0];
+            if (checked.problem || (job.kind === "paper" && questionNumberFromText(args.reference.question) !== key))
+                throw new UserFacingError(`Not saved. Fix the reference first: ${checked.problem ?? `an adapted question mirrors its own paper question (${key}).`}`);
+            newReference = { ...checked.ref, verified: checked.verified };
+        }
+        const invalidPictures=pictureProblems(proposed,ctx.config.supabaseUrl,'tree');
+        if(invalidPictures.length) throw new UserFacingError('Not saved. Fix these pictures first:\n'+invalidPictures.join('\n'));
+        const approvals=await approvalProblems(ctx.config.stateDir,proposed,current);
+        if(approvals.length) throw new UserFacingError('Not saved. '+approvals.join(' '));
         let outcome;
         if (args.parts) {
             outcome = await ctx.api.editParts(id, { if_updated_at: args.if_updated_at, parts: args.parts });
@@ -1151,6 +1214,7 @@ export function createServer(getContext, updates) {
             // A changed question is reviewed again: its earlier verdicts no longer count.
             const rootId = current.id ?? id;
             const voided = await voidReviews(ctx.config.stateDir, rootId);
+            let referenceLine = null;
             if (job) {
                 const entry = Object.values(job.saved).find((q) => q.id === rootId);
                 if (entry) {
@@ -1158,11 +1222,22 @@ export function createServer(getContext, updates) {
                     entry.reference_verified = false;
                     if (entry.diagnostic) entry.diagnostic.verified = false;
                     if (job.kind === "paper") entry.scheme_verified = false;
+                    entry.validation_version = null;
+                    if (newReference) {
+                        entry.reference = newReference;
+                        await setReviewReference(ctx.config.stateDir, rootId, newReference);
+                    }
                 }
                 await refreshJob(ctx, job);
+                if (entry && job.kind !== "diagnostic" && !(job.kind === "paper" && job.mode === "exact"))
+                    referenceLine = entry.reference_verified
+                        ? "Its reference was checked in the PDF again and still counts. The repeated review judges whether the changed question mirrors it."
+                        : "It has no verified reference that counts towards the job. If it mirrors a reference question, call fix_question again with reference {pdf, page, question, quote}.";
             }
             if (voided.length)
                 out.push("", "Review again:", ...voidedLines(voided));
+            if (referenceLine)
+                out.push("", referenceLine);
             if (unassigned)
                 out.push("", "It still has no micro-module, and every question must have one: call get_question, then fix_question with the whole tree and its micro_module_id (from get_course_tree).");
             out.push("", "Call get_question again before another fix: updated_at has changed.");
@@ -1214,6 +1289,7 @@ export function createServer(getContext, updates) {
         if (!args.upload)
             return { text: `Preview of page ${args.page} (${size}). Nothing uploaded. Call again with upload true when the box is right.`, images: preview };
         const url = await ctx.api.uploadPicture(crop.png);
+        await registerPicture(ctx.config.stateDir,url);
         return { text: `Uploaded the picture from page ${args.page} (${size}).\nLink: ${url}\nCheck the preview below; if the box is wrong, crop again and use the new link.`, images: preview };
     }));
     server.registerTool("draw_picture", {
@@ -1221,11 +1297,26 @@ export function createServer(getContext, updates) {
         description: 'Draws a line graph, bar chart or simple line diagram for a new question (never for a question copied from a paper: crop those) and uploads it to Rigorup, returning the link for image_url. layout "single": one picture. layout "four": four pictures in one, which the tool labels Image 1 to Image 4, for a question whose options are "Image 1" to "Image 4". The code refuses a picture that is blank, has the wrong number of panels, has two panels that look the same, has a value outside its axes, or has text too small or overlapping; nothing is uploaded then. Check the returned preview by eye before using the link.',
         inputSchema: {
             layout: z.enum(["single", "four"]).describe('"single": one picture. "four": four pictures labelled Image 1 to Image 4.'),
+            reference_kind: z.enum(REFERENCE_KINDS).optional().describe("For a reference-based drawing, identify the source kind. Photos and unknown references are refused."),
+            reference_crop:z.object({path:pdfPath,page:z.number().int().min(1),
+                box:z.object({left:z.number().min(0).max(1),top:z.number().min(0).max(1),right:z.number().min(0).max(1),bottom:z.number().min(0).max(1)})}).optional()
+                .describe("For adapted figures, supply the source crop so continuous-tone images can be checked."),
             panels: z.array(panelSchema).min(1).max(4).describe('The picture ("single": 1) or the four pictures in Image 1 to Image 4 order ("four": 4).'),
+            crop_shows: z.string().min(10).max(500).optional().describe('What you see in the reference crop, after looking at it, e.g. "a shaded line diagram of a heart with ruled outlines". Needed when the source has shading. A photograph, micrograph or specimen is never redrawn.'),
             upload: z.boolean().default(true).describe("false: only show the preview, to check it first."),
         },
         annotations: { openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
+        assertDrawingKind(args.reference_kind);
+        if (args.reference_crop) {
+            if (!args.reference_kind) throw new UserFacingError("Identify the reference kind before drawing.");
+            const {path,page,box}=args.reference_crop;
+            const crop=await cropPdf(path,page,box);
+            // Shading alone does not make a photograph: the description of the crop decides.
+            const lineDrawing = args.crop_shows && classifyReference(args.crop_shows, args.reference_kind).method === "draw";
+            if (!lineDrawing && (await rasterEvidence(crop.png)).continuous_tone)
+                throw new UserFacingError("The source has continuous tones. Look at the crop: if it is a shaded line diagram or graph, call again with crop_shows saying what you see. If it is a photograph, micrograph or specimen, use the reference picture workflow instead.");
+        }
         const drawn = await drawPicture(args.layout, args.panels);
         const what = args.layout === "four" ? "four pictures in one, labelled Image 1 to Image 4" : "one picture";
         const head = `${what} (${drawn.width}×${drawn.height} px). Checked in code: ${drawn.checks.join(", ")}.`;
@@ -1233,43 +1324,30 @@ export function createServer(getContext, updates) {
         if (!args.upload)
             return { text: `Preview only: ${head} Nothing uploaded. Call again with upload true when it is right.`, images: preview };
         const url = await ctx.api.uploadPicture(drawn.png);
+        await registerPicture(ctx.config.stateDir,url);
         const use = args.layout === "four"
             ? 'Use it as image_url, with the options exactly "Image 1", "Image 2", "Image 3", "Image 4" in that order.\nNow check the preview below yourself: exactly one image answers the question; each other image is wrong for a reason you can name; every label, number and unit is readable and right.'
             : "Use it as image_url.\nNow check the preview below yourself: it shows what the question needs, the correct option follows from it, and every label, number and unit is readable and right.";
         return { text: `Drew ${head}\nLink: ${url}\n${use} If anything is wrong, draw again and use only the new link.`, images: preview };
     }));
     server.registerTool("generate_similar_picture", {
-        title: "Generate a similar educational image",
-        description: "Generates a realistic, original image from a crop of a local PDF using Google's Gemini image-generation API. Use for photographic figures, photomicrographs, specimens and realistic apparatus in adapted questions. Never use it for exact copies, graphs or simple diagrams. The selected crop is sent to Google and API charges may apply. Ask the reviewer for explicit approval before calling, then set confirmed_google_processing to true. Check both previews. Do not save the question if the generated image changes or obscures an assessed feature.",
-        inputSchema: {
-            path: pdfPath.describe("The local source question-paper PDF. A crop from this page will be sent to Google Gemini after approval."),
-            page: z.number().int().min(1),
-            box: z.object({ left: z.number().min(0).max(1), top: z.number().min(0).max(1), right: z.number().min(0).max(1), bottom: z.number().min(0).max(1) }).describe("The visual crop in fractions of the page, from the top-left corner."),
-            visual_brief: z.string().min(20).max(1500).describe("Describe the original but visibly different educational image needed, including the subject and the assessed feature to preserve."),
-            confirmed_google_processing: z.boolean().describe("Set true only after the reviewer explicitly approves sending this source crop to Google Gemini. Google charges may apply."),
-            upload: z.boolean().default(true).describe("false: show source and generated previews without uploading the generated image to Rigorup. The Google generation call still occurs and may incur charges."),
-        },
-        annotations: { openWorldHint: true },
-    }, (args) => runTool(async (ctx) => {
-        if (!args.confirmed_google_processing)
-            throw new UserFacingError("Before image generation, ask the reviewer to explicitly confirm sending this PDF crop to Google Gemini. No image was sent or uploaded.");
-        const apiKey = ctx.config.geminiApiKey || await ctx.geminiKeyStore?.load();
-        if (!apiKey)
-            throw new UserFacingError("Realistic image generation is not configured. Call configure_image_generation to save a Google key securely, or set GEMINI_API_KEY in the MCP server environment. No image was sent or uploaded.");
-        const source = await cropPdf(args.path, args.page, args.box);
-        const generated = await generateSimilarPicture({
-            sourcePng: source.png,
-            visualBrief: args.visual_brief,
-            apiKey,
-            model: ctx.config.geminiImageModel,
-            fetchImpl: ctx.googleFetch ?? fetch,
-        });
-        const preview = [{ data: source.preview, mimeType: "image/png" }, { data: generated.preview, mimeType: "image/png" }];
-        const head = `Generated a distinct ${generated.width}×${generated.height} px image from the PDF crop. Preview 1 is the source crop. Preview 2 is the generated image. Compare the scientific features before saving.`;
-        if (!args.upload)
-            return { text: `${head}\nNothing uploaded to Rigorup. Google processing may still incur charges.`, images: preview };
-        const url = await ctx.api.uploadPicture(generated.png);
-        return { text: `${head}\nLink: ${url}\nThe generated image is not a verified scientific answer. If a relevant feature is wrong or unclear, do not save the question and report it for human review.`, images: preview };
+        title: "Generate a similar educational image with Google",
+        description: "Legacy Google image route. Requires explicit approval to send the crop to Google. Returns local previews and a candidate ID. Review and upload with the separate candidate tools.",
+        inputSchema: {...{
+            path:pdfPath, page:z.number().int().min(1),
+            box:z.object({left:z.number().min(0).max(1),top:z.number().min(0).max(1),right:z.number().min(0).max(1),bottom:z.number().min(0).max(1)}),
+            visual_brief:z.string().min(20).max(1500),
+            confirmed_google_processing:z.boolean(),
+            reference_kind:z.enum(REFERENCE_KINDS).default("photograph"),
+            upload:z.boolean().default(false).describe("Direct upload is disabled. Review the saved candidate and use upload_picture_candidate.")
+        }},
+        annotations:{openWorldHint:true}
+    }, args=>runTool(async ctx=>{
+        if (args.upload) throw new UserFacingError("Direct upload is disabled. Generate a preview, review it, then use upload_picture_candidate.");
+        if (!args.confirmed_google_processing) throw new UserFacingError("Ask the reviewer to explicitly confirm sending this PDF crop to Google. Nothing was sent.");
+        const out=await generateReference(ctx,{...args,confirmed_external_processing:true},"google");
+        out.text="Preview only. Nothing uploaded. Review both images before upload.\n"+out.text;
+        return out;
     }));
     server.registerTool("start_diagnostic_job", {
         title: "Start a diagnostic test",
@@ -1488,7 +1566,7 @@ export function createServer(getContext, updates) {
     }));
     server.registerTool("record_exam_image_count", {
         title: "Record the exam paper's picture-question count",
-        description: "After visually inspecting every page of the exam questions PDF, record which question numbers use pictures on each page. Count each question once even if it has several pictures. Leave uncertain counts unconfirmed for a person to review.",
+        description: "After visually inspecting every page of the exam questions PDF, list for every page the printed numbers of the questions that use a picture there (an empty list for a page without any). List the numbers as printed: numbering may restart in each section (Easy, Medium, Hard), and the server then counts the same number as different questions. A question that runs over several pages counts once. Leave uncertain counts unconfirmed for a person to review.",
         inputSchema: {
             job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i),
             pages: z.array(z.object({
@@ -1507,20 +1585,24 @@ export function createServer(getContext, updates) {
         if (!source || source.visual_pages?.length !== source.page_count)
             throw new UserFacingError("Read every page of the exam questions PDF with images true before recording its picture count.");
         const pages = new Set(args.pages.map((p) => p.page));
-        if (pages.size !== source.page_count || args.pages.length !== source.page_count ||
-            Array.from({ length: source.page_count }, (_, i) => i + 1).some((p) => !pages.has(p)))
-            throw new UserFacingError("Record every page exactly once, including pages with no picture questions.");
-        const questions = new Set(args.pages.flatMap((p) => p.questions));
+        const missing = Array.from({ length: source.page_count }, (_, i) => i + 1).filter((p) => !pages.has(p));
+        if (missing.length || pages.size !== source.page_count || args.pages.length !== source.page_count)
+            throw new UserFacingError(`Record every page exactly once, 1 to ${source.page_count}, with questions [] for a page that has no picture question.${missing.length ? ` Missing pages: ${missing.join(", ")}.` : " A page was sent twice or does not exist."}`);
+        const texts = new Map();
+        for (let page = 1; page <= source.page_count; page++)
+            texts.set(page, await pageText(count.pdf, page).catch(() => ""));
+        const questions = countPictureQuestions(args.pages, texts);
+        const listed = questions.map((q) => `p.${q.page} Q${q.question}`).join(", ") || "none";
         const minimum = Math.max(count.detected ?? 0, count.declared ?? 0);
-        if (questions.size < minimum)
-            throw new UserFacingError("The visual count is below the previously detected or declared count. Resolve the discrepancy before starting a corrected job.");
-        if (questions.size > job.plan.count)
+        if (questions.length < minimum)
+            throw new UserFacingError(`The visual review counted ${questions.length} (${listed}). The visual count is below the previously detected or declared count (${count.detected ?? 0} found in the text, ${count.declared ?? "none"} declared in start_job). Look at the pages again and add any picture question that was left out. If the visual review is right, resolve the discrepancy before starting a corrected job.`);
+        if (questions.length > job.plan.count)
             throw new UserFacingError("The exam has more picture questions than this job can contain.");
-        job.plan.images = Math.max(job.plan.images, questions.size);
-        job.plan.exam_images = questions.size;
-        job.exam_image_count = { ...count, reviewed_count: questions.size, pages: args.pages, note: args.note, needs_review: false };
+        job.plan.images = Math.max(job.plan.images, questions.length);
+        job.plan.exam_images = questions.length;
+        job.exam_image_count = { ...count, reviewed_count: questions.length, pages: args.pages, note: args.note, needs_review: false };
         await saveJob(ctx.config.stateDir, job);
-        return `Recorded a visual review of ${questions.size} picture questions. ${planText(job.plan)} Text matching cannot verify the visual judgment.`;
+        return `Recorded a visual review of ${questions.length} picture questions (${listed}). ${planText(job.plan)} Text matching cannot verify the visual judgment.`;
     }));
     server.registerTool("record_inventory", {
         title: "Record a paper's inventory",
@@ -1610,6 +1692,8 @@ export function createServer(getContext, updates) {
             throw new UserFacingError('Paper imports require a paper job and inventory. Call start_job with kind "paper" and record_inventory first.');
         const diagnostic = job?.kind === "diagnostic";
         const planned = job && (job.kind === "new_mcqs" || diagnostic);
+        if (planned)
+            await recheckReferences(ctx, job);
         if (diagnostic && (copied || paper))
             throw new UserFacingError("Diagnostic jobs use original questions without past-paper tags.");
         if (copied && planned)
@@ -1667,6 +1751,7 @@ export function createServer(getContext, updates) {
                 throw new UserFacingError(`Nothing saved. Every question of the job needs difficulty ("easy", "medium" or "hard"): the job's split is counted from it. Missing on: ${levelless.slice(0, 30).join(", ")}`);
         }
         const pictures = rows.flatMap((row, i) => pictureProblems(row, ctx.config.supabaseUrl, keys[i]));
+        for(const row of rows) pictures.push(...await approvalProblems(ctx.config.stateDir,row));
         if (pictures.length)
             throw new UserFacingError(`Nothing saved. Fix these pictures first:\n${pictures.slice(0, 40).map((p) => `- ${p}`).join("\n")}`);
         // The Quality Standards checks: explanations, maths markers and typed \n; for new questions, repeats within the
@@ -1786,7 +1871,7 @@ export function createServer(getContext, updates) {
                     const fp = fingerprint(row, key);
                     if (before)
                         voided.push(...(await voidReviews(ctx.config.stateDir, s.id)));
-                    job.saved[key] = { id: s.id, difficulty: row.difficulty ?? null, image: hasPicture(row), table: hasTable(row), verified: verified(key), reference_verified: verified(key), fp,
+                    job.saved[key] = { id: s.id, difficulty: row.difficulty ?? null, image: hasPicture(row), table: hasTable(row), verified: verified(key), reference_verified: verified(key), reference: refs.get(key)?.ref ?? null, fp,
                         ...(paperJob ? { scheme_verified: schemeTextVerified(row, key, schemePages) } : {}),
                         ...(diagnostic ? { diagnostic: diagnosticEvidenceByKey.get(key), sub_module_id: row.sub_module_id } : {}) };
                 }
@@ -1886,6 +1971,7 @@ export function createServer(getContext, updates) {
             if (missing.length)
                 before.push(`- ${name(tree, i)}: the question needs ${missing.join(" and ")}`);
             before.push(...pictureProblems(tree, ctx.config.supabaseUrl, name(tree, i)).map((p) => `- ${p}`));
+            before.push(...(await approvalProblems(ctx.config.stateDir,tree)).map(p=>'- '+p));
             before.push(...treeMathsProblems(tree, name(tree, i)).map((p) => `- ${p}`));
             before.push(...treeExplanationProblems(tree, name(tree, i)).map((p) => `- ${p}`));
             if (!job) {
@@ -2008,7 +2094,7 @@ export function createServer(getContext, updates) {
                 if (matches.length === 1) {
                     const id = matches[0].id;
                     delete job.uncertain[key];
-                    job.saved[key] = { id, title: unsure.title, reference_verified: ref?.verified === true, scheme_verified: schemeTextVerified(item.tree, key, schemePages) };
+                    job.saved[key] = { id, title: unsure.title, reference_verified: ref?.verified === true, reference: ref, scheme_verified: schemeTextVerified(item.tree, key, schemePages) };
                     savedTrees.push({ id, question: item.tree });
                     if (reviewable(item.tree)) { mcqIds.push(id); mcqRefs.push(ref); }
                     else { writtenIds.push(id); writtenRefs.push(ref); }
@@ -2043,7 +2129,7 @@ export function createServer(getContext, updates) {
                         }
                         savedTrees.push({ id: outcome.id, question: item.tree });
                         if (job && key)
-                            job.saved[key] = { id: outcome.id, title: item.tree.title, reference_verified: ref?.verified === true, scheme_verified: schemeTextVerified(item.tree, key, schemePages) };
+                            job.saved[key] = { id: outcome.id, title: item.tree.title, reference_verified: ref?.verified === true, reference: ref, scheme_verified: schemeTextVerified(item.tree, key, schemePages) };
                         delete job.uncertain[key];
                     }
                     warnings.push(...outcome.warnings.map((w) => `- ${label}: ${w}`));

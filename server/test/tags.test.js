@@ -1,3 +1,4 @@
+import { seedPictureReceipts } from './helpers/picture-receipts.js';
 // Tag rules for questions saved through the plugin. Runs offline: the Rigorup API is faked.
 // Run from the repository root: node --test server/test/
 import assert from "node:assert/strict";
@@ -52,6 +53,7 @@ function fakeContext() {
 }
 
 async function connect(ctx) {
+    await seedPictureReceipts(ctx);
     withSnapshotApi(ctx);
     const server = createServer(() => ctx, null);
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();

@@ -169,6 +169,26 @@ export async function voidReviews(stateDir, id) {
         return voided;
     });
 }
+/** The reference recorded with a question's review, or null. */
+export async function reviewReference(stateDir, id) {
+    const wanted = String(id).toLowerCase();
+    for (const review of (await readAll(stateDir)).reverse()) {
+        const at = review.ids.findIndex((x) => String(x).toLowerCase() === wanted);
+        if (at >= 0 && review.refs?.[at]?.quote) return review.refs[at];
+    }
+    return null;
+}
+/** A fix gave the question another reference: its review compares the question with that one from now on. */
+export async function setReviewReference(stateDir, id, reference) {
+    return fileLock(stateDir, "reviews.lock")(async () => {
+        const reviews = await readAll(stateDir);
+        for (const review of reviews) {
+            const at = review.ids.findIndex((x) => String(x).toLowerCase() === String(id).toLowerCase());
+            if (at >= 0) (review.refs ??= [])[at] = reference;
+        }
+        await writeAll(stateDir, reviews);
+    });
+}
 /**
  * The order the options are shown in: shown[k] is the saved position of the option at letter k. Fixed for a
  * question (from its id), and never the saved order, so remembering a letter does not help.

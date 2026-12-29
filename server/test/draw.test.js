@@ -1,3 +1,4 @@
+import { seedPictureReceipts } from './helpers/picture-receipts.js';
 // draw_picture: pictures for new questions, drawn on this computer and checked in code before upload.
 // Runs offline: the Rigorup API is faked. Run from the repository root: node --test server/test/
 import assert from "node:assert/strict";
@@ -31,6 +32,7 @@ function fakeContext() {
 
 async function draw(args) {
     const { ctx, uploads } = fakeContext();
+    await seedPictureReceipts(ctx);
     const server = createServer(() => ctx, null);
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
     await server.connect(serverSide);
@@ -147,6 +149,7 @@ test("fix_question can swap in a drawn picture, but not a link from outside Rigo
     };
     // fix_question opens the question first, to check what the fix changes.
     ctx.api.getQuestion = async (qid) => ({ id: qid, type: "multiple_choice", title: "Enzymes", content: "Which graph ...?", images: [], updated_at: "2026-12-13T10:00:00Z" });
+    await seedPictureReceipts(ctx);
     const server = createServer(() => ctx, null);
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
     await server.connect(serverSide);
@@ -161,7 +164,7 @@ test("fix_question can swap in a drawn picture, but not a link from outside Rigo
 
     const outside = await fix("https://example.com/graph.png");
     assert.equal(outside.isError, true);
-    assert.match(text(outside), /crop_pdf_picture, draw_picture or generate_similar_picture/);
+    assert.match(text(outside), /crop_pdf_picture, draw_picture or upload_picture_candidate/);
     assert.equal(sent.length, 0);
 
     const drawn = await fix(`${STORAGE}/public/question-images/u1/drawn-9.png`);

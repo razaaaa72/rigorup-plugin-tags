@@ -4,8 +4,13 @@ Create and review questions, make open-ended questions from past papers, build d
 with your own AI, then make Focused and Comprehensive tests.
 Works on Windows and Mac.
 
-This is the combined RigorUp plugin 0.14.0. One installation includes question authoring, paper imports,
+This is the combined RigorUp plugin 0.15.0. One installation includes question authoring, paper imports,
 diagnostic tests and read-only course QA.
+
+**0.15.0** carries a job through on its own: give it the course and the PDFs, and it stops only for what needs a
+person (a name that matches several courses, a missing PDF, an expert's approval of a generated photo, anything paid,
+publishing). It counts picture questions correctly in PDFs whose sections restart at 1, verifies references beside
+numbered lists, keeps a question's reference when it is fixed, and continues jobs started in 0.14.0.
 
 **0.14.0** fixes adapted paper classification for JSON inputs, repairs verified legacy
 set records, and adds read-only readiness and job verification. Use
@@ -36,8 +41,8 @@ See [team installation and recovery](docs/team-installation.md) and the
   default the paper is adapted with new wording, values and an AI-drafted mark scheme. Its test uses the
   source paper's details. An exact copy is made only when you ask (see [Past papers](#past-papers)).
 - **New MCQs include picture questions** drawn by the plugin (see [Picture questions](#picture-questions)).
-- **Adapted photos and micrographs can be recreated with Google Gemini** as original, visibly
-  different images. The source crop is sent to Google only after you approve it. The API key is
+- **Adapted photos and micrographs can be recreated** as original, visibly different images: with the image
+  generator of your own AI app, or optionally with Google Gemini. The source crop is sent to Google only after you approve it. The API key is
   entered through a local browser form and stored in the operating system credential store.
 - **Every saved question is checked again**: MCQs without their answer key, then their explanation
   and reference; open-ended questions part by part, blind, then against their mark scheme (see
@@ -359,12 +364,13 @@ Unreadable questions or sections are never invented: the AI reports them, and th
 
 ## Picture questions
 
-For adapted photos, photomicrographs, specimen images or realistic apparatus, the plugin can use
-Google Gemini to make an original, visibly different image. It preserves the relevant subject and
+For adapted photos, photomicrographs, specimen images or realistic apparatus, the AI uses
+the image generator of its own app (e.g. Antigravity) to make an original, visibly different image, or
+Google Gemini if you set it up and approve it. It preserves the relevant subject and
 assessed feature, and never substitutes a schematic for a photo. The AI must show and compare the
-source and generated previews. A generated image still needs a person's scientific accuracy check.
+source and generated previews. A subject expert must approve a generated image before it is uploaded.
 
-Before the first generation, ask the assistant to **configure image generation**. A local browser
+To use Google, ask the assistant to **configure image generation** first. A local browser
 form accepts the Google Gemini API key and stores it in the operating system credential store. The
 key is not sent through chat or to Rigorup. Each generation sends the selected PDF crop to Google
 and may incur charges, so the assistant asks for your approval before sending it. Setup is optional
@@ -374,14 +380,14 @@ and does not affect the plugin's other tools. You can reopen the setup page to r
 exam questions PDF has when that is more (the AI gives that count to `start_job`).
 Each one is based on a picture question of the reference material (the exam questions PDF first):
 the AI redraws its graph or diagram so it is conceptually similar, with small changes, and rewords
-the question; never an identical copy. If a visual cannot be created accurately, the AI reports it
-instead of substituting an unrelated image. Ask for a different number in your message if you want one. The plugin draws
+the question; never an identical copy. If a visual cannot be created accurately, the AI
+chooses another picture question of the PDF and reports it. Ask for a different number in your message if you want one. The plugin draws
 these types of pictures itself:
 
 - line graphs and bar charts from numbers, and simple line diagrams (Punnett squares, food webs,
   circuits, ray and force diagrams, apparatus outlines);
-- it does not draw realistic cells, organs or organisms, or photos. Use the approved Google image
-  tool for adapted photographic references.
+- it does not draw realistic cells, organs or organisms, or photos. Those follow the
+  reviewed image route above.
 
 Two forms:
 

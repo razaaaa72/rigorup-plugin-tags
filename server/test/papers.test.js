@@ -1,3 +1,4 @@
+import { seedPictureReceipts } from './helpers/picture-receipts.js';
 // 0.9.0 Phase 2: past papers keep their format. A paper job (start_job kind "paper") records the paper's inventory,
 // checked page by page against the PDF; every question is accounted for; adapted papers keep each question's parts
 // and marks with an AI-drafted mark scheme; exact imports only when asked; open-ended questions are reviewed part by
@@ -115,6 +116,7 @@ function fakeContext({ passages = [] } = {}) {
 }
 
 async function connect(ctx) {
+    await seedPictureReceipts(ctx);
     const server = createServer(() => ctx, null);
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
     await server.connect(serverSide);
@@ -370,6 +372,7 @@ async function interrupted() {
     assert.ok((await call(client, "record_inventory", { job_code: job, questions: THEORY_INVENTORY, total_marks: 9 })).ok);
     const saved = await call(client, "save_question_trees", { course: COURSE, paper: THEORY, job_code: job, questions: [withPdf(adaptedQ1(), pdf)] });
     assert.ok(saved.ok, saved.text);
+    assert.equal(sent.trees[0].tree.parts[1].images[0].url, `${STORAGE}/public/question-images/u1/cell-1.png`);
     const mark_scheme_pdf = schemePdf();
     assert.ok((await read(client, mark_scheme_pdf)).ok);
     const again = (extra = {}) => call(client, "start_job", { course: COURSE, kind: "paper", paper_pdf: pdf, mark_scheme_pdf, paper: THEORY, mode: "adapted", ...extra });
@@ -1199,6 +1202,7 @@ test("copied questions get picture and table tags too, after the paper's details
     const saved = await call(client, "save_questions", { course: COURSE, source: "pdf_mapping", paper: MIXED_PAPER, job_code: fixture.job, questions: [{ key: "1", title: "Graph", micro_module_id: MICRO, content: "Which line shows the rate?", image_url: `${STORAGE}/public/question-images/u1/graph.png`, question_type: "multiple_choice", answer_options: options.map((t) => ({ text: t })), correct_answers: [0], explanation: explained(options, [0]) }] });
     assert.ok(saved.ok, saved.text);
     assert.deepEqual(sent.imports[0].questions[0].tags_jsonb, ["May/June", "2025", "Paper 2", "0610/22", "openendedquestion", "image", "imagebasedquestion"]);
+    assert.equal(sent.imports[0].questions[0].image_url, `${STORAGE}/public/question-images/u1/graph.png`);
 });
 
 test("a fix to a paper question keeps its parts and marks, and a mark scheme that adds up", async () => {

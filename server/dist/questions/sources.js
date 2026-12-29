@@ -114,6 +114,55 @@ export async function examImageEstimate(stateDir, path) {
     return { count: questions.size, needs_review: true };
 }
 
+const QUESTION_START = /^(\d{1,3}(?:[ \t]+\d{1,3})?)(?:[.)]\s*|\s+)(?=["'\u2018\u201C]?\(?[A-Za-z])/u;
+/** A line that ends a question's stem: an option (B to D; "A" also starts sentences), printed marks or a section heading. */
+const STEM_END = /^[B-D](?:[.)]\s*|\s+)\S|\[\d{1,2}(?: marks?)?\]|^(?:easy|medium|hard|section)\b/i;
+/**
+ * The lines that begin with a question number, with the numbered lists printed inside questions marked. A list is a
+ * run 1, 2, … that follows a question's number with nothing between them that ends its stem. inQuestion: the page
+ * may open in the middle of a question of the page before.
+ */
+function numberedLines(lines, inQuestion = false) {
+    const starts = [];
+    for (const [i, raw] of lines.entries()) {
+        const match = QUESTION_START.exec(raw.trim());
+        if (match) starts.push({ i, number: questionNumber(match[1]), length: match[0].length, list: false });
+    }
+    const joined = (from, to) => !lines.slice(from, to).some((line) => STEM_END.test(line.trim()));
+    for (let at = 0; at < starts.length; at++) {
+        if (starts[at].number !== "1" || !(at ? joined(starts[at - 1].i, starts[at].i) : inQuestion && joined(0, starts[at].i)))
+            continue;
+        let end = at;
+        while (starts[end + 1]?.number === String(end + 2 - at) && joined(starts[end].i, starts[end + 1].i)) end++;
+        if (end > at)
+            for (let k = at; k <= end; k++) starts[k].list = true;
+        at = end;
+    }
+    return starts;
+}
+/**
+ * The picture questions of a visual review: pages [{page, questions}], texts page -> its text. The same number on a
+ * later page is another question when that page range prints the number again as a question (each section of an exam
+ * question PDF restarts at 1); otherwise it is the same question running over the page. A page without text cannot
+ * show that, so there a number that comes back after a gap counts as new. Returns [{page, question}], first pages only.
+ */
+export function countPictureQuestions(pages, texts) {
+    const printed = new Map([...texts].map(([page, text]) => [page,
+        new Set(numberedLines(String(text).split(/\r?\n/), page > 1).filter((s) => !s.list).map((s) => s.number))]));
+    const found = [];
+    const last = new Map();
+    for (const { page, questions } of [...pages].sort((a, b) => a.page - b.page)) {
+        for (const question of new Set(questions)) {
+            const before = last.get(question);
+            const between = before === undefined ? [] : Array.from({ length: page - before }, (_, i) => before + 1 + i);
+            if (before === undefined || between.some((p) => printed.get(p)?.has(String(question))) ||
+                (page - before > 1 && between.some((p) => !String(texts.get(p) ?? "").trim())))
+                found.push({ page, question });
+            last.set(question, page);
+        }
+    }
+    return found;
+}
 /** Locate a quote inside a uniquely identified question/part. Unrecognised PDF layouts need human review. */
 export function referenceAssociation(text, question, quote) {
     const rawLabel = String(question).trim().replace(/^q(uestion)?\s*/i, "").replace(/[ \t]+(?=\()/g, "");
@@ -121,16 +170,21 @@ export function referenceAssociation(text, question, quote) {
     if (!label) return false;
     const parts = [...label[2].matchAll(/\(([a-z]+)\)/gi)].map((m) => m[1].toLowerCase());
     const lines = String(text).split(/\r?\n/);
+    const wanted = questionNumber(label[1]);
+    const numbered = numberedLines(lines);
+    // Lists inside questions are not questions, unless nothing else on the page carries the number.
+    const useLists = !numbered.some((s) => !s.list && s.number === wanted);
+    const roots = new Map(numbered.filter((s) => useLists || !s.list).map((s) => [s.i, s]));
     const starts = [];
     let number = null;
     let path = [];
     for (let i = 0; i < lines.length; i++) {
         let line = lines[i].trim();
-        const root = /^(\d{1,3}(?:[ \t]+\d{1,3})?)(?:[.)]\s*|\s+)(?=["'\u2018\u201C]?\(?[A-Za-z])/u.exec(line);
+        const root = roots.get(i);
         if (root) {
-            number = questionNumber(root[1]);
+            number = root.number;
             path = [];
-            line = line.slice(root[0].length);
+            line = line.slice(root.length);
             starts.push({ i, number, path: [] });
         }
         const part = /^\(([a-z]+)\)\s*/i.exec(line);
@@ -142,7 +196,7 @@ export function referenceAssociation(text, question, quote) {
             starts.push({ i, number, path: [...path] });
         }
     }
-    const matches = starts.filter((s) => s.number === questionNumber(label[1]) && s.path.join('.') === parts.join('.'));
+    const matches = starts.filter((s) => s.number === wanted && s.path.join('.') === parts.join('.'));
     if (matches.length !== 1) return false;
     const start = matches[0];
     const end = starts.find((s) => s.i > start.i && (s.number !== start.number || s.path.length <= start.path.length));

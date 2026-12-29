@@ -183,7 +183,7 @@ const reviewCode = (out) => /review_code "(rv-[0-9a-f]{6})"/.exec(out)?.[1];
 /** Saves the questions, runs the whole review (every answer agrees and is in syllabus unless wrong lists numbers; every explanation and reference checked), and returns the set code. */
 async function saveAndReview(client, args, { wrong = [] } = {}) {
     const result = await client.callTool({ name: "save_questions", arguments: { course: COURSE, ...args } });
-    assert.equal(result.structuredContent?.status, "COMPLETED");
+    assert.equal(result.structuredContent?.status, "COMPLETED",text(result));
     assert.equal(result.structuredContent?.confirmed_count, args.questions.length);
     assert.equal(result.structuredContent?.confirmed_ids.length, args.questions.length);
     const saved = text(result);
@@ -283,7 +283,7 @@ test("Biology 9700 archived course workflow uses real MCP calls and reports only
     const call = async (name, args) => client.callTool({ name, arguments: args });
     try {
         assert.match(client.getInstructions(), /question server.*advertises whoami, read_pdf and create_tests/i);
-        assert.match(text(await call("whoami", {})), /0\.14\.0/);
+        assert.match(text(await call("whoami", {})), /0\.15\.0/);
         assert.match(text(await call("find_course", { name: courseName })), /Biology No Tier \(9700\)\(archived\)/);
         assert.match(text(await call("get_course_tree", { course: COURSE })), /Experiments/);
         assert.ok(!(await call("workflow_guide", { workflow: "topic" })).isError);
@@ -645,4 +645,82 @@ test("an uncertain insert is reconciled by backend membership before another tes
     assert.equal(resumed.isError, undefined, text(resumed));
     assert.equal(sent.inserts.length, 4);
     assert.equal(new Set(sent.inserts.map((t) => t.description)).size, 4);
+});
+
+test("mocked five-question local workflow reviews two image attachments and one table", async () => {
+    const {createCanvas}=await import('@napi-rs/canvas');
+    const {CandidateStore}=await import('../dist/pictures/workflow.js');
+    const {ctx,sent,stored}=fakeContext();
+    let uploads=0;
+    ctx.api.uploadPicture=async()=>`https://sb.example.test/storage/v1/object/public/question-images/mock-${++uploads}.png`;
+    const client=await connect(ctx), call=(name,args)=>client.callTool({name,arguments:args});
+    try {
+        const questions=topicJob(2,2,1), store=new CandidateStore(ctx.config.stateDir);
+        for(let i=0;i<2;i++) {
+            const a=createCanvas(48,48), b=createCanvas(48,48), g=b.getContext('2d');
+            g.fillStyle='#486b40';g.fillRect(4+i,4,20,30);
+            const {record}=await store.create({sourcePng:await a.encode('png'),image:await b.encode('png'),
+                provenance:{reference_kind:'biological_specimen',provider:'mock'}});
+            const identity={candidate_id:record.candidate_id,sha256:record.sha256},q=questions[i];
+            const review=await call('review_picture_candidate',{...identity,confirmed_human_review:true,
+                reviewer_type:'subject_expert',assessed_features_preserved:true,labels_correct:true,scale_accurate:true,
+                answer_consistent:true,question_text:q.content,expected_answer:q.explanation,notes:'Mock review only.'});
+            assert.ok(!review.isError,text(review));
+            const upload=await call('upload_picture_candidate',{...identity,confirmed_upload:true});
+            assert.ok(!upload.isError,text(upload));q.image_url=upload.structuredContent.url;
+        }
+        questions[2].content+='\n\n| Condition | Score |\n| --- | --- |\n| A | 4 |\n| B | 2 |';
+        await saveAndReview(client,{questions});
+        assert.equal(stored.size,5);
+        assert.equal([...stored.values()].filter(q=>q.image_url).length,2);
+        assert.equal([...stored.values()].filter(q=>q.content.includes('| --- |')).length,1);
+        assert.equal(sent.inserts.length,0);
+    } finally {await client.close();}
+});
+
+test("mocked mixed 50-question batch reviews three images and tables before four draft tests", async () => {
+    const {createCanvas} = await import("@napi-rs/canvas");
+    const {CandidateStore} = await import("../dist/pictures/workflow.js");
+    const {ctx,sent,stored}=fakeContext();
+    let uploads=0;
+    ctx.api.uploadPicture=async()=>`https://sb.example.test/storage/v1/object/public/question-images/mock-${++uploads}.png`;
+    const client=await connect(ctx);
+    const call=(name,args)=>client.callTool({name,arguments:args});
+    try {
+        const questions=topicJob(14,16,20);
+        const store=new CandidateStore(ctx.config.stateDir);
+        for(let i=0;i<3;i++) {
+            const source=createCanvas(48,48), image=createCanvas(48,48);
+            const s=source.getContext("2d"),g=image.getContext("2d");
+            s.fillStyle="#ffffff";s.fillRect(0,0,48,48);
+            g.fillStyle="#486b40";g.fillRect(4+i,4,20,30);
+            const {record}=await store.create({sourcePng:await source.encode("png"),image:await image.encode("png"),
+                provenance:{reference_kind:"biological_specimen",provider:"mock"}});
+            const identity={candidate_id:record.candidate_id,sha256:record.sha256};
+            const q=questions[i];
+            const review=await call("review_picture_candidate",{...identity,confirmed_human_review:true,
+                reviewer_type:"subject_expert",assessed_features_preserved:true,labels_correct:true,
+                scale_accurate:true,answer_consistent:true,question_text:q.content,expected_answer:q.explanation,
+                notes:"Synthetic reviewer attestation for offline test."});
+            assert.ok(!review.isError,text(review));
+            const upload=await call("upload_picture_candidate",{...identity,confirmed_upload:true});
+            assert.ok(!upload.isError,text(upload));
+            q.image_url=upload.structuredContent?.url ?? JSON.parse(text(upload).split("\n").at(-1)).url;
+        }
+        const tables=[
+            "A memory experiment records recall scores. Which condition has the highest mean?\n\n| Condition | Score |\n| --- | --- |\n| Sleep | 4 |\n| Awake | 2 |",
+            "An observer counts social interactions in a playground. Which behaviour occurred most often?\n\n| Behaviour | Count |\n| --- | --- |\n| Talking | 8 |\n| Walking | 3 |",
+            "A survey records preferred research settings. How many respondents chose a laboratory?\n\n| Setting | People |\n| --- | --- |\n| Laboratory | 12 |\n| Home | 6 |"
+        ];
+        tables.forEach((content,i)=>questions[i+3].content=content);
+        const code=await saveAndReview(client,{questions});
+        assert.equal(stored.size,50);
+        assert.equal([...stored.values()].filter(q=>q.image_url).length,3);
+        assert.equal([...stored.values()].filter(q=>q.content.includes("| --- |")).length,3);
+        const made=await call("create_tests",{course:COURSE,set_codes:[code]});
+        assert.ok(!made.isError,text(made));
+        assert.equal(sent.inserts.length,4);
+        assert.equal(sent.publishes.length,0);
+        assert.equal(uploads,3);
+    } finally {await client.close();}
 });

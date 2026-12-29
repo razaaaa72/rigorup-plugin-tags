@@ -1,0 +1,175 @@
+import { readFile, stat, open, unlink } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+import { z } from "zod";
+import { cropPdf } from "../pdf/reader.js";
+import { UserFacingError } from "../errors.js";
+import { CandidateStore, REFERENCE_KINDS, classifyReference, referenceProvenance, pngImage,
+    updateRecord, containsPicture, rasterEvidence, reviewMismatch, reviewedTreeHash, reviewedChoice, namesKey, bareAnswer } from "./workflow.js";
+import { generateWithProvider, IMAGE_PROVIDERS, providerOptions } from "./providers.js";
+
+const box = z.object({left:z.number().min(0).max(1),top:z.number().min(0).max(1),
+    right:z.number().min(0).max(1),bottom:z.number().min(0).max(1)});
+const reference = {path:z.string().min(1).max(2000),page:z.number().int().min(1),box,
+    reference_kind:z.enum(REFERENCE_KINDS),visual_brief:z.string().min(20).max(1500)};
+const identity = {candidate_id:z.string().uuid(),sha256:z.string().regex(/^[a-f0-9]{64}$/)};
+const store = ctx => new CandidateStore(ctx.config.stateDir);
+const result = (data,images=[]) => ({text:JSON.stringify(data),structuredContent:data,
+    images:images.map(data=>({data,mimeType:"image/png"}))});
+const preview = (record,dir,source,generated) => result({
+    ...record, local_candidate_path:join(dir,"candidate.png"),
+    status:"Preview only. Compare the source and candidate at full resolution, then request explicit human review."
+},[source,generated]);
+
+async function saveCandidate(ctx,args,source,image,provider) {
+    const provenance=await referenceProvenance(args,source,provider);
+    const s=store(ctx);
+    const {record,preview:generated}=await s.create({sourcePng:source.png,image,provenance});
+    return preview(record,s.directory(record.candidate_id),source.preview,generated);
+}
+export async function generateReference(ctx,args,provider) {
+    if (!args.confirmed_external_processing)
+        throw new UserFacingError("Ask the reviewer to explicitly approve sending this crop to the selected provider first. Nothing was sent.");
+    if (args.reference_kind === "unknown")
+        throw new UserFacingError("Confirm the reference kind before generating an image.");
+    const source=await cropPdf(args.path,args.page,args.box);
+    const options=providerOptions(ctx);
+    if (provider === "google") {
+        options.googleKey=ctx.config.geminiApiKey || await ctx.geminiKeyStore?.load();
+        options.fetchImpl=ctx.googleFetch ?? ctx.imageFetch;
+    }
+    const image=await generateWithProvider(provider,{sourcePng:source.png,visualBrief:args.visual_brief},options);
+    return saveCandidate(ctx,args,source,image,provider);
+}
+export function registerImageTools(server,runTool) {
+    server.registerTool("inspect_picture_reference",{
+        title:"Preview a local reference",
+        description:"Preview a local raster or PDF crop for a vision-capable host. Inspect only material authorised for the host's processing. Text-only hosts should request visual confirmation.",
+        inputSchema:{image_path:z.string().min(1).max(2000).optional(),
+            source:z.object({path:z.string().min(1).max(2000),page:z.number().int().min(1),box}).optional()},
+        annotations:{readOnlyHint:true}
+    },args=>runTool(async()=>{
+        if(Boolean(args.image_path)===Boolean(args.source)) throw new UserFacingError("Provide one local image or PDF crop.");
+        let bytes;
+        if(args.source) bytes=(await cropPdf(args.source.path,args.source.page,args.source.box)).png;
+        else {
+            if(!isAbsolute(args.image_path)) throw new UserFacingError("Use an absolute local image path.");
+            const info=await stat(args.image_path);
+            if(!info.isFile() || info.size>30*1024*1024) throw new UserFacingError("Invalid image file.");
+            bytes=await readFile(args.image_path);
+        }
+        const image=await pngImage(bytes), evidence=await rasterEvidence(image.png);
+        return result({width:image.width,height:image.height,evidence,
+            next_action:"If the host can inspect images, report observed kind and visible features to classify_picture_reference. Otherwise request visual confirmation."},[image.preview]);
+    }));
+    server.registerTool("classify_picture_reference",{
+        title:"Classify a reference description",
+        description:"Classify the observed visual description before choosing a method. Inspect the PDF image first. This text classifier cannot inspect pixels. Unknown or conflicting references need human review.",
+        inputSchema:{description:z.string().min(3).max(1500),kind:z.enum(REFERENCE_KINDS).optional(),
+            visual_observation:z.object({kind:z.enum(REFERENCE_KINDS),features:z.string().min(10).max(1500)}).optional(),
+            source:z.object({path:z.string().min(1).max(2000),page:z.number().int().min(1),box}).optional()},
+        annotations:{readOnlyHint:true}
+    },args=>runTool(async()=>{
+        const crop=args.source ? await cropPdf(args.source.path,args.source.page,args.source.box) : null;
+        const evidence=crop ? await rasterEvidence(crop.png) : undefined;
+        return result(classifyReference(args.description,args.kind,evidence,args.visual_observation));
+    }));
+    server.registerTool("generate_reference_picture",{
+        title:"Generate a local reference picture candidate",
+        description:"Generate a realistic candidate from a PDF crop. Select a configured provider explicitly. Ask the reviewer before sending the crop to that provider, including possible charges. Returns local previews only. Never substitute an SVG for a photograph.",
+        inputSchema:{...reference,provider:z.enum(IMAGE_PROVIDERS),confirmed_external_processing:z.boolean()},
+        annotations:{openWorldHint:true}
+    },args=>runTool(ctx=>generateReference(ctx,args,args.provider)));
+    server.registerTool("import_picture_candidate",{
+        title:"Import a locally generated picture",
+        description:"Import a raster image already saved locally by Antigravity's image subagent or a human. Supply the source PDF crop for provenance. No image is sent or uploaded.",
+        inputSchema:{...reference,image_path:z.string().min(1).max(2000),origin:z.enum(["antigravity","manual"])},
+        annotations:{openWorldHint:false}
+    },args=>runTool(async ctx=>{
+        if (!isAbsolute(args.image_path)) throw new UserFacingError("Use an absolute local image path.");
+        const info=await stat(args.image_path);
+        if (!info.isFile() || info.size>30*1024*1024) throw new UserFacingError("Local image is too large or is not a file.");
+        const image=await readFile(args.image_path);
+        const source=await cropPdf(args.path,args.page,args.box);
+        return saveCandidate(ctx,args,source,image,args.origin);
+    }));
+    server.registerTool("inspect_picture_candidate",{
+        title:"Inspect a local picture candidate",
+        description:"Show the saved source and candidate previews with the full-resolution local candidate path.",
+        inputSchema:identity,annotations:{readOnlyHint:true}
+    },args=>runTool(async ctx=>{
+        const {record,dir,source,png}=await store(ctx).load(args.candidate_id,args.sha256);
+        return preview(record,dir,(await pngImage(source)).preview,(await pngImage(png)).preview);
+    }));
+    server.registerTool("review_picture_candidate",{
+        title:"Record human scientific review",
+        description:"Only record a review explicitly completed by a human. For photographs, micrographs, specimens and apparatus require a subject expert. Check structures, labels, scale and the actual question and answer. Never infer human approval.",
+        inputSchema:{...identity,confirmed_human_review:z.boolean(),reviewer_type:z.enum(["subject_expert","reviewer"]),
+            assessed_features_preserved:z.boolean(),labels_correct:z.boolean(),scale_accurate:z.boolean(),
+            originality_checked:z.boolean().optional(),
+            answer_consistent:z.boolean(),question_text:z.string().min(1).max(10000),
+            expected_answer:z.string().min(1).max(10000).describe("The answer the reviewer agreed with, e.g. the correct option's letter or text."),notes:z.string().min(1).max(1500),
+            reviewed_question:z.record(z.string(),z.unknown()).optional().describe("Always send it: the question the picture belongs to, exactly as it will be saved. Multiple choice: content, question_type, answer_options and correct_answers. Written: content and its mark scheme or model answer. With parts: the complete tree.")},
+        annotations:{openWorldHint:false}
+    },args=>runTool(async ctx=>{
+        const {reviewed_question,...review}=args;
+        const normal=s=>typeof s==='string'?s.trim().replace(/\s+/g,' '):'';
+        if(reviewed_question) {
+            const parts=Array.isArray(reviewed_question.parts) && reviewed_question.parts.length>0;
+            const choice=parts ? null : reviewedChoice(reviewed_question);
+            const isChoice=["multiple_choice","multi_select"].includes(reviewed_question.question_type??reviewed_question.type);
+            const complete=n=>n && normal(n.content) && (Array.isArray(n.parts) && n.parts.length ? n.parts.every(complete) :
+                Boolean(normal(n.explanation)||normal(n.expected_answer)||normal(n.model_answer)||normal(n.rubric?.model_answer)||
+                    n.rubric?.marking_scheme?.length||n.marking_scheme?.length));
+            if(normal(reviewed_question.content)!==normal(review.question_text))
+                throw new UserFacingError('question_text must be the content of reviewed_question.');
+            if(!parts && isChoice && !choice)
+                throw new UserFacingError('Provide the reviewed multiple-choice question with all its answer_options and its correct_answers (positions from 0).');
+            if(!choice && !complete(reviewed_question))
+                throw new UserFacingError('Provide the reviewed question, and every child question if it has parts, with their answers or marking schemes.');
+            if(choice && !namesKey(choice,review.expected_answer))
+                throw new UserFacingError('expected_answer is not the correct option of reviewed_question. Check the answer key with the reviewer before recording the review.');
+            if(choice) review.reviewed_choice=choice;
+            else review.reviewed_tree_sha256=reviewedTreeHash(reviewed_question);
+        } else if(bareAnswer(review.expected_answer))
+            throw new UserFacingError('A letter, row or number alone does not show which answer was reviewed. Send reviewed_question: the question exactly as it will be saved (content, question_type, answer_options, correct_answers).');
+        const record=await store(ctx).review(args.candidate_id,args.sha256,review);
+        return result({candidate_id:record.candidate_id,sha256:record.sha256,reviewed:true});
+    }));
+    server.registerTool("upload_picture_candidate",{
+        title:"Upload the reviewed picture",
+        description:"Upload exactly the reviewed bytes to RigorUp storage. Ask the reviewer before uploading to the platform. No generation occurs.",
+        inputSchema:{...identity,confirmed_upload:z.boolean().optional().default(false)},
+        annotations:{openWorldHint:true}
+    },args=>runTool(async ctx=>{
+        if (!args.confirmed_upload) throw new UserFacingError("Explicit approval to upload to RigorUp is required.");
+        const s=store(ctx), dir=s.directory(args.candidate_id);
+        await s.approved(args.candidate_id,args.sha256);
+        const lockPath=join(dir,"upload.lock");
+        let lock;
+        try { lock=await open(lockPath,"wx",0o600); }
+        catch { throw new UserFacingError("Candidate upload is already in progress. Check the previous upload."); }
+        try {
+            const {record,png}=await s.load(args.candidate_id,args.sha256);
+            if (record.upload?.url) return result({candidate_id:record.candidate_id,sha256:record.sha256,url:record.upload.url});
+            if (record.upload?.pending) throw new UserFacingError("Previous upload outcome is uncertain. Check RigorUp storage before retrying.");
+            record.upload={pending:true};
+            await updateRecord(dir,record);
+            const url=await ctx.api.uploadPicture(png);
+            record.upload={url,uploaded_at:new Date().toISOString()};
+            await updateRecord(dir,record);
+            return result({candidate_id:record.candidate_id,sha256:record.sha256,url});
+        } finally { await lock.close(); await unlink(lockPath).catch(()=>{}); }
+    }));
+    server.registerTool("verify_picture_attachment",{
+        title:"Verify a question attachment",
+        description:"Check that the uploaded candidate URL is attached to a flat or nested question payload. Inspect the intended node separately when a tree has multiple parts.",
+        inputSchema:{...identity,question:z.record(z.string(),z.unknown())},annotations:{readOnlyHint:true}
+    },args=>runTool(async ctx=>{
+        const {record}=await store(ctx).load(args.candidate_id,args.sha256);
+        if (!record.upload?.url) throw new UserFacingError("This candidate has no confirmed upload.");
+        const mismatch=reviewMismatch(args.question,record.upload.url,record.review);
+        return result({attached:containsPicture(args.question,record.upload.url),url:record.upload.url,
+            review_matches:mismatch===null,...(mismatch?{mismatch}:{}),
+            note:mismatch?"Restore the reviewed version of the question, or have a person review the picture with the current one.":"The picture, question and answer are the reviewed ones."});
+    }));
+}

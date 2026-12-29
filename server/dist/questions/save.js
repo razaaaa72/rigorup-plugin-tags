@@ -10,7 +10,7 @@ export function pictureProblems(value, supabaseUrl, where) {
         if (url === undefined || url === null || url === "")
             return;
         if (typeof url !== "string" || !url.startsWith(allowed))
-            out.push(`${path}: picture links must come from crop_pdf_picture, draw_picture or generate_similar_picture (got ${String(url).slice(0, 80)})`);
+            out.push(`${path}: picture links must come from crop_pdf_picture, draw_picture or upload_picture_candidate (got ${String(url).slice(0, 80)})`);
     };
     const walk = (node, path) => {
         if (Array.isArray(node)) {
@@ -24,6 +24,8 @@ export function pictureProblems(value, supabaseUrl, where) {
                 check(v, `${path}.${k}`);
             else if (k === "scheme_images" && Array.isArray(v))
                 v.forEach((u, i) => check(u, `${path}.${k}[${i}]`));
+            else if (k === "images" && Array.isArray(v))
+                v.forEach((u, i) => typeof u === "string" ? check(u, `${path}.${k}[${i}]`) : walk(u, `${path}.${k}[${i}]`));
             else
                 walk(v, `${path}.${k}`);
         }

@@ -1,3 +1,4 @@
+import { seedPictureReceipts } from './helpers/picture-receipts.js';
 // 0.9.0 Phase 1: jobs (the 14/16/20 split, pictures, tables and the 60% rule across every save of a job), verified
 // references, safe retries, the stricter explanation checks, literal \n, lone $, duplicates across saves,
 // inherited module ids, fix_question re-checks and review invalidation, and the second review stage.
@@ -102,6 +103,7 @@ function fakeContext() {
 }
 
 async function connect(ctx) {
+    await seedPictureReceipts(ctx);
     const server = createServer(() => ctx, null);
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
     await server.connect(serverSide);
@@ -620,4 +622,102 @@ test("focused tests are not made while the job is incomplete", async () => {
     const made = await call(client, "create_tests", { course: COURSE, set_codes: [set] });
     assert.equal(made.ok, false);
     assert.match(made.text, /job jb-[0-9a-f]{6} is not complete: 3 of 4 saved/);
+});
+
+test("the picture count follows the questions of each section and names what is missing or too low", async () => {
+    const { ctx } = fakeContext();
+    const client = await connect(ctx);
+    const pdf = writePdf("sections.pdf", [
+        ["Easy Questions", "1 Study the image of the leaf below."], ["Medium Questions", "1 Study the graph below."],
+        ["Hard Questions", "1 Study the micrograph below.", "2 State one use of glucose."],
+    ]);
+    const notes = notesPdf();
+    for (const path of [pdf, notes])
+        assert.ok((await call(client, "read_pdf", { path, images: true })).ok);
+    const started = await call(client, "start_job", { course: COURSE, exam_questions_pdf: pdf, revision_notes_pdf: notes, ...SMALL, exam_images: 3 });
+    const job_code = /job_code "(jb-[0-9a-f]{6})"/.exec(started.text)[1];
+    const pages = [1, 2, 3].map((page) => ({ page, questions: [1] }));
+    const record = (list) => call(client, "record_exam_image_count", { job_code, pages: list, note: "Looked at every page." });
+    assert.match((await record(pages.slice(0, 1))).text, /Missing pages: 2, 3/);
+    assert.match((await record([pages[0], pages[1], { page: 3, questions: [] }])).text, /counted 2[^\n]*p\.1 Q1, p\.2 Q1[\s\S]*below the previously detected/);
+    assert.match((await record(pages)).text, /Recorded a visual review of 3 picture questions/);
+});
+
+const jobEntry = async (ctx, code, key) => {
+    const { readFile } = await import("node:fs/promises");
+    return JSON.parse(await readFile(join(ctx.config.stateDir, "jobs.json"), "utf8")).jobs.find((j) => j.code === code).saved[key];
+};
+
+test("a fixed question keeps its verified reference, is reviewed again, and can be given a new reference", async () => {
+    const { ctx, stored } = fakeContext();
+    const client = await connect(ctx);
+    const job = await startTestJob(client, COURSE, { ...SMALL, count: 1, easy: 1 });
+    const saved = await call(client, "save_questions", { course: COURSE, job_code: job.code, questions: batch(job, 1, 1) });
+    const rv = /review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1];
+    const id = [...stored.keys()][0];
+    await reviewAll(client, rv, stored);
+    const fix = (extra) => call(client, "fix_question", { question: id, if_updated_at: "x", parts: [{ id, content: "Which gas released by burning coal is the main cause of acid rain?" }], ...extra });
+
+    const fixed = await fix();
+    assert.ok(fixed.ok, fixed.text);
+    assert.match(fixed.text, /must be checked again/);
+    assert.match(fixed.text, /reference[^\n]*still counts/i);
+    assert.equal((await jobEntry(ctx, job.code, "q1")).verified, true);
+    assert.equal((await jobEntry(ctx, job.code, "q1")).reference_verified, true);
+
+    const wrong = await fix({ reference: { ...job.ref(2), quote: "Words that are certainly not printed on this page" } });
+    assert.equal(wrong.ok, false);
+    assert.match(wrong.text, /Not saved[\s\S]*the quote is not on page/);
+    const changed = await fix({ reference: job.ref(3) });
+    assert.ok(changed.ok, changed.text);
+    assert.equal((await jobEntry(ctx, job.code, "q1")).reference.question, "3");
+    await reviewAll(client, rv, stored);
+    const sheet = await call(client, "review_questions", { review_code: rv });
+    assert.match(sheet.text, /process number 3/, "the review shows the new reference");
+});
+
+test("a fixed question from an earlier release finds its reference in its review; one without any does not count", async () => {
+    const { readFile, writeFile } = await import("node:fs/promises");
+    const { ctx, stored } = fakeContext();
+    const client = await connect(ctx);
+    const job = await startTestJob(client, COURSE, { ...SMALL, count: 1, easy: 1 });
+    await call(client, "save_questions", { course: COURSE, job_code: job.code, questions: batch(job, 1, 1) });
+    const id = [...stored.keys()][0];
+    const forget = async (name, change) => {
+        const file = join(ctx.config.stateDir, name);
+        const data = JSON.parse(await readFile(file, "utf8"));
+        change(data);
+        await writeFile(file, JSON.stringify(data));
+    };
+    const fix = (word) => call(client, "fix_question", { question: id, if_updated_at: "x", parts: [{ id, content: `Which gas released by burning ${word} is the main cause of acid rain?` }] });
+    await forget("jobs.json", (d) => { delete d.jobs[0].saved.q1.reference; });
+    assert.ok((await fix("coal")).ok);
+    assert.equal((await jobEntry(ctx, job.code, "q1")).verified, true);
+    await forget("jobs.json", (d) => { delete d.jobs[0].saved.q1.reference; });
+    await forget("reviews.json", (d) => { d.reviews[0].refs = [null]; });
+    const lost = await fix("oil");
+    assert.match(lost.text, /no verified reference/i);
+    assert.equal((await jobEntry(ctx, job.code, "q1")).verified, false);
+});
+
+test("continuing a job counts references an earlier release wrongly rejected, and only those that check out", async () => {
+    const { readFile, writeFile } = await import("node:fs/promises");
+    const { ctx } = fakeContext();
+    const client = await connect(ctx);
+    const job = await startTestJob(client, COURSE, { ...SMALL, count: 4, easy: 4 });
+    await call(client, "save_questions", { course: COURSE, job_code: job.code, questions: batch(job, 1, 2) });
+    const file = join(ctx.config.stateDir, "jobs.json");
+    const data = JSON.parse(await readFile(file, "utf8"));
+    for (const q of Object.values(data.jobs[0].saved)) {
+        q.verified = q.reference_verified = false;
+        delete q.reference;
+    }
+    data.jobs[0].plugin_version = "0.14.0";
+    data.jobs[0].saved.q2.reference = { ...job.ref(2), question: "9" };
+    await writeFile(file, JSON.stringify(data));
+    const saved = await call(client, "save_questions", { course: COURSE, job_code: job.code, questions: batch(job, 3, 3) });
+    assert.ok(saved.ok, saved.text);
+    assert.equal((await jobEntry(ctx, job.code, "q1")).verified, true);
+    assert.equal((await jobEntry(ctx, job.code, "q2")).verified, false);
+    assert.match(saved.text, /references 2\/3/);
 });

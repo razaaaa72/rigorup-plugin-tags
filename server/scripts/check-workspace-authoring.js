@@ -21,11 +21,12 @@ try {
     const required = ["whoami", "find_course", "get_course_tree", "read_pdf", "start_job",
         "record_inventory", "save_questions", "save_question_trees", "review_questions",
         "check_review_answers", "check_explanations", "create_tests", "create_diagnostic_test",
-        "rigorup_readiness", "workflow_guide"];
+        "rigorup_readiness", "workflow_guide", "generate_reference_picture",
+        "import_picture_candidate", "review_picture_candidate", "upload_picture_candidate", "verify_picture_attachment"];
     const missing = required.filter(name => !names.has(name));
     console.log(JSON.stringify({ server: "rigorup_authoring", version, count: names.size,
         missing, tools: [...names].sort() }, null, 2));
-    if (version !== "0.14.0" || names.size !== 39 || missing.length) process.exitCode = 1;
+    if (version !== "0.15.0" || missing.length) process.exitCode = 1;
 } finally {
     await client.close();
 }

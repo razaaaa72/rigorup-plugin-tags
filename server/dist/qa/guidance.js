@@ -2,7 +2,7 @@
  * Instructions for the audit-only RigorUp QA flow. The installed skill is generated from this file by `npm run skill`.
  */
 export const SERVER_INSTRUCTIONS = `RigorUp QA checks every question in a RigorUp course and writes one Excel sheet containing only questions with errors.
-For a QA request, start one audit and work through its read-only QA tools until the report is complete, then stop. Select this server only for audits of existing questions. For creation, imports, edits or tests, select the RigorUp question server, which advertises whoami, read_pdf and create_tests.
+For a QA request, start one audit and work through its read-only QA tools until the report is complete, then stop. Use the combined question server for QA when it advertises start_audit and create_tests. Use this standalone server for an explicitly requested standalone audit or when combined QA is unavailable. Keep audit codes on the server that created them. For creation, imports, edits or tests, select the combined question server.
 1. Sign in if needed. A QA audit needs the course's specification (official syllabus) PDF and its course structure PDF: ask the reviewer for a missing one, and read every page of both with read_pdf.
 2. Start the audit with both PDFs for the named course. It loads every question the course has on the platform; use a sub-module only when the reviewer asks.
 3. Solve every question blind before opening any optional official mark-scheme PDF. Give a brief answer and only the working needed to verify it.

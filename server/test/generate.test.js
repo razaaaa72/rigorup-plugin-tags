@@ -1,6 +1,9 @@
 // Google-backed similar-picture generation. Requests are mocked so tests never call a paid service.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createCanvas } from "@napi-rs/canvas";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -23,6 +26,7 @@ async function imageBytes() {
 }
 
 async function generate({ confirmed = true, apiKey = "test-gemini-key", status = 200 } = {}) {
+    const stateDir = mkdtempSync(join(tmpdir(),"rigorup-generate-test-"));
     const uploads = [];
     const requests = [];
     const png = await imageBytes();
@@ -33,7 +37,7 @@ async function generate({ confirmed = true, apiKey = "test-gemini-key", status =
             apiUrl: "https://api.example.test",
             supabaseUrl: "https://sb.example.test",
             supabaseAnonKey: "anon",
-            stateDir: "/nonexistent",
+            stateDir,
             geminiApiKey: apiKey,
             geminiImageModel: "gemini-nano-banana-3",
         },
@@ -67,10 +71,12 @@ async function generate({ confirmed = true, apiKey = "test-gemini-key", status =
         },
     });
     const text = result.content.filter((item) => item.type === "text").map((item) => item.text).join("\n");
+    await client.close();
+    rmSync(stateDir,{recursive:true,force:true});
     return { result, text, uploads, requests };
 }
 
-test("similar-picture tool sends the selected crop to Google, shows both previews and uploads the generated PNG", async () => {
+test("similar-picture tool previews the selected crop and generated PNG without uploading", async () => {
     const { result, text, uploads, requests } = await generate();
     assert.ok(!result.isError, text);
     assert.equal(requests.length, 1);
@@ -82,9 +88,9 @@ test("similar-picture tool sends the selected crop to Google, shows both preview
     assert.equal(requests[0].body.input[1].type, "image");
     assert.ok(requests[0].body.input[1].data.length > 100);
     assert.deepEqual(requests[0].body.response_format, { type: "image", mime_type: "image/png", image_size: "1K" });
-    assert.equal(uploads.length, 1);
+    assert.equal(uploads.length, 0);
     assert.equal(result.content.filter((item) => item.type === "image").length, 2);
-    assert.match(text, /Link: https:\/\/sb\.example\.test\/storage\/v1\/object\/public\/question-images\/u1\/generated-1\.png/);
+    assert.match(text, /Nothing uploaded|Nothing was uploaded|Preview only/i);
 });
 
 test("Google image processing requires explicit reviewer confirmation", async () => {

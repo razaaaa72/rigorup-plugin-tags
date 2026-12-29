@@ -57,7 +57,7 @@ test("whoami reports the running version and verifies requested course access", 
   await client.connect(b);
   try {
     const local = await client.callTool({ name: "whoami" });
-    assert.match(local.content[0].text, /0\.14\.0.*Local session only/);
+    assert.match(local.content[0].text, /0\.15\.0.*Local session only/);
     assert.equal(reads, 0);
     const verified = await client.callTool({ name: "whoami", arguments: { course: id } });
     assert.match(verified.content[0].text, /Course read verified/);

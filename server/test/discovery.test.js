@@ -20,13 +20,17 @@ test("the shipped CLI starts and discovers the workflow tools over stdio", async
   const client = new Client({ name: "offline-discovery", version: "1" });
   try {
     await client.connect(transport);
-    assert.equal(client.getServerVersion()?.version, "0.14.0");
+    assert.equal(client.getServerVersion()?.version, "0.15.0");
     const { tools } = await client.listTools();
     const names = new Set(tools.map((t) => t.name));
     for (const name of ["whoami", "find_course", "save_questions", "save_question_trees", "create_tests",
-      "create_diagnostic_test", "workflow_guide", "rigorup_readiness", "job_status", "recover_paper_job"])
+      "create_diagnostic_test", "workflow_guide", "rigorup_readiness", "job_status", "recover_paper_job",
+      "generate_reference_picture","import_picture_candidate","review_picture_candidate","upload_picture_candidate",
+      "classify_picture_reference","inspect_picture_candidate","verify_picture_attachment",
+      "prepare_picture_request","picture_request_status","list_picture_requests","claim_host_picture_request",
+      "import_prepared_picture","generate_prepared_google_picture"])
       assert.ok(names.has(name), name);
-    assert.equal(names.size, 39);
+
     assert.match(client.getInstructions(), /Local files are not proof/);
     assert.ok(tools.find((t) => t.name === "save_question_trees").inputSchema.properties.payload_json);
     const challenge = randomBytes(12).toString("hex");

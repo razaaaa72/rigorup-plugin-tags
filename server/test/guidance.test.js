@@ -87,21 +87,21 @@ test("a copied paper whose options are pictures is cropped as one picture with t
     assert.match(text, /"A", "B", "C", "D"/);
 });
 
-test("new MCQs include picture questions, with Google generation reserved for approved source photos", async () => {
+test("new MCQs include picture questions with reviewed reference images", async () => {
     for (const text of [await prompt("create_questions")]) {
         assert.match(text, /At least 3 of the 50 questions are picture questions/);
         assert.match(text, /draw_picture/);
         assert.match(text, /"Image 1", "Image 2", "Image 3", "Image 4"/);
         assert.match(text, /Never put the original source crop in an adapted question/);
-        assert.match(text, /generate_similar_picture/);
-        assert.match(text, /reviewer approval for Google processing/);
+        assert.match(text, /generate_reference_picture/);
+        assert.match(text, /reviewer explicitly approves sending the crop/);
         assert.doesNotMatch(text, /No questions that need a diagram/);
     }
     assert.match(await prompt("create_questions", { count: "20" }), /At least 1 of the 20 questions is a picture question/);
     // An adapted paper redraws its own pictures; an exact copy crops them.
     const paper = await prompt("import_exam_questions");
     assert.match(paper, /use draw_picture for graphs and simple diagrams/);
-    assert.match(paper, /generate_similar_picture for source photos or photomicrographs/);
+    assert.match(paper, /reference picture workflow for source photos or photomicrographs/);
 });
 
 test("all question workflows require the same global single-dollar KaTeX format and spaced explanations", async () => {
@@ -175,4 +175,20 @@ test("every question must be inside the exact course's syllabus, checked against
 test("SKILL.md is in step with the guidance", () => {
     const file = readFileSync(new URL("../../skills/rigorup-questions/SKILL.md", import.meta.url), "utf8");
     assert.equal(file, skillMarkdown());
+});
+
+test("standing working rules reach the AI in every entry point, so the reviewer never pastes them", async () => {
+    const skill = skillMarkdown();
+    assert.ok(Buffer.byteLength(skill) < 24_000, `the whole skill loads in Antigravity (${Buffer.byteLength(skill)} bytes)`);
+    for (const [name, text] of [["skill", skill], ["create", await prompt("create_questions")], ["paper", await prompt("import_exam_questions")]]) {
+        const rules = text.slice(text.indexOf("## Working without being asked"));
+        assert.ok(rules.startsWith("## Working"), name);
+        for (const rule of [/Do not stop to ask/, /Stop only (?:for|when)/, /continue the (?:open|existing) job/i, /every page/, /restart/,
+            /Never call a Google or other paid image/i, /choose another picture question/i, /drafts/])
+            assert.match(rules, rule, `${name}: ${rule}`);
+    }
+    const create = await prompt("create_questions");
+    assert.match(create, /noticeably longer/);
+    assert.match(create, /Plan the \d+ (?:verified )?references before writing/);
+    assert.match(create, /disputed/);
 });

@@ -1,3 +1,4 @@
+import { seedPictureReceipts } from './helpers/picture-receipts.js';
 // The review after saving: the AI solves each saved multiple-choice question again without its answer key,
 // and the server compares the answers with the key. Runs offline: the Rigorup API is faked.
 // Run from the repository root: node --test server/test/
@@ -68,6 +69,7 @@ function fakeContext() {
 }
 
 async function connect(ctx) {
+    await seedPictureReceipts(ctx);
     withSnapshotApi(ctx);
     const server = createServer(() => ctx, null);
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();

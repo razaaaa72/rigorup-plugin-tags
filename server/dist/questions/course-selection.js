@@ -5,6 +5,44 @@ import { fileLock } from "../auth/lock.js";
 import { UserFacingError } from "../errors.js";
 
 const file = dir => join(dir, "course-selection.json");
+const normalize = value => String(value ?? "").trim().toLowerCase().replace(/\s+/g," ");
+const fields = new Set(["title","board","qualification","tier","status","code","id"]);
+
+/** A course name, with the status people paste after it from a course list, e.g. "... (9700)(draft)". */
+function namedCourse(name) {
+    const match=/^(.*\S)\s*\((draft|published|archived)\)$/i.exec(name);
+    return match ? {query:match[1],status:match[2],explicit:false} : {query:name,explicit:false};
+}
+/** Explicit qualifiers are separated by |, for example Biology 9700 | qualification=A Level. */
+export function parseCourseSelector(input) {
+    const pieces=String(input).split("|").map(x=>x.trim()).filter(Boolean);
+    if(pieces.length<2 && !/^(title|board|qualification|tier|status|code|id)=/i.test(pieces[0]??""))
+        return namedCourse(String(input).trim());
+    const selector={explicit:true};
+    for(const piece of pieces) {
+        const match=/^([a-z]+)=(.+)$/i.exec(piece);
+        const key=match?match[1].toLowerCase():"title", value=(match?match[2]:piece).trim();
+        if(!fields.has(key) || !value || selector[key]) throw new UserFacingError("Use one title, code, board, qualification, tier, status or id per course selector.");
+        selector[key]=value;
+    }
+    if(!selector.title && !selector.code && !selector.id)
+        throw new UserFacingError("Include an exact course title, syllabus code or ID.");
+    return {...selector,query:selector.title??selector.code??selector.id};
+}
+export function matchingCourses(rows,selector) {
+    const title=selector.explicit?selector.title:selector.query;
+    return rows.filter(row=>{
+        if(title && normalize(row.title)!==normalize(title)) return false;
+        for(const key of ["board","qualification","tier","status"])
+            if(selector[key] && normalize(row[key])!==normalize(selector[key])) return false;
+        if(selector.id && normalize(row.id)!==normalize(selector.id)) return false;
+        if(selector.code) {
+            const escaped=selector.code.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+            if(!new RegExp("(^|[^a-z0-9])"+escaped+"([^a-z0-9]|$)","i").test(String(row.title??""))) return false;
+        }
+        return true;
+    });
+}
 async function read(dir) {
     try { return JSON.parse(await readFile(file(dir), "utf8")); }
     catch (error) {

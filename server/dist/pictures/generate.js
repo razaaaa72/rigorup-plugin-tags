@@ -9,7 +9,8 @@ const MAX_IMAGE_SIDE = 8192;
 const PREVIEW_SIDE = 900;
 
 /** Generates a distinct image from a local PDF crop without uploading anything to Rigorup. */
-export async function generateSimilarPicture({ sourcePng, visualBrief, apiKey, model = DEFAULT_GEMINI_IMAGE_MODEL, fetchImpl = fetch }) {
+export async function generateSimilarPicture({ sourcePng, visualBrief, apiKey, model = DEFAULT_GEMINI_IMAGE_MODEL, fetchImpl = fetch, descriptionOnly = false }) {
+    const started = Date.now();
     if (typeof apiKey !== "string" || !apiKey.trim() || /^\$\{[^}]+\}$/.test(apiKey.trim()))
         throw new UserFacingError("Realistic image generation is not configured. Use configure_image_generation or set GEMINI_API_KEY in the MCP server environment. No image was sent or uploaded.");
     if (!Buffer.isBuffer(sourcePng) || sourcePng.length === 0 || sourcePng.length > MAX_SOURCE_BYTES)
@@ -30,7 +31,8 @@ export async function generateSimilarPicture({ sourcePng, visualBrief, apiKey, m
         throw new UserFacingError("The source crop dimensions are outside the supported range.");
 
     const prompt = [
-        "Create an original, realistic educational image that is visibly different from the supplied crop, which is a visual reference only.",
+        descriptionOnly ? "Create an original, realistic educational image using only the following written brief." :
+            "Create an original, realistic educational image that is visibly different from the supplied crop, which is a visual reference only.",
         "Preserve the relevant subject, visible scientific stage or phenomenon, and exam-useful composition.",
         "Make it clearly different from the source by creating a new specimen or scene and changing incidental visual details. Do not copy the exact source image.",
         "Do not turn a photograph or micrograph into a schematic, chart, icon, or cartoon. Do not add labels, captions, numbers, borders, or text unless the reviewer brief explicitly requires them.",
@@ -52,7 +54,7 @@ export async function generateSimilarPicture({ sourcePng, visualBrief, apiKey, m
                 model,
                 input: [
                     { type: "text", text: prompt },
-                    { type: "image", mime_type: "image/png", data: sourcePng.toString("base64") },
+                    ...(descriptionOnly ? [] : [{ type: "image", mime_type: "image/png", data: sourcePng.toString("base64") }]),
                 ],
                 response_format: { type: "image", mime_type: "image/png", image_size: "1K" },
             }),
@@ -97,5 +99,6 @@ export async function generateSimilarPicture({ sourcePng, visualBrief, apiKey, m
     const scale = Math.min(1, PREVIEW_SIDE / Math.max(image.width, image.height));
     const previewCanvas = createCanvas(Math.max(1, Math.round(image.width * scale)), Math.max(1, Math.round(image.height * scale)));
     previewCanvas.getContext("2d").drawImage(image, 0, 0, previewCanvas.width, previewCanvas.height);
-    return { png, preview: await previewCanvas.encode("png"), width: image.width, height: image.height };
+    return { png, preview: await previewCanvas.encode("png"), width: image.width, height: image.height,
+        metadata: {model, elapsed_ms:Date.now()-started, usage:result.usage ?? null} };
 }
