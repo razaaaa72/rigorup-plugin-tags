@@ -214,3 +214,15 @@ test("the trial never leaves both plugins on, and puts the usual one back as it 
         assert.deepEqual(t.read(), { rigorup: on });
     }
 });
+
+test("a textbook's printed heading is told apart from a wide figure", async () => {
+    const { pixelEvidence } = await import("../dist/pdf/figures.js"), { createCanvas } = await import("@napi-rs/canvas");
+    const look = async (draw) => {
+        const c = createCanvas(840, 60), g = c.getContext("2d");
+        g.fillStyle = "#fff"; g.fillRect(0, 0, 840, 60); g.fillStyle = "#0a54ab"; g.strokeStyle = "#0a54ab"; g.lineWidth = 2; g.font = "18px sans-serif";
+        draw(g);
+        return (await pixelEvidence(c.toBuffer("image/png"))).heading;
+    };
+    assert.equal(await look((g) => { g.fillRect(0, 0, 840, 2); g.fillRect(0, 0, 260, 48); g.fillStyle = "#fff"; g.fillText("ECONOMICS IN PRACTICE", 10, 30); }), true);
+    assert.equal(await look((g) => { g.fillRect(0, 30, 840, 2); for (let x = 20; x < 840; x += 80) { g.fillRect(x, 22, 2, 18); g.fillText(String(x / 20), x, 56); } }), false, "a number line is a figure");
+});

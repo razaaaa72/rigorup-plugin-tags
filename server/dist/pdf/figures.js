@@ -196,5 +196,7 @@ export async function pixelEvidence(bytes) {
     }
     const tones = [...bins].filter((n) => n > lum.length * 0.004).length;
     const share = (n) => round(n / Math.max(1, blocks));
-    return { textured: share(textured), soft: share(soft), flat: share(flat), sharp: share(sharp), tones, rules, panel: full / h >= 0.6 };
+    return { textured: share(textured), soft: share(soft), flat: share(flat), sharp: share(sharp), tones, rules, panel: full / h >= 0.6,
+        // A printed heading: a wide low strip with one solid colour behind part of it.
+        heading: w >= h * 6 && Math.max(...bins.subarray(0, 30)) >= lum.length * 0.15 };
 }

@@ -255,7 +255,7 @@ export async function recordExclusion(ctx, job, entry, signed = null) {
     const asked = QUESTION_LINE.test(await pageText(sourcePdf(job), region.page).catch(() => "1 unread page"));
     const doubtful = photographic ? "looks like a photograph or micrograph" : !asked || area < 0.02 ? null
         : ["logo_or_watermark", "decoration"].includes(entry.reason) ? "is on a page of questions and is not repeated like a logo"
-            : ["answer_space", "text_or_formula_box"].includes(entry.reason) && !ruledBox(evidence) ? "has no ruled lines or filled box" : null;
+            : ["answer_space", "text_or_formula_box"].includes(entry.reason) && !ruledBox(evidence) && !(job.textbook && evidence.heading) ? "has no ruled lines or filled box" : null;
     let settled = !doubtful;
     if (!settled && entry.repeat_of) {
         const figure = requireFigure(job, entry.repeat_of);
