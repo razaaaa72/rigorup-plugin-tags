@@ -24,7 +24,10 @@ Stop only for what needs a person, and finish everything else first: a name that
 - Save in batches of about 5. Everything stays as drafts.
 - Exam question PDFs restart their numbering in each section (Easy, Medium, Hard). Read every page with images true, and in record_exam_image_count list every page with the numbers as printed, [] for none.
 - A fixed question keeps its reference; send another in fix_question only if it now mirrors another question.
-- Pictures: redraw graphs and line diagrams with draw_picture; for a shaded diagram say what you see in crop_shows. For a photo or micrograph use the host's own image generator through the reference picture workflow; it needs no extra permission, because the host already reads these PDFs. Show the candidates and ask the expert once. Never call a Google or other paid image service without separate approval. In a topic job, if no faithful image can be made, choose another picture question that suits a line diagram. Never pass a drawing off as a photo or micrograph.
+- Pictures: redraw graphs and line diagrams with draw_picture (crop_shows: what a shaded diagram shows). Photos and micrographs: the host's own image generator through the reference picture workflow, without extra permission; ask the expert once. Never call a Google or other paid image service without separate approval. If none can be made now, leave the figure open and go on. Never choose another picture question instead, and never pass a drawing off as a photo or micrograph.
+- After start_job: scan_source_figures, then record_source_figures for every figure (unsure: UNKNOWN). Give picture tools job_code, draw_picture also figure_ids. After saving: review_question_picture.
+- Save with auto_repair true. A refusal's allowedMethods say what to do instead.
+- End with quality_report, given unchanged. Only quality_status COMPLETED means complete.
 - In review_picture_candidate always send reviewed_question exactly as it will be saved.
 - If a tool refuses something, fix what it names and send it again.`;
 export const SERVER_INSTRUCTIONS = `Rigorup MCP helps the Rigorup academic team put questions into a Rigorup course as drafts, using their own AI.
@@ -148,7 +151,7 @@ Rules:
 - If the host offers a built-in image subagent, it can save a candidate locally. Import the saved file with import_picture_candidate and origin antigravity. Host model and tool availability vary. The MCP server cannot invoke the host subagent.
 - Inspect both images with inspect_picture_candidate. Ask a subject expert to compare assessed structures, labels, scale and the actual question and answer. Never invent magnification or scale. Record only an explicit human decision with review_picture_candidate.
 - After explicit upload approval, call upload_picture_candidate with the candidate ID, hash and confirmed_upload true. Attach the returned URL to the correct flat question or tree node. Use verify_picture_attachment with that payload and re-review any changed question or answer. Structured answers may require manual comparison.
-- If no suitable image can be made or approved: in a topic job, choose another picture question that suits a line diagram; in a paper job, leave that question for the reviewer and finish the others. Never substitute an SVG or an original source crop for an adapted photograph.
+- If no suitable image can be made or approved now, leave that question for the reviewer and finish the others: its source figure stays open in the job. Only the reviewer can decide to go on without it (review_source_figure, waive). A real licensed photograph or micrograph can be imported with origin authentic, its credit and its licence. Never substitute an SVG or an original source crop for an adapted photograph.
 
 - Every diagram, graph, table picture or photo a student needs must be put on the node that shows it. Use crop_pdf_picture for exact copies. For adapted questions, use draw_picture for graphs and simple diagrams. For a photo, photomicrograph, specimen or realistic apparatus image, use the reference picture workflow below. Never replace a photo or micrograph with a schematic, and never use the original crop as the adapted image.
 - A generated adapted image must be original and visibly different while preserving the relevant subject, scientific stage or phenomenon and the useful composition. Do not add labels or text unless the question needs them. Check the returned preview against the source and question. If a structure, stage, label or other assessed detail looks wrong or unclear, do not save it. Stop and report that the image needs human review.
@@ -255,12 +258,12 @@ ${sequence}
 ## Picture questions
 - At least ${pictures} of the ${n} questions ${pictures === 1 ? "is a picture question" : "are picture questions"} (the standard is 3 of every 50; if I ask for a different number, use mine). Spread them out.
 - Base each one on a picture question of the reference material, the exam questions PDF first. Redraw a graph, chart or simple diagram with draw_picture, keeping its assessed concept while changing values, labels or layout. For a source photograph, photomicrograph, specimen or realistic apparatus image, use the reference picture workflow. Preserve the relevant subject, scientific stage or phenomenon, assessed feature and useful composition, while creating an original, visibly different image. Never put the original source crop in an adapted question. Never replace a photo or micrograph with a schematic.
-- When the exam questions PDF has more picture questions than that, match the number of picture questions in the exam questions PDF: count them and give start_job exam_images. If neither the drawing tool nor the reference picture workflow can recreate an assessed visual accurately, do not fake it: choose another picture question of the reference material that suits a line diagram, and say so in the report.
+- When the exam questions PDF has more picture questions than that, match the number of picture questions in the exam questions PDF: count them and give start_job exam_images. Every figure recorded for the job needs its own question with a picture of its own kind: an extra graph never stands in for a missing photograph. If one cannot be recreated accurately now, do not fake it or drop it: leave it open and say so in the report.
 - Use draw_picture for supported graphs and simple diagrams. Use the reference picture workflow for source photos and photomicrographs. Never put the original source crop in an adapted question. Put the reviewed or drawn link in image_url.
 - Two forms:
   - One picture with text options (layout "single"), e.g. a graph the student reads or interprets.
   - Four pictures in one (layout "four"), e.g. "Which graph shows ...?". The tool labels them Image 1 to Image 4; the options are exactly "Image 1", "Image 2", "Image 3", "Image 4" in that order, so the correct letter is the correct image's number. Each wrong image shows a realistic student error.
-- draw_picture accurately draws line graphs, bar charts and simple line diagrams in SVG (boxes, lines, arrows and labels). It cannot draw realistic cells, organs, organisms or apparatus, and it cannot create photos. Use the reference picture workflow for source photos and photomicrographs. If the workflow is unavailable or the source does not include a usable image, do not fake it: choose another picture question.
+- draw_picture accurately draws line graphs, bar charts and simple line diagrams in SVG (boxes, lines, arrows and labels). It cannot draw realistic cells, organs, organisms or apparatus, and it cannot create photos. Use the reference picture workflow for source photos and photomicrographs. If the workflow is unavailable, do not fake it: leave the figure open for the reviewer.
 - The picture must be needed to answer, and the stem must not repeat what the picture shows.
 - Check every returned preview. For a drawn visual, verify that exactly one image answers the question and that values, units, scales and labels are readable. For a generated photograph, compare the source and generated previews. Check the relevant specimen or scientific stage and do not save an image with a wrong or unclear assessed feature. A model-generated image is not evidence of scientific accuracy and must be reviewed by a person.
 - The explanation refers to the pictures by name, e.g. "Image 3 is correct because ...".
@@ -352,12 +355,12 @@ Steps:
 1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
 2. Call get_course_tree with the course name, link or id (my exact words; only if it still lists several courses, ask me which one). Find the sub-module and, for each question, the micro-module it tests; every question must have both ids. If none matches, stop and ask me.
 3. If I gave the specification PDF, read it first (see "Syllabus"). Then read the exam questions PDF and the revision notes PDF with read_pdf, every page (images false is enough for text; use images true for pages with tables or diagrams), and check each is for this course's board, level and tier.
-4. Call start_job with the course, exam_questions_pdf, revision_notes_pdf and the count (the standard plan unless I asked otherwise), with the count of picture questions in exam_images if known. Read every exam PDF page with images true, then use record_exam_image_count to record the picture questions page by page. Leave uncertain counts flagged. Keep the job_code.
-5. Write the questions following "Syllabus", "Reference material", the team rules and the question format below. Use draw_picture for supported graphs and simple diagrams. Use the reference picture workflow for source photos or photomicrographs. If no image tool can make the assessed visual accurately, choose another picture question and say so in the report.
+4. Call start_job with the course, exam_questions_pdf, revision_notes_pdf and the count (the standard plan unless I asked otherwise), with the count of picture questions in exam_images if known. Read every exam PDF page with images true, then use record_exam_image_count to record the picture questions page by page. Leave uncertain counts flagged. Keep the job_code. Then record every source figure: scan_source_figures, record_source_figures.
+5. Write the questions following "Syllabus", "Reference material", the team rules and the question format below. Use draw_picture for supported graphs and simple diagrams. Use the reference picture workflow for source photos or photomicrographs. If a source photo cannot be made accurately now, leave its figure open and say so in the report.
 6. Call save_questions with source "ai_generated" and the job_code, in batches. If some are refused, fix only those and send them again under the same keys. Check the distribution and job lines each save gives against the plan.
 7. Run the review for every review_code the saves gave, both stages (see "Review after saving").
-8. Make the tests: call create_tests with all the set codes the saves gave (see "Tests").
-9. Tell me the environment, how many were saved, the distribution (difficulty, picture, table, how many mirror a verified reference question and which reference PDFs you used), any reference that did not count, any warnings, the review result, whether the syllabus was checked with or without the specification PDF, the tests made, and anything you could not verify.
+8. Compare every picture with its source (review_question_picture), then make the tests: call create_tests with all the set codes the saves gave (see "Tests").
+9. Call quality_report and give me its text unchanged. Then tell me the environment, how many were saved, the distribution (difficulty, picture, table, how many mirror a verified reference question and which reference PDFs you used), any reference that did not count, any warnings, the review result, whether the syllabus was checked with or without the specification PDF, the tests made, and anything you could not verify.
 
 ${WORKING_RULES}
 
@@ -449,13 +452,14 @@ ${SYLLABUS_RULES}
 
 Every question must have micro_module_id, with module_id and sub_module_id, from get_course_tree.
 
-${QUESTION_RULES.slice(QUESTION_RULES.indexOf("## Explanations"), QUESTION_RULES.indexOf("## Pictures"))}
+${QUESTION_RULES.slice(QUESTION_RULES.indexOf("## Explanations"), QUESTION_RULES.indexOf("## Pictures")).replace(/^- The server refuses a multiple-choice question whose explanation.*$/m, "- The server refuses an explanation that breaks these rules and names what is wrong.")}
 
 ## Pictures
-- Crop exact copies with crop_pdf_picture. Give draw_picture the reference_kind and reference_crop; check labels and units.
-- Check list_picture_requests before preparing. prepare_picture_request, claim_host_picture_request once, invoke the host generator once, then import_prepared_picture. Never fall back to another provider automatically.
-- Draft from the actual image. A subject expert checks structures, labels, scale, originality and answers. Never invent magnification.
-- After separate approval upload_picture_candidate uploads the exact bytes. Attach to the correct node and verify_picture_attachment. Re-review edits. Never invent URLs.
+- Every source figure gets a picture of its own kind. Never replace a photo or micrograph with a schematic or another graph.
+- Exact copies: crop_pdf_picture. draw_picture: give reference_kind and reference_crop; check labels and units.
+- list_picture_requests, prepare_picture_request, claim_host_picture_request once, generate once in the host, import_prepared_picture. Never switch provider automatically.
+- A subject expert checks structures, labels, scale, originality and answers. Never invent magnification.
+- After separate approval upload_picture_candidate; attach to the correct node; verify_picture_attachment. Re-review edits. Never invent URLs.
 
 ${REVIEW_RULES}
 

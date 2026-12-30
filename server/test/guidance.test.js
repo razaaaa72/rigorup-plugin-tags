@@ -186,6 +186,11 @@ test("standing working rules reach the AI in every entry point, so the reviewer 
         for (const rule of [/Do not stop to ask/, /Stop only (?:for|when)/, /continue the (?:open|existing) job/i, /every page/, /restart/,
             /Never call a Google or other paid image/i, /choose another picture question/i, /drafts/])
             assert.match(rules, rule, `${name}: ${rule}`);
+        // 0.16.0: the old rule let a model swap a photo question for one it could draw. It must read as a prohibition.
+        assert.match(rules, /Never choose another picture question instead/, name);
+        assert.doesNotMatch(text, /suits a line diagram/, name);
+        assert.match(rules, /record_source_figures/, name);
+        assert.match(rules, /quality_report/, name);
     }
     const create = await prompt("create_questions");
     assert.match(create, /noticeably longer/);

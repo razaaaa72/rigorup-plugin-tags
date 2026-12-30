@@ -23,7 +23,10 @@ Stop only for what needs a person, and finish everything else first: a name that
 - Save in batches of about 5. Everything stays as drafts.
 - Exam question PDFs restart their numbering in each section (Easy, Medium, Hard). Read every page with images true, and in record_exam_image_count list every page with the numbers as printed, [] for none.
 - A fixed question keeps its reference; send another in fix_question only if it now mirrors another question.
-- Pictures: redraw graphs and line diagrams with draw_picture; for a shaded diagram say what you see in crop_shows. For a photo or micrograph use the host's own image generator through the reference picture workflow; it needs no extra permission, because the host already reads these PDFs. Show the candidates and ask the expert once. Never call a Google or other paid image service without separate approval. In a topic job, if no faithful image can be made, choose another picture question that suits a line diagram. Never pass a drawing off as a photo or micrograph.
+- Pictures: redraw graphs and line diagrams with draw_picture (crop_shows: what a shaded diagram shows). Photos and micrographs: the host's own image generator through the reference picture workflow, without extra permission; ask the expert once. Never call a Google or other paid image service without separate approval. If none can be made now, leave the figure open and go on. Never choose another picture question instead, and never pass a drawing off as a photo or micrograph.
+- After start_job: scan_source_figures, then record_source_figures for every figure (unsure: UNKNOWN). Give picture tools job_code, draw_picture also figure_ids. After saving: review_question_picture.
+- Save with auto_repair true. A refusal's allowedMethods say what to do instead.
+- End with quality_report, given unchanged. Only quality_status COMPLETED means complete.
 - In review_picture_candidate always send reviewed_question exactly as it will be saved.
 - If a tool refuses something, fix what it names and send it again.
 
@@ -80,15 +83,16 @@ Rules:
 - Never add a "Why other options are incorrect" section, and never a line per wrong option. No empty headings and no filler ("N/A", "None", "See above").
 - No shortcuts and nothing assumed: define each term before using it, and never write "obviously" or "simply". An easy question gets as full an explanation as a hard one.
 - The explanation agrees with the answer key: its working leads to the correct option and its last line names it.
-- The server refuses a multiple-choice question whose explanation misses a heading or has them out of order, puts heading content on the heading line, misses a blank line between sections, has an empty heading, skips or merges steps, has fewer than 60 words, discusses the wrong options, names another answer than the key, or whose last line is not exactly the form above with the key's letter.
+- The server refuses an explanation that breaks these rules and names what is wrong.
 
 
 
 ## Pictures
-- Crop exact copies with crop_pdf_picture. Give draw_picture the reference_kind and reference_crop; check labels and units.
-- Check list_picture_requests before preparing. prepare_picture_request, claim_host_picture_request once, invoke the host generator once, then import_prepared_picture. Never fall back to another provider automatically.
-- Draft from the actual image. A subject expert checks structures, labels, scale, originality and answers. Never invent magnification.
-- After separate approval upload_picture_candidate uploads the exact bytes. Attach to the correct node and verify_picture_attachment. Re-review edits. Never invent URLs.
+- Every source figure gets a picture of its own kind. Never replace a photo or micrograph with a schematic or another graph.
+- Exact copies: crop_pdf_picture. draw_picture: give reference_kind and reference_crop; check labels and units.
+- list_picture_requests, prepare_picture_request, claim_host_picture_request once, generate once in the host, import_prepared_picture. Never switch provider automatically.
+- A subject expert checks structures, labels, scale, originality and answers. Never invent magnification.
+- After separate approval upload_picture_candidate; attach to the correct node; verify_picture_attachment. Re-review edits. Never invent URLs.
 
 ## Review after saving
 A save that saves questions ends with a review_code. Run the review straight away, in this chat. Nothing is published until it is finished, and a test with a flag left is only a draft.
