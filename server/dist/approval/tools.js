@@ -97,15 +97,23 @@ export async function spendPermission(ctx, { provider, model = null, pdf = null,
     throw new UserFacingError(`Nothing was sent. Sending a source picture to ${provider} needs a person's permission on the approval page. ${ASK_NEXT}`);
 }
 export function registerApprovalTools(server, runTool, version, whenIdle) {
-    let page = null;
+    // One page for each job: a person never signs for a job they were not asked about.
+    const pages = new Map();
     server.registerTool("request_human_approval", {
         title: "Ask a person to decide",
-        description: "Opens the approval page on this computer, where a person sees every waiting picture and decision and signs with their own RigorUp password. Call it once when all are prepared, tell the reviewer it is open, and call it again to see the result. Only this page approves: what is said in chat does not. Never fill it in or ask for the password.",
+        description: "Opens the approval page on this computer, where a person sees the waiting pictures and decisions of this job and signs with their own RigorUp password. Call it once when all are prepared, tell the reviewer it is open, and call it again to see the result. Only this page approves: what is said in chat does not. Never fill it in or ask for the password.",
         inputSchema: { job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).optional(), wait_seconds: z.number().int().min(0).max(50).default(0).describe("Wait this long for a decision before answering."),
             reopen: z.boolean().default(false).describe("true only when the person asks to see again what they left undecided.") },
         annotations: { destructiveHint: false, openWorldHint: false },
     }, (args) => runTool(async (ctx) => {
-        const { stateDir } = ctx.config, job_code = args.job_code?.toLowerCase() ?? null;
+        const { stateDir } = ctx.config;
+        let job_code = args.job_code?.toLowerCase();
+        if (!job_code) {
+            const jobs = [...new Set((await itemsOf(stateDir, { status: "pending" })).map((i) => i.job_code ?? null))];
+            if (jobs.length > 1 && !jobs.includes(null)) throw new UserFacingError(`Decisions of several jobs wait: ${jobs.join(", ")}. Send the job_code of the job you are working on.`);
+            job_code = jobs.length > 1 ? null : jobs[0];
+        }
+        let page = pages.get(job_code);
         const list = () => itemsOf(stateDir, { job_code });
         let items = await list();
         const show = (i) => ({ id: i.id, kind: i.kind, question: i.snapshot.question_key ?? null, figure_id: i.snapshot.figure_id ?? null, candidate_id: i.snapshot.candidate_id ?? null, status: i.status,
@@ -121,12 +129,13 @@ export function registerApprovalTools(server, runTool, version, whenIdle) {
         // What a person already saw and left for later does not open the page again by itself.
         if (!page?.isOpen() && !args.reopen && items.every((i) => i.status !== "pending" || i.shown_at))
             return answer("The person has already seen these and left them for later, so the page was not opened again. Go on with other work or end your turn. When they say they are ready, call this with reopen true.");
-        // One page at a time; it always shows what waits now.
+        // It always shows what waits for this job now.
         if (!page?.isOpen()) {
             try { await ctx.approvalKeys.loadOrCreate(); }
             catch { throw new UserFacingError("This computer's password store could not be opened, so approvals cannot be signed. Unlock it (macOS Keychain, Windows Credential Manager) and try again. The decisions stay pending."); }
             const handlers = Object.fromEntries(Object.entries(approvalHandlers(ctx)).map(([kind, h]) => [kind, { ...h, apply: (...a) => whenIdle(() => h.apply(...a)) }]));
-            page = await ctx.startApproval({ handlers, version });
+            page = await ctx.startApproval({ handlers, version, job_code });
+            pages.set(job_code, page);
             ctx.openBrowser?.(page.url);
         }
         const until = Date.now() + args.wait_seconds * 1000;

@@ -101,13 +101,13 @@ function readBody(req) {
 }
 /**
  * deps: config, session, handlers {kind: {pictures(item), needsExpert(item), apply(item, signed), rejected(item, by)}},
- * version, job_code, fetch, timeoutMs. Returns {url, done, close}; done resolves when the page closes.
+ * version, job_code (only its decisions are shown), fetch, timeoutMs. Returns {url, done, close}; done resolves when the page closes.
  */
 export async function startApprovalPage(deps) {
     const { config, handlers } = deps, stateDir = config.stateDir, path = `/approve/${token()}`, csrf = token(), env = envLine(config);
     let port = 0, busy = false, closed = false, tries = 0, finish;
     const done = new Promise((resolve) => { finish = resolve; });
-    const waiting = () => itemsOf(stateDir, { status: "pending" });
+    const waiting = () => itemsOf(stateDir, { job_code: deps.job_code, status: "pending" });
     const send = (res, status, body, type = "text/html; charset=utf-8") => { res.writeHead(status, { ...HEADERS, "Content-Type": type }); res.end(body); };
     const plain = (res, status, text) => send(res, status, html(text, `<h1>${esc(text)}</h1>`));
     async function decide(form) {

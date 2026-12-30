@@ -46,7 +46,8 @@ export const consume = (stateDir, id, digest) => change(stateDir, (items) => {
 });
 /** Marks what the page showed, so the same undecided items do not open it again. */
 export const markShown = (stateDir, digests) => change(stateDir, (items) => { for (const i of items) if (digests.includes(i.digest)) i.shown_at = new Date().toISOString(); });
-export async function itemsOf(stateDir, { job_code = null, status = null } = {}) {
-    return (await readAll(stateDir)).filter((i) => (!job_code || i.job_code === job_code) && (!status || i.status === status));
+/** job_code null: only what belongs to no job, such as the choice of a course; left out: everything. */
+export async function itemsOf(stateDir, { job_code, status = null } = {}) {
+    return (await readAll(stateDir)).filter((i) => (job_code === undefined || (i.job_code ?? null) === job_code) && (!status || i.status === status));
 }
 export const findItem = async (stateDir, id) => (await readAll(stateDir)).find((i) => i.id === id) ?? null;

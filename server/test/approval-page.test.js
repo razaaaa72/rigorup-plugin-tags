@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { approvalProblems, listCandidates } from "../dist/pictures/approval.js";
 import { CandidateStore } from "../dist/pictures/workflow.js";
-import { itemsOf } from "../dist/approval/queue.js";
+import { ask, itemsOf } from "../dist/approval/queue.js";
 import { compare, mcq, open, save, sourceWith, startJob, world } from "./helpers/figures.js";
 import { memoryKeys, person, TEACHER } from "./helpers/person.js";
 import { waiting } from "./helpers/waiting.js";
@@ -154,4 +154,18 @@ test("a full picture question goes from candidate to verified with one person's 
     const report = await w.call("quality_report", { job_code: w.code });
     assert.equal(report.data.image_coverage[0].approved, 1);
     assert.equal((await listCandidates(new CandidateStore(w.dir))).length, 1);
+});
+
+test("the page of one job never shows or signs what waits for another", async () => {
+    const w = await waiting();
+    await w.prepare();
+    const other = { kind: "exclusion", snapshot: { region: "p9-9", asks: "Leave out the region of another job?" } };
+    await ask(w.dir, { ...other, id: "exclusion:jb-aaaaaa:p9-9", job_code: "jb-aaaaaa" });
+    // Without a job code the assistant is told which jobs wait, and nothing opens.
+    assert.match((await w.call("request_human_approval", {})).text, /jb-aaaaaa/);
+    assert.equal(w.human.opened.length, 0);
+    await w.call("request_human_approval", { job_code: w.code });
+    assert.doesNotMatch(await w.human.page(), /another job/);
+    assert.equal((await w.human.decide()).status, 200);
+    assert.deepEqual((await itemsOf(w.dir, { status: "pending" })).map((i) => i.job_code), ["jb-aaaaaa"]);
 });
