@@ -362,7 +362,8 @@ test("the four focused tests use only the job's own questions, and a standard jo
     assert.match(out, /Published: Mixed - Experiments - Sub Module \(20 questions, 35 minutes\)/);
 });
 
-test("a question whose explanation fails the format is reported, and its test is still made, as a draft", async () => {
+// Rule changed on 2026-12-30 (0.16.0): until then the test was made as a draft. A draft is no longer a way around the format.
+test("a question whose explanation fails the format is reported, and no test is made, not even a draft", async () => {
     const { ctx, sent, stored } = fakeContext();
     const quality = await import("../dist/questions/quality.js");
     const client = await connect(ctx);
@@ -374,13 +375,13 @@ test("a question whose explanation fails the format is reported, and its test is
     assert.ok(quality.treeExplanationProblems({ ...broken, explanation: "It is A." }, "Question 1").length);
     const result = await client.callTool({ name: "create_tests", arguments: { course: COURSE, set_codes: [code], publish: true } });
     const out = text(result);
-    assert.ok(!result.isError, out);
-    assert.equal(sent.inserts.length, 4);
-    // With 10 of each level, the Mixed test takes the last 4 easy ones, so only the Easy test holds the broken one.
-    assert.equal(sent.publishes.length, 3);
-    assert.match(out, /Draft \(not published\): Easy - Experiments - Sub Module .*explanation.*format.*Research method q1/);
-    assert.match(out, /Published: Mixed - Experiments - Sub Module/);
-    assert.doesNotMatch(out, /Not made/);
+    assert.ok(result.isError, out);
+    assert.equal(sent.inserts.length, 0);
+    assert.equal(sent.publishes.length, 0);
+    assert.match(out, /Nothing made, not even a draft\. 1 question has an explanation that fails/);
+    assert.match(out, /Research method q1/);
+    assert.equal(result.structuredContent.code, "EXPLANATION_FORMAT_FAILED");
+    assert.deepEqual(result.structuredContent.questions.map((q) => [q.question_id, q.status, q.layout_only]), [[broken.id, "PENDING_REVIEW", false]]);
 });
 
 test("every test row has the fields the dashboard writes, and is saved as a draft before it is published", async () => {

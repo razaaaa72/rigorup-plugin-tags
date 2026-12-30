@@ -90,6 +90,7 @@ function fakeContext({ passages = [] } = {}) {
                 });
                 return { ok: true, saved, warnings: [] };
             },
+            updateTree: async ({ tree }) => { stored.set(tree.id, { ...stored.get(tree.id), ...structuredClone(tree) }); return { ok: true, warnings: [] }; },
             findQuestions: async (_org, title) => [...stored.values()].filter((q) => q.title === title).map((q) => ({ id: q.id, title: q.title, status: "draft", question_type: q.type, course_id: COURSE, created_at: q.created_at })),
             getQuestion: async (id) => (stored.has(id) ? structuredClone(stored.get(id)) : null),
             getTrees: async (ids) => ids.map((id) => stored.get(id)).filter(Boolean),
@@ -786,7 +787,8 @@ test("tree saves reject MCQ explanations that omit the teaching template and sep
     assert.equal(sent.trees.length, 0);
 });
 
-test("a legacy saved MCQ with a malformed explanation is reported, and its paper test is made as a draft", async () => {
+// Rule changed on 2026-12-30 (0.16.0): until then the paper's test was made as a draft.
+test("a legacy saved MCQ with a malformed explanation is reported, and its paper test is not made", async () => {
     const { ctx, sent, stored } = fakeContext();
     const client = await connect(ctx);
     const tree = {
@@ -810,10 +812,12 @@ test("a legacy saved MCQ with a malformed explanation is reported, and its paper
     const checked = await call(client, "check_explanations", { review_code: reviewCode, checks: [{ number: 1, explanation: "consistent", reference: "none" }] });
     assert.ok(checked.ok, checked.text);
     const made = await call(client, "create_tests", { course: COURSE, set_codes: [setCode, /"(qs-[0-9a-f]{6})"/.exec(second.text)[1]], publish: true });
-    assert.ok(made.ok, made.text);
-    assert.equal(sent.inserts.length, 1);
+    assert.equal(made.ok, false, made.text);
+    assert.equal(sent.inserts.length, 0);
     assert.equal(sent.publishes.length, 0);
-    assert.match(made.text, /Draft \(not published\).*explanation that fails the required format.*Stratified Sampling/);
+    assert.match(made.text, /explanation that fails the required format/);
+    assert.match(made.text, /Stratified Sampling/);
+    assert.match(stored.get(id).explanation, /^Step 1: Recall the definition\. Step 2/, "the saved question is left as it was");
 });
 
 /** Answers every part of every question blind, then checks the marking (verdicts: {number: {part: verdict}}). */
@@ -840,7 +844,7 @@ async function reviewPaper(client, rv, verdicts = {}) {
 }
 
 test("open-ended questions are reviewed part by part: blind answers first, then each part's mark scheme beside them", async () => {
-    const { ctx, sent } = fakeContext();
+    const { ctx, sent, stored } = fakeContext();
     const client = await connect(ctx);
     const started = await paperJob(client);
     const { job, pdf } = started;
@@ -876,12 +880,22 @@ test("open-ended questions are reviewed part by part: blind answers first, then 
     assert.match(checked.text, /Review finished\. Flagged: Review 1/);
     await reviewPaper(client, reviews[0]);
 
+    // Rule changed on 2026-12-30 (0.16.0): a flagged question stops the test; it used to make it a draft.
+    const flagged = await call(client, "create_tests", { course: COURSE, set_codes: codes });
+    assert.equal(flagged.ok, false);
+    assert.match(flagged.text, /The review flagged Review 1/);
+    assert.equal(sent.inserts.length, 0);
+    // The flagged question is corrected, and its corrected version reviewed.
+    const flaggedTree = structuredClone(stored.get(/\[(b{8}-[^\]]+)\]/.exec(firstSave.text)[1]));
+    flaggedTree.title = `${flaggedTree.title} (corrected)`;
+    const corrected = await call(client, "fix_question", { question: flaggedTree.id, if_updated_at: "v1", tree: flaggedTree });
+    assert.ok(corrected.ok, corrected.text);
+    await reviewPaper(client, reviews[1]);
     const made = await call(client, "create_tests", { course: COURSE, set_codes: codes });
     assert.ok(made.ok, made.text);
     assert.match(made.text, /May\/June 2025 Paper 4 0610\/42/);
     assert.match(made.text, /Draft \(not published\)/);
     assert.match(made.text, /AI-drafted mark scheme/);
-    assert.match(made.text, /flagged Review 1/);
     const data = sent.inserts[0].test_data;
     assert.equal(data.questionOrder.length, 2);
     const firstId = /\[(b{8}-[^\]]+)\]/.exec(firstSave.text)[1];

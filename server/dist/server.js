@@ -15,6 +15,7 @@ import { registerPictureRequests } from "./pictures/requests.js";
 import { figureJob, registerFigureTools } from "./pictures/figure-tools.js";
 import { assertDetail, assertMethod, enforced, FigureError, figureCapacity, figureProblems, figuresAt, inventoryGaps, isExact, jobScan, mappedFigures, refuseFigures, requireFigure, sourcePdf } from "./pictures/figures.js";
 import { assertReady, assertTries, gateLines, imageGate, openFlags, qualityStatus, questionLedger, recordRefusal, registerLedgerTools } from "./questions/ledger.js";
+import { assertExplanations, layoutRepairs } from "./questions/explanation-gate.js";
 import { MAX_REPAIRS, repairQuestion } from "./questions/repair.js";
 import { treeTableProblems } from "./questions/tables.js";
 import { explanationSheet, findReview, judge, picturePreview, pictureLinks, questionVersion, recordReview, reopenExplanationReview, REVIEW_PAGE, REVIEW_TYPES, reviewReference, reviewSheet, reviewState, reviewSummary, setReviewReference, syllabusCount, voidReviews, writtenParts, writtenSheet } from "./questions/review.js";
@@ -1211,6 +1212,7 @@ export function createServer(getContext, updates) {
                 .max(500)
                 .optional(),
             tree: treeNode.optional().describe("The whole edited tree, ids kept. Only for shape or picture changes."),
+            repair_layout: z.boolean().default(false).describe("true, instead of parts or tree: the server lays out a complete explanation again (headings, line breaks, the last line) without changing its words. It refuses when words are missing or wrong."),
             reference: z.object({ pdf: z.string().max(2000).optional(), page: z.number().int().min(1), question: z.string().min(1).max(40), quote: z.string().min(1).max(400) })
                 .optional().describe("Leave out to keep the question's reference: it is checked again and still counts. Send {pdf, page, question, quote} only when the changed question now mirrors another reference question of the job's PDFs."),
         },
@@ -1219,12 +1221,20 @@ export function createServer(getContext, updates) {
         const id = idIn(args.question);
         if (!id)
             throw new UserFacingError("Send the question id (get_question shows it).");
-        if (!args.parts === !args.tree)
-            throw new UserFacingError("Send either parts (text, marks, marking) or tree (shape changes), not both and not neither.");
+        if ([args.parts, args.tree, args.repair_layout].filter(Boolean).length !== 1)
+            throw new UserFacingError("Send either parts (text, marks, marking) or tree (shape changes), not both and not neither; or repair_layout true on its own.");
         await signedInOrg(ctx);
         const current = await ctx.api.getQuestion(id);
         if (!current)
             throw new UserFacingError("That question was not found, or this account cannot see it. Check the id.");
+        if (args.repair_layout) {
+            const repair = layoutRepairs(current);
+            if (!treeExplanationProblems(current, "question").length)
+                throw new UserFacingError("Not saved. The explanation is already in the required format.");
+            if (!repair.complete)
+                throw new UserFacingError(`Not saved. Laying it out again is not enough; write what is missing and send it in parts:\n${treeExplanationProblems(current, "question").map((p) => `- ${p}`).join("\n")}`);
+            args = { ...args, parts: repair.parts };
+        }
         const job = await jobOfQuestion(ctx.config.stateDir, current.id ?? id);
         const diagnosticKey = job?.kind === "diagnostic" ? Object.entries(job.saved).find(([, q]) => q.id === (current.id ?? id))?.[0] : null;
         const problems = diagnosticKey ? [] : fixProblems(current, args, job?.kind === "paper" ? job : null);
@@ -1245,6 +1255,10 @@ export function createServer(getContext, updates) {
             else
                 unassigned = microModuleProblems(map, current, "question").length > 0; // parts cannot set it: said below
         }
+        const jobKey = job && Object.entries(job.saved).find(([, q]) => String(q.id).toLowerCase() === id)?.[0];
+        // A correction refused again and again is not guessed at for ever: the question waits for a person.
+        if (jobKey) assertTries(job, [jobKey]);
+        if (jobKey && problems.length) await recordRefusal(ctx, job, [jobKey], problems.map((p) => `${jobKey}: ${p}`));
         if (problems.length)
             throw new UserFacingError(`Not saved. Fix these first (Quality Standards), then send the fix again:\n${problems.slice(0, 60).map((p) => `- ${p}`).join("\n")}`);
         const proposed=args.tree ?? structuredClone(current);
@@ -1300,6 +1314,8 @@ export function createServer(getContext, updates) {
                 if (entry) {
                     entry.verified = false;
                     entry.reference_verified = false;
+                    if (job.attempts?.[jobKey]) delete job.attempts[jobKey];
+                    if (job.pending_review?.[jobKey]) delete job.pending_review[jobKey];
                     if (entry.diagnostic) entry.diagnostic.verified = false;
                     if (job.kind === "paper") entry.scheme_verified = false;
                     entry.validation_version = null;
@@ -2744,6 +2760,7 @@ export function createServer(getContext, updates) {
         const byId = new Map(trees.map((t) => [t.id, t]));
         const ordered = ids.map((id) => byId.get(id));
         if (ordered.some((t) => !t)) throw new UserFacingError("A saved diagnostic question could not be loaded.");
+        await assertExplanations(ctx, ordered);
         const problems = diagnosticSetProblems(ordered);
         for (const [i, tree] of ordered.entries()) {
             const mapping = job.blueprint.questions[`q${i + 1}`];
@@ -2785,9 +2802,9 @@ export function createServer(getContext, updates) {
         title: "Make the tests of saved questions",
         description: "Makes the tests of questions saved in this chat as drafts by default, by the academic team's rules, from the question set codes the save tools gave. Set publish to true only when publication is explicitly intended. Tests with unresolved review or paper issues remain drafts even when publish is true. " +
             "Topic PDF questions: the four Focused tests of each of their sub-modules, picked only from this job's own questions, never from the rest of the course's bank: " +
-            "Easy (10 easy, 5 min), Medium (10 medium, 10 min), Hard (10 hard, 20 min), Mixed (4 easy, 6 medium, 10 hard, 35 min), named \"Easy - <sub-module> - Sub Module\"; a test the job's questions cannot fill exactly is not made, and one whose name exists is skipped. An explanation that fails the format never stops a test: it is reported and the test stays a draft. " +
+            "Easy (10 easy, 5 min), Medium (10 medium, 10 min), Hard (10 hard, 20 min), Mixed (4 easy, 6 medium, 10 hard, 35 min), named \"Easy - <sub-module> - Sub Module\"; a test the job's questions cannot fill exactly is not made, and one whose name exists is skipped. Any question whose explanation fails the required format stops every test, drafts included: the answer names each one; correct it with fix_question and review it again. " +
             "An open-ended paper, adapted or exact: one Comprehensive test named \"<month> <year> <paper number> <code>\". Papers with either/or groups are saved as one 60-minute draft per permitted choice, with the selected question numbers in each test name. Up to 32 choice variants are supported; larger choice spaces are refused before any test is made. " +
-            "Call it once the job is complete and its review finished. Focused tests need a complete job and a review with nothing flagged; a paper's test needs every question of its inventory saved; a comprehensive test with a flag left, an unreviewed question, an AI-drafted mark scheme or unchecked pages is saved as a draft for a person to publish.",
+            "Call it once the job is complete and its review finished. Focused tests need a complete job and a review with nothing flagged; a paper's test needs every question of its inventory saved and reviewed with nothing flagged; one with an AI-drafted mark scheme or unchecked pages is saved as a draft for a person to publish.",
         inputSchema: {
             course,
             set_codes: setCodesSchema.nullable().optional()
@@ -2831,6 +2848,8 @@ export function createServer(getContext, updates) {
             .map((tree) => `- "${String(tree.title ?? "").trim() || "(no title)"}" [${tree.id}]`);
         if (unassigned.length)
             throw new UserFacingError(`Nothing made. Every question must be assigned a micro-module, and ${unassigned.length === 1 ? "this one is" : `these ${unassigned.length} are`} not. For each: get_question, then fix_question with the whole tree and its micro_module_id (from get_course_tree), review it again, then call create_tests again.\n${unassigned.join("\n")}`);
+        // Every question of the sets, whatever kind of test, new or saved long ago: a draft is no way around the format.
+        await assertExplanations(ctx, await ctx.api.getTrees([...new Set(sets.flatMap((s) => s.ids))]));
         let before = sets.flatMap((s) => s.tests ?? []);
         // A paper's test accounts for every question of its inventory, in the paper's order.
         const paperJobs = [];
@@ -2892,9 +2911,9 @@ export function createServer(getContext, updates) {
         if (unanswered.length)
             throw new UserFacingError(`Nothing made. Finish the review first: no answer, explanation check or marking check yet for ${unanswered.join("; ")}. Then call create_tests again.`);
         const uncovered = sets.flatMap((s) => s.ids).filter((id) => !covered.has(id));
-        if (kind === "topic" && flagged.length)
-            throw new UserFacingError(`Nothing made. The review flagged ${flagged.join(", ")}. Fix those questions and review them again.`);
-        if (kind === "topic" && uncovered.length)
+        if (flagged.length)
+            throw new UserFacingError(`Nothing made. The review flagged ${flagged.join(", ")}. Fix those questions (fix_question), review them again, then call create_tests again.`);
+        if (uncovered.length)
             throw new UserFacingError("Nothing made. Some questions have no complete, current review. Repair the review before making tests.");
         // A job's tests wait for the whole job: every planned question saved, with its pictures, tables and references.
         const incomplete = [];
@@ -2919,8 +2938,6 @@ export function createServer(getContext, updates) {
         }
         if (kind === "topic" && incomplete.length)
             throw new UserFacingError(`Nothing made. ${incomplete.join(". ")}. Finish the job (save the rest of its questions and review them), then call create_tests with all of its set codes.`);
-        if (kind === "topic" && flagged.length)
-            throw new UserFacingError(`Nothing made. The review flagged ${flagged.join(", ")}. Fix those questions (fix_question), review them again, then call create_tests again.`);
         // Whatever kind of test is asked for: a job's open source pictures and broken text stop it here.
         for (const job of toCheck)
             await assertReady(ctx, job, new Map((await ctx.api.getTrees(Object.values(job.saved).map((q) => q.id))).map((t) => [t.id, t])));
@@ -2963,14 +2980,6 @@ export function createServer(getContext, updates) {
             if (topicless.length)
                 return { problem: `${topicless.length} of its questions ${topicless.length === 1 ? "has" : "have"} no module or sub-module` };
             return { trees: ids.map((id) => byId.get(id)) };
-        };
-        /** Explanations that fail the format never stop a test: they are named in the report and keep it a draft. */
-        const explanationReasons = (trees) => {
-            const bad = trees.flatMap((tree, i) => {
-                const problems = treeExplanationProblems(tree, `Question ${i + 1}`);
-                return problems.length ? [`"${String(tree.title ?? "").trim() || tree.id}" (${problems[0].replace(/\.$/, "")}${problems.length > 1 ? `; and ${problems.length - 1} more` : ""})`] : [];
-            });
-            return bad.length ? [`${bad.length} question${bad.length === 1 ? " has an explanation that fails" : "s have explanations that fail"} the required format: ${bad.join("; ")}.`] : [];
         };
         /** Saves a test as a draft and publishes it only when requested and no review issue requires a draft. */
         const make = async ({ name, type, minutes, trees, draftReasons }) => {
@@ -3038,7 +3047,7 @@ export function createServer(getContext, updates) {
                                 continue;
                             }
                             await make({ name, type: "focused", minutes: spec.minutes, trees: chosen.trees,
-                                draftReasons: [...(imageCountReview ? ["The exam PDF's picture count needs visual confirmation."] : []), ...explanationReasons(chosen.trees)] });
+                                draftReasons: [...(imageCountReview ? ["The exam PDF's picture count needs visual confirmation."] : [])] });
                         }
                         catch (error) {
                             if (!(error instanceof UserFacingError) || error instanceof SignedOutError)
@@ -3085,12 +3094,6 @@ export function createServer(getContext, updates) {
                     throw new UserFacingError(`Nothing made: ${loaded.problem}.`);
                 const loadedById = new Map(loaded.trees.map((tree) => [tree.id, tree]));
                 const reasons = [];
-                if (uncovered.length)
-                    reasons.push(`${uncovered.length} question(s) have no complete, current review.`);
-                if (flagged.length)
-                    reasons.push(`the review flagged ${flagged.join(", ")}.`);
-                if (unreviewed.length)
-                    reasons.push(`the questions of ${unreviewed.join(", ")} were not reviewed.`);
                 if (incomplete.length)
                     reasons.push(`${incomplete.join("; ")}.`);
                 const drafted = sets.flatMap((s) => s.ai_drafted ?? []);
@@ -3112,7 +3115,7 @@ export function createServer(getContext, updates) {
                     const trees = ids.map((id) => loadedById.get(id));
                     if (trees.some((tree) => !tree))
                         throw new UserFacingError(`Nothing made. Choice variant ${variant.name} does not match the saved paper inventory.`);
-                    await make({ name: variant.name, type: "comprehensive", minutes: COMPREHENSIVE_MINUTES, trees, draftReasons: [...reasons, ...explanationReasons(trees)] });
+                    await make({ name: variant.name, type: "comprehensive", minutes: COMPREHENSIVE_MINUTES, trees, draftReasons: reasons });
                 }
             }
         }

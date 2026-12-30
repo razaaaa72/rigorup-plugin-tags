@@ -575,11 +575,13 @@ Safety checks:
 - A focused test the job's own questions cannot
   fill exactly (e.g. fewer than 10 hard questions in the sub-module) is not made, and one whose name
   already exists in the course is skipped; the report says which and why.
-- A saved explanation that fails the required format never stops a test: the test is made as a
-  **draft** and the report names the question.
-- A comprehensive test whose review still has a flag, with an unreviewed question, an AI-drafted
-  mark scheme, or paper pages that could not be checked in code, is saved as a **draft** for a person
-  to check and publish on the Teacher dashboard (course → Tests).
+- A saved explanation that fails the required format stops every test, drafts included, for new and
+  older questions alike. Nothing is deleted or changed: the answer names each question and marks it
+  as pending review, `fix_question` corrects it, and it is reviewed again.
+- A question the review flagged, or one that was not reviewed, stops a test too.
+- A comprehensive test with an AI-drafted mark scheme, or paper pages that could not be checked in
+  code, is saved as a **draft** for a person to check and publish on the Teacher dashboard
+  (course → Tests).
 - A paper's test is made once: the same question sets, or a name already in the course, are refused.
 - Questions with a reading passage can be in a comprehensive test: each shows its own passage, as
   in tests the dashboard makes.
