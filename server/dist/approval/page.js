@@ -4,7 +4,7 @@ import { envLine } from "../config.js";
 import { loginWithPassword } from "../auth/login.js";
 import katex from "../vendor/katex.cjs";
 import { sign } from "./signing.js";
-import { itemsOf, settle } from "./queue.js";
+import { itemsOf, markShown, settle } from "./queue.js";
 /**
  * The approval page: 127.0.0.1 only, one random address, open for an hour. It shows what waits and takes a person's
  * decisions, signed with their own RigorUp email and password. Neither reaches the AI, a file or a log, and the
@@ -159,7 +159,11 @@ export async function startApprovalPage(deps) {
                 return png ? send(res, 200, png, "image/png") : plain(res, 404, "Not found");
             }
             if (url.pathname !== path) return plain(res, 404, "Not found");
-            if (req.method === "GET") return send(res, 200, formPage(env, path, csrf, await waiting()));
+            if (req.method === "GET") {
+                const items = await waiting();
+                await markShown(stateDir, items.map((i) => i.digest));
+                return send(res, 200, formPage(env, path, csrf, items));
+            }
             if (req.method !== "POST") return plain(res, 405, "Not allowed");
             const raw = await readBody(req);
             if (raw === null) return plain(res, 413, "Too large");

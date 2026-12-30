@@ -26,6 +26,9 @@ test("the page shows bold text, says a picture is computer-generated, and does n
     const w = await waiting();
     await w.prepare({ ...w.q, content: `${w.q.content} Look at **X**.` });
     await w.call("request_human_approval", { job_code: w.code });
+    // Opened but never looked at: a later session opens it again.
+    await (await open(w.ctx)).call("request_human_approval", { job_code: w.code });
+    assert.equal(w.human.opened.length, 2);
     const page = await w.human.page();
     assert.match(page, /<b>X<\/b>/); assert.doesNotMatch(page, /\*\*X/); assert.match(page, /computer-generated/);
     // A new session, after the first page closed: its own server, the same records.

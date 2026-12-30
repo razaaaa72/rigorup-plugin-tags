@@ -6,7 +6,7 @@ import { cropPdf } from "../pdf/reader.js";
 import { findJob, saveJob } from "../questions/jobs.js";
 import { figureCrop, findFigure, recordExclusion, sourcePdf } from "../pictures/figures.js";
 import { CandidateStore, needsExpert, hashBytes } from "../pictures/workflow.js";
-import { ask, consume, findItem, itemsOf, markShown } from "./queue.js";
+import { ask, consume, findItem, itemsOf } from "./queue.js";
 import { verified } from "./signing.js";
 import { confirmCandidate } from "../questions/course-selection.js";
 import { keepAsPrinted } from "./flags.js";
@@ -129,7 +129,6 @@ export function registerApprovalTools(server, runTool, version, whenIdle) {
             page = await ctx.startApproval({ handlers, version });
             ctx.openBrowser?.(page.url);
         }
-        await markShown(stateDir, (await itemsOf(stateDir, { status: "pending" })).map((i) => i.digest));
         const until = Date.now() + args.wait_seconds * 1000;
         while (Date.now() < until && items.some((i) => i.status === "pending")) { await sleep(500); items = await list(); }
         const left = items.filter((i) => i.status === "pending").length;
