@@ -181,7 +181,7 @@ export const questionsOf = (f) => [f.question, ...(f.shared_with ?? [])].map(Str
 export function required(job, { tables = false, all = false } = {}) {
     // A chapter has more figures than a job has questions: there a figure is owed once a saved question mirrors its question.
     const mirrored = !job?.textbook || all ? null : Object.values(job.saved ?? {}).map((q) => q.reference).filter(Boolean);
-    const owed = (f) => !mirrored || mirrored.some((r) => belongs(f, r));
+    const owed = (f) => !mirrored || mirrored.some((r) => belongs(job, f, r));
     // Said not to be needed, but no person has confirmed it yet: still owed.
     return figuresOf(job).filter((f) => owed(f) && (f.essential || f.status === "NEEDS_REVIEW") && (tables || f.category !== "TABLE"));
 }
@@ -192,9 +192,12 @@ const textbookKey = (value) => {
 };
 const keyIn = (job, value) => (job?.textbook ? textbookKey(value) : questionKey(value));
 /** Whether a textbook figure belongs to the question a reference names. "3" for a figure of example 3, on its page, is meant for it. */
-const belongs = (f, ref) => {
+const belongs = (job, f, ref) => {
     const own = textbookKey(ref.question), names = questionsOf(f).map(textbookKey);
-    return Math.abs(f.page - ref.page) <= 3 && (names.includes(own) || (f.page === ref.page && own.startsWith("example ") && names.includes(own.slice(8))));
+    // Each exercise counts from 1 again: a figure of question 1 there is not one of question 1 in the exercise on the next page.
+    const parts = (job.textbook?.sections ?? []).filter((s) => s.kind !== "chapter" && s.from_page <= ref.page && ref.page <= s.to_page);
+    const near = f.page === ref.page || (parts.length ? parts.some((s) => s.from_page <= f.page && f.page <= s.to_page) : Math.abs(f.page - ref.page) <= 3);
+    return near && (names.includes(own) || (f.page === ref.page && own.startsWith("example ") && names.includes(own.slice(8))));
 };
 const questionKey = (value) => String(value ?? "").trim().replace(/^q(uestion)?\s*/i, "").replace(/^0+(?=\d)/, "").match(/^\d+/)?.[0] ?? String(value ?? "").trim().toLowerCase();
 export const partKey = (value) => String(value ?? "").toLowerCase().replace(/^\s*(?:q(?:uestion)?\s*)?\d*/, "").match(/[a-z]+/g)?.join(".") ?? "";
@@ -356,7 +359,7 @@ export async function figureProblems(stateDir, job, tree, who, { reference = nul
         return out;
     }
     const own = number ?? (reference ? keyIn(job, reference.question) : null);
-    const mine = (f) => (job.textbook && number === null && reference ? belongs(f, reference) : questionsOf(f).includes(own));
+    const mine = (f) => (job.textbook && number === null && reference ? belongs(job, f, reference) : questionsOf(f).includes(own));
     const near = (f) => number !== null || !reference?.page || Math.abs(f.page - reference.page) <= 3;
     const mirrored = own ? required(job, { all: true }).filter((f) => mine(f) && near(f)) : [];
     for (const { path, facts, figures } of mapped) {

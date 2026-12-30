@@ -38,6 +38,10 @@ test("dates, spans and phrases of prose are not maths; maths and formulas still 
 
 test("a textbook figure is owed by its own example or numbered question only", () => {
     const owed = (figure, cited) => required({ textbook: { sections: [] }, saved: { q1: { reference: { page: 5, question: cited } } }, figures: { items: [{ id: "f", page: 5, question: figure, essential: true, category: "PHOTO" }] } }).length;
+    // Exercises on neighbouring pages both have a question 1.
+    const sections = [{ kind: "chapter", from_page: 1, to_page: 9 }, { kind: "exercises", from_page: 4, to_page: 5 }, { kind: "exercises", from_page: 6, to_page: 6 }];
+    const across = (page) => required({ textbook: { sections }, saved: { q1: { reference: { page, question: "1" } } }, figures: { items: [{ id: "f", page: 5, question: "1", essential: true, category: "GRAPH" }] } }).length;
+    assert.deepEqual([across(4), across(5), across(6)], [1, 1, 0]);
     assert.deepEqual([owed("Worked example 3", "Example 3"), owed("3", "Example 3"), owed("2.1", "2.4"), owed("2.4", "2.4"), owed("Example 3", "3")], [1, 1, 0, 1, 0]);
 });
 
