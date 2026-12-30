@@ -22,6 +22,7 @@ export async function figureJob(ctx, code, options) {
     if (!enforced(job)) throw new UserFacingError(`Job ${job.code} was started with an earlier release and goes on under its rules. Its source figures were never recorded, so its pictures are reported as not verified.`);
     const source = await findSource(ctx.config.stateDir, sourcePdf(job));
     if (!source) throw new UserFacingError("The source PDF was not read on this computer, or changed since. Read every page with read_pdf first.");
+    if (job.textbook && !job.textbook.sections.length) throw new UserFacingError("Record the textbook's sections first (search_textbook, record_textbook_sections): only the figures of its examples and exercises are recorded.");
     await jobScan(ctx.config.stateDir, job, source.page_count, options);
     return job;
 }
@@ -128,7 +129,7 @@ export function registerFigureTools(server, runTool) {
             if (at < 0) excluded.push(e); else excluded[at] = e;
         }
         job.figures = { ...job.figures, excluded, pages_without_figures: [...new Set([...before.pages_without_figures, ...args.pages_without_figures])].sort((a, b) => a - b) };
-        if (job.kind === "new_mcqs")
+        if (job.kind === "new_mcqs" && !job.textbook)
             job.plan.images = Math.min(job.plan.count, Math.max(job.plan.images, new Set(required(job).map((f) => `${f.page}:${f.question}`)).size));
         for (const f of made) await keepCrop(ctx, job, f, crops.get(f.id));
         await saveJob(ctx.config.stateDir, job);

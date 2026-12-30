@@ -136,9 +136,9 @@ export async function paperJobsFor(stateDir, { courseId, paper, mode }) {
     return matches;
 }
 /** The jobs of one course made from the same exam questions PDF that saved something and can continue, newest first. */
-export async function topicJobsFor(stateDir, { courseId, examPdf }) {
+export async function topicJobsFor(stateDir, { courseId, examPdf, textbook = null }) {
     return (await readAll(stateDir))
-        .filter((j) => j.kind === "new_mcqs" && j.course_id === courseId && j.exam_image_count?.pdf === examPdf && Object.keys(j.saved ?? {}).length && continues(j.plugin_version))
+        .filter((j) => j.kind === "new_mcqs" && j.course_id === courseId && (textbook ? j.textbook?.pdf === textbook.pdf && j.textbook.sub_module.id === textbook.sub_module.id : j.exam_image_count?.pdf === examPdf && !j.textbook) && Object.keys(j.saved ?? {}).length && continues(j.plugin_version))
         .reverse();
 }
 const COMPARISONS = ["picture_last_view", "picture_views", "picture_reviews"];

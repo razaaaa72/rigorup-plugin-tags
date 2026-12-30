@@ -209,7 +209,7 @@ export function referenceAssociation(text, question, quote) {
  * before. The last question begun before that page must be the one named, with its number in sequence, and the quote
  * must stand before any other question begins. A page not read, or without text, in between ends the search.
  */
-async function continuedFrom(pdf, source, page, text, ref) {
+async function continuedFrom(pdf, source, page, text, ref, associate) {
     const label = /^(\d{1,3})((?:\([a-z]+\))*)$/i.exec(ref.question.replace(/^q(uestion)?\s*/i, "").replace(/\s+/g, ""));
     if (!label) return null;
     const wanted = questionNumber(label[1]);
@@ -229,7 +229,7 @@ async function continuedFrom(pdf, source, page, text, ref) {
         if (!starts.length) { block = [...own, ...block]; continue; }
         const open = starts.at(-1), previous = starts.at(-2);
         if (open.number !== wanted || (previous && !["1", String(Number(previous.number) + 1)].includes(open.number))) return null;
-        return referenceAssociation([...own.slice(open.i), ...block].join("\n"), ref.question, ref.quote) ? from : null;
+        return associate([...own.slice(open.i), ...block].join("\n"), ref.question, ref.quote) ? from : null;
     }
     return null;
 }
@@ -237,7 +237,7 @@ async function continuedFrom(pdf, source, page, text, ref) {
  * Checks one reference. Returns {problem} (the save is refused), or {verified, note, ref}: verified false with a
  * note when the page is a scan. allowed: the job's reference PDFs (resolved paths).
  */
-export async function checkReference(stateDir, reference, allowed) {
+export async function checkReference(stateDir, reference, allowed, { associate = referenceAssociation, refuse = null } = {}) {
     if (typeof reference === "string" || !reference || typeof reference !== "object")
         return { problem: 'reference must be {pdf, page, question, quote}: the reference PDF\'s full path, the page, the question\'s number as printed (e.g. "4(b)") and at least 6 of its words quoted exactly from that page. A typed description such as "p.3 Q4" cannot be checked.' };
     const pdf = pdfKey(reference.pdf);
@@ -253,6 +253,9 @@ export async function checkReference(stateDir, reference, allowed) {
         return { problem: `page ${reference.page} does not exist: ${name} has ${source.page_count} pages.` };
     if (!source.pages.includes(page))
         return { problem: `page ${page} of ${name} was not read with read_pdf: read it first, then give the reference from what is printed there.` };
+    const outside = refuse?.(ref);
+    if (outside)
+        return { problem: outside };
     if (!ref.question)
         return { problem: 'give question: the reference question\'s number as printed, e.g. "4(b)" or "12".' };
     let text;
@@ -270,12 +273,12 @@ export async function checkReference(stateDir, reference, allowed) {
     const onPage = comparable(text);
     if (!` ${onPage} `.includes(` ${words.join(" ")} `))
         return { problem: `the quote is not on page ${page} of ${name}: quote the reference question's own words as printed there.` };
-    if (!referenceAssociation(text, ref.question, ref.quote)) {
-        const from = await continuedFrom(pdf, source, page, text, ref);
+    if (!associate(text, ref.question, ref.quote)) {
+        const from = await continuedFrom(pdf, source, page, text, ref, associate);
         if (from)
             return { verified: true, ref: { ...ref, continued_from: from }, note: null };
     }
-    if (!referenceAssociation(text, ref.question, ref.quote))
+    if (!associate(text, ref.question, ref.quote))
         return { verified: false, ref, note: `The quote could not be uniquely associated with question ${ref.question} on page ${page} of ${name}. Check the question and its layout by eye; it does not count as verified.` };
     return { verified: true, ref, note: null };
 }

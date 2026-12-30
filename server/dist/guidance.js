@@ -10,7 +10,7 @@ A course as RigorUp lists it (board, qualification, subject, a code such as (970
 Select the question server that advertises whoami, read_pdf and create_tests for authoring and QA. Verify rigorup_readiness, save_questions and start_audit. The standalone QA server is read-only, for audits. Keep each audit on its originating server. Discover exact server names for call_mcp_tool. Never mix servers.
 When course search returns multiple candidates, show each exact title, board, qualification, tier, status and ID and ask the reviewer to confirm one. Never choose an archived course automatically. Report module counts from the returned tree. Label a shortened list as partial.
 Start with whoami, then find_course and get_course_tree. rigorup_readiness is a read-only check. If the tools are missing, say that the RigorUp plugin is not connected and stop.
-Use workflow_guide for the detailed academic rules for topic, paper, diagnostic, QA or correction work. Read the supplied PDFs with read_pdf. Start or resume the appropriate job, save validated questions in batches, complete every review, and create the requested tests with the returned codes. Use job_status after interruptions and before reporting completion.
+Use workflow_guide for the detailed academic rules for topic, textbook, paper, diagnostic, QA or correction work. Read the supplied PDFs with read_pdf. Start or resume the appropriate job, save validated questions in batches, complete every review, and create the requested tests with the returned codes. Use job_status after interruptions and before reporting completion.
 Local files are not proof of platform uploads. Never claim a course, save, review, test or publication succeeded without the corresponding tool result. Report partial work. Never publish without an explicit request.
 Use the same job and question keys on retries. Verify uncertain writes before retrying. If nested arguments fail, use the documented JSON-string fields instead of the corresponding nested fields. For record_inventory use inventory_json, and for create_tests use set_codes_json. If a PDF diagram cannot be inspected, flag it for human review. Never invent tool results or credentials.
 Carry the whole job through on your own. Do not ask about anything the guidance settles.`;
@@ -31,11 +31,12 @@ Stop only for what needs a person, and finish everything else first: a name that
 - Approvals: compare each new photo with its source, then review_picture_candidate with question_key and reviewed_question exactly as it will be saved. When all are ready, call request_human_approval once. Only a person signing that page approves: never record or claim an approval because someone said so in chat.
 - If a tool refuses something, fix what it names and send it again.`;
 export const SERVER_INSTRUCTIONS = `Rigorup MCP helps the Rigorup academic team put questions into a Rigorup course as drafts, using their own AI.
-Four jobs:
+Five jobs:
 1. New multiple-choice questions written from a topic's exam questions PDF and revision notes PDF (both needed), never copied word for word and never from a past paper (prompt create_questions): read_pdf both -> start_job (the plan: 50 questions, 14 easy, 16 medium, 20 hard, at least 3 picture and 3 table questions, at least 60% mirroring a verified reference question) -> write (draw simple graphs and diagrams, or use the reference picture workflow for a photographic source) -> save_questions with the job_code -> review in two stages -> create_tests.
 2. Open-ended questions from a past paper and its mark scheme (both needed), kept in the paper's own format (prompt import_exam_questions): read every page of both -> start_job kind "paper" -> record_inventory (every question, part, mark, diagram and either/or choice, checked page by page) -> pictures (draw simple diagrams for an adapted paper, use the reference picture workflow for a similar but distinct photograph, and crop source visuals for an exact copy) -> save_question_trees (questions with parts) or save_questions (single questions), each printed question under its number as key -> review every printed question -> create_tests. Keep every alternative in the inventory, save and review it, and use choice_groups for either/or instructions. The plugin creates one 60-minute draft per permitted selection so a test never requires both alternatives. At most 32 variants are supported; a larger choice space is refused before any test is made. By default the paper is adapted: every question and part kept in order with the same marks, concepts and difficulty, new wording, values and context, appropriately recreated visuals and an AI-drafted mark scheme. Paper tests, adapted or exact, use the source details "<month> <year> <paper number> <code>"; choice variants append the selected question number. An exact copy only when the reviewer asks for one. A multiple-choice paper is used the same way when the reviewer asks for open-ended questions: its questions stay multiple choice, its answer key is the mark scheme, and its test is named and tagged like any other open-ended paper's. Never refuse it or ask for another paper.
 3. Fixing a saved question (prompt fix_question): get_question (by id, link or title words) -> show the reviewer the change -> fix_question. A fix voids the question's review: check it again with review_questions.
 4. A course-wide Diagnostic Test (prompt create_diagnostic_test): read the past paper (the only PDF needed) -> start_diagnostic_job -> record_diagnostic_blueprint -> save 20 original MCQs -> review every question in both stages -> create_diagnostic_test. This creates a 30-minute draft named exactly "Diagnostic Test" for eligible Coaching and Publisher organisations. Never use create_tests for this job.
+5. New multiple-choice questions for one sub-module from a textbook (prompt create_textbook_questions): read its contents pages -> start_job kind "textbook" (the sub-module named in chat, else the one on page 1 of the resource PDF) -> search_textbook -> read those pages -> record_textbook_sections -> then as job 1, mirroring its worked examples and exercises. Only this job uses textbook exercises: never ask for them in job 1, however few questions the exam PDF has.
 The specification (official syllabus) PDF is optional for all of these: use it when the reviewer gives it, and never stop to ask for it. If a needed PDF is missing, ask for it before starting. (The QA audit is separate: it needs the specification and the course structure PDF.)
 Always start with whoami (sign_in if needed) and get_course_tree for the module ids. Then work through the whole job without stopping for confirmation: see "Working without being asked".
 A course can be given by its name, link or id. If a tool lists several matching courses, ask the reviewer which one and use its id from then on.
@@ -376,6 +377,52 @@ ${REVIEW_RULES}
 
 ${TEST_RULES}`;
 }
+/** One sub-module from a textbook. Everything else is as for any other new question. */
+function textbookRules(n) {
+    const need = Math.ceil(n * 0.6);
+    return `## Reference material (textbook)
+- One sub-module only. Its name is the one I wrote in chat; if I wrote none, the one printed on page 1 of the resource PDF. start_job matches it to the course and refuses to guess: then ask me which one.
+- Use only the parts of the book that belong to this sub-module: the chapter that teaches it, its worked examples and its exercises, end-of-chapter questions included. Leave out other chapters, even when they share words with it.
+- At least ${need} of the ${n} questions (60%) mirror one worked example or exercise question each, in all four respects: concept, structure, difficulty and way of assessing. Give it in reference: {"pdf": "<the textbook>", "page": 87, "question": "3" (or "3(b)", "2.4", "Example 5"), "quote": "<at least 6 of its words, exactly as printed>"}.
+- Every question is original: a new situation, new data and new wording. A textbook question with other numbers, names or a few changed words is refused. Spread the references over the exercises: never several questions from the same one.
+- The other questions test points the chapter teaches; leave their reference out.
+- When a mirrored question has a figure or a table, the new question has one of the same kind too. The figures of the recorded examples and exercises are recorded (scan_source_figures, record_source_figures).
+- Pages without text (a scanned book) cannot be checked in code, so their references do not count. Tell me if the book is a scan.`;
+}
+export function createTextbookPrompt(args) {
+    const n = questionCount(args.count);
+    return `Create multiple-choice questions for one sub-module of the Rigorup course ${given(args.course, ASK_COURSE)} from a textbook.
+Textbook PDF: ${given(args.textbook, ASK_PDF)}.
+Resource PDF (optional): ${given(args.resource, "the one beside the textbook in my message, if there is one; do not ask for it when I named the sub-module")}.
+Sub-module: ${args.sub_module?.trim() || "the one I named in my message; if I named none, the one printed on page 1 of the resource PDF"}.
+${syllabusLine(args.syllabus)}${args.notes?.trim() ? `Notes from the reviewer: ${args.notes.trim()}\n` : ""}
+Steps:
+1. Call whoami. If I am not signed in, call sign_in and wait for me to finish in the browser.
+2. Call get_course_tree with the course name, link or id (my exact words).
+3. Call read_pdf on the textbook's contents pages and, if there is one, on page 1 of the resource PDF. Do not read the whole book.
+4. Call start_job kind "textbook" with the course, textbook_pdf, resource_pdf if there is one, sub_module only if I named it, and the count I asked for. Keep the job_code.
+5. Call search_textbook. Read the pages it finds with read_pdf: images true for worked examples and exercises, and go on to the end of the chapter for its exercises. Then call record_textbook_sections.
+6. Record the figures of those examples and exercises: scan_source_figures, record_source_figures.
+7. Write exactly the number of questions I asked for, by the rules below. Give every question the sub_module_id start_job named and the micro-module it tests.
+8. Call save_questions with source "ai_generated" and the job_code, in batches of about 5. Fix what is refused and send it again under the same keys.
+9. Run the review for every review_code, both stages (see "Review after saving"). In stage 2 send matches for every reference.
+10. Compare every picture with its source (review_question_picture), then call create_tests with all the set codes.
+11. Call quality_report and give me its text unchanged. Add the sections of the book you used, any whose relevance was not confirmed, and anything you could not verify.
+
+${WORKING_RULES}
+
+${SYLLABUS_RULES}
+
+${textbookRules(n)}
+
+${mcqTeamRules(n)}
+
+${QUESTION_RULES}
+
+${REVIEW_RULES}
+
+${TEST_RULES}`;
+}
 export function importExamPrompt(args) {
     const scheme = given(args.mark_scheme, ASK_PDF);
     const exact = /^(y|yes|true|exact)/i.test(args.exact?.trim() ?? "");
@@ -433,7 +480,7 @@ ${REVIEW_RULES}`;
 export function skillMarkdown() {
     return `---
 name: rigorup-questions
-description: Use whenever a message has a course name such as "British Cambridge A Level Biology No Tier (9700)(draft)" with exam question, revision note, past paper or mark scheme PDFs, even if it does not say what to do or name RigorUp. Makes RigorUp MCQs, open-ended questions and tests with the RigorUp MCP tools. Not for summaries, flashcards, study help or local-only work.
+description: Use whenever a message has a course name such as "British Cambridge A Level Biology No Tier (9700)(draft)" with exam question, revision note, past paper, mark scheme or textbook PDFs, even if it does not say what to do or name RigorUp. Makes RigorUp MCQs, open-ended questions and tests with the RigorUp MCP tools. Not for summaries, flashcards, study help or local-only work.
 ---
 
 # Rigorup questions
@@ -444,9 +491,12 @@ ${WORKING_RULES}
 
 ${MATH_RULES}
 
-Prompts: create_questions (topic MCQs), import_exam_questions (a past paper), fix_question, create_diagnostic_test. The specification (syllabus) PDF is optional: read it first when supplied.
+Prompts: create_questions (topic MCQs), create_textbook_questions, import_exam_questions (a past paper), fix_question, create_diagnostic_test. The specification (syllabus) PDF is optional: read it first when supplied.
 
-${PAPER_RULES}
+## Textbook
+MCQs for one sub-module: the one named in chat, else on page 1 of the resource PDF. Read workflow_guide textbook. 60% mirror its examples and exercises, never copied. Exam question work needs no textbook exercises.
+
+${PAPER_RULES.replace(/- Write each question exactly as printed[^\n]*/, "- Write each question exactly as printed. Leave the marks out of the text (they go in points). Crop every needed picture with crop_pdf_picture.")}
 
 ${SYLLABUS_RULES}
 
@@ -455,7 +505,6 @@ Every question must have micro_module_id, with module_id and sub_module_id, from
 ${QUESTION_RULES.slice(QUESTION_RULES.indexOf("## Explanations"), QUESTION_RULES.indexOf("## Pictures")).replace(/^- The server refuses a multiple-choice question whose explanation.*$/m, "- The server refuses an explanation that breaks these rules and names what is wrong.")}
 
 ## Pictures
-- Every source figure gets a picture of its own kind. Never replace a photo or micrograph with a schematic or another graph.
 - Exact copies: crop_pdf_picture. draw_picture: give reference_kind and reference_crop; check labels and units.
 - list_picture_requests, prepare_picture_request, claim_host_picture_request once, generate once in the host, import_prepared_picture. Never switch provider automatically.
 - review_picture_candidate, then request_human_approval once: a subject expert signs there. Never invent magnification.
@@ -465,7 +514,7 @@ ${REVIEW_RULES.replace(/^If a completed MCQ review's.*$/m, "To repeat finished e
 
 ${TEST_RULES}
 
-Before writing, read workflow_guide (topic, paper, diagnostic, QA or correction) for the
+Before writing, read workflow_guide (topic, textbook, paper, diagnostic, QA or correction) for the
 full question schema, marking schemes, reference rules and diagnostic blueprint.
 `;
 }

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { UserFacingError } from "../errors.js";
+import { textbookLine } from "./textbook.js";
 import { enforced, figureCoverage, FigureError, figuresOf, gapText, jobScan, sourcePdf } from "../pictures/figures.js";
 import { findJob, jobState, saveJob } from "./jobs.js";
 import { visualTags } from "./papers.js";
@@ -17,6 +18,7 @@ import { ASK_NEXT } from "../approval/tools.js";
  */
 export async function imageGate(ctx, job, trees) {
     if (!enforced(job) || !sourcePdf(job)) return null;
+    if (job.textbook && !job.textbook.sections.length) return null;
     const { stateDir } = ctx.config;
     // Also when it was scanned before: the PDF may be another file by now.
     try { const source = await findSource(stateDir, sourcePdf(job)); if (source) await jobScan(stateDir, job, source.page_count); }
@@ -52,7 +54,7 @@ const IMAGE_STATES = [["PENDING_PROVIDER", ["PROVIDER_PENDING"]], ["PENDING_APPR
     ["PENDING_IMAGE_GENERATION", ["MISSING", "GENERATION_PENDING", "INVALID", "ATTACHMENT_PENDING"]], ["PENDING_IMAGE_REVIEW", ["CATEGORY_REVIEW", "APPROVAL_PENDING", "COMPARISON_PENDING", "COMPARISON_FAILED"]]];
 /** One state for the job, the most pressing first. */
 export function qualityStatus({ job, progress, gate, ledgers, flags }) {
-    const missing = new Set(progress.missing_operations);
+    const missing = new Set(progress.quality_operations ?? progress.missing_operations);
     if (stuckKeys(job).some((key) => job.saved?.[key] || missing.has("save_questions")) || gate?.conflicts.length || missing.has("verify_tests_in_dashboard") || missing.has("verify_saved_questions")) return "BLOCKED";
     if (gate && !gate.complete) {
         const open = IMAGE_STATES.find(([, states]) => gate.unresolved.some((f) => states.includes(f.state)));
@@ -84,12 +86,12 @@ export async function qualityReport(ctx, { job, progress, trees, version, provid
     const refs = stored.filter(([, q]) => q.reference_verified).length;
     const plan = job.kind === "new_mcqs" ? jobState(job) : null;
     const left = job.figures?.excluded ?? [], tables = figuresOf(job).filter((f) => f.category === "TABLE");
-    const errors = [...(enforced(job) && job.exam_image_count?.needs_review ? ["the exam PDF's picture questions were not counted page by page (record_exam_image_count)"] : []), ...(plan?.missing ?? []), ...(gate ? gateLines(gate) : []), ...Object.values(ledgers).flatMap((l) => [...l.explanation, ...l.maths, ...l.tables, ...l.tags, ...l.topic]),
+    const errors = [...(job.textbook && !job.textbook.sections.length ? ["the textbook's sections were not recorded (record_textbook_sections)"] : []), ...(enforced(job) && job.exam_image_count?.needs_review ? ["the exam PDF's picture questions were not counted page by page (record_exam_image_count)"] : []), ...(plan?.missing ?? []), ...(gate ? gateLines(gate) : []), ...Object.values(ledgers).flatMap((l) => [...l.explanation, ...l.maths, ...l.tables, ...l.tags, ...l.topic]),
         ...flags.map((f) => `${f.key}: may repeat ${f.with}.`), ...stuckKeys(job).map((k) => `${k}: refused ${job.attempts[k].count} times; last: ${job.attempts[k].last[0] ?? "see the save"}`)];
     const people = figuresOf(job).flatMap((f) => [f.review, f.waived].filter(Boolean).map((r) => `${f.id}: ${r.decision} by ${r.reviewer}`));
     const official = job.syllabus_pdf ? `a specification PDF was supplied (${job.syllabus_pdf}); see the diagnostic blueprint for what was matched` : "NO: no official specification was supplied, so nothing here was checked against one";
     const data = { plugin_version: version, job_code: job.code, started_version: job.started_version ?? job.plugin_version, course: progress.course_name, workflow: job.kind, mode: job.mode ?? null,
-        model: model ?? "not known to the server", image_provider: provider ?? "chosen by the host", expected_questions: progress.expected_question_count, saved_questions: progress.saved_count, reviewed_questions: progress.reviewed_count,
+        model: model ?? "not known to the server", image_provider: provider ?? "chosen by the host", expected_questions: progress.expected_question_count, saved_questions: progress.saved_count, textbook: job.textbook ?? null, reviewed_questions: progress.reviewed_count,
         flagged_questions: progress.flagged_count, verified_references: refs, checks: Object.fromEntries(["explanation", "maths", "tables", "tags", "topic"].map((f) => [f, { passed: clean(f), of: total }])),
         image_enforcement: gate ? "ON" : enforced(job) ? "NOT_APPLICABLE" : "LEGACY_JOB_NOT_VERIFIED", image_coverage: categories, inventory_complete: gate?.inventory_complete ?? null,
         pages_checked_by_eye_only: gate?.by_eye_only ?? [], regions_left_out: left.map(({ region, page, reason, reviewer }) => ({ region, page, reason, reviewer })), source_tables: tables.map((f) => f.id), corrections: job.repairs ?? [], human_decisions: people, pending_review: Object.entries(job.pending_review ?? {}).filter(([key]) => ledgers[key]?.explanation.length).map(([key, p]) => ({ key, question_id: p.id, why: p.why })), unresolved: errors.slice(0, 200), to_check: Object.values(ledgers).flatMap((l) => l.reasoning),
@@ -97,6 +99,7 @@ export async function qualityReport(ctx, { job, progress, trees, version, provid
     const text = [`# Quality report: job ${job.code}`, `RigorUp plugin ${version}. ${job.kind}${job.mode ? ` (${job.mode})` : ""}, ${progress.course_name ?? job.course_id}. Model: ${data.model}. Picture provider: ${data.image_provider}.`,
         `Questions: ${tick(progress.saved_count, progress.expected_question_count ?? "?")} saved, ${progress.reviewed_count} reviewed, ${progress.flagged_count} flagged.`,
         `Explanations in the template: ${tick(clean("explanation"), total)}. Maths renders: ${tick(clean("maths"), total)}. Tables: ${tick(clean("tables"), total)}. Tags: ${tick(clean("tags"), total)}. Micro-modules: ${tick(clean("topic"), total)}. Verified references: ${tick(refs, total)}.`,
+        ...(job.textbook ? [textbookLine(job), ...job.textbook.sections.filter((s) => s.relevance !== "CONFIRMED_IN_TEXT").map((s) => `The relevance of "${s.title}" rests on the model's reading, not on the server's check.`)] : []),
         `Checked against the official specification: ${official}.`,
         ...(gate ? ["", `Source pictures (inventory ${gate.inventory_complete ? "complete" : "NOT complete"}):`, "| Category | Required | Generated | Approved | Waived | Pending |", "| --- | --- | --- | --- | --- | --- |",
             ...(categories.length ? categories.map((c) => `| ${c.category} | ${c.required} | ${c.generated} | ${c.approved} | ${c.waived} | ${c.pending} |`) : ["| none needed | 0 | 0 | 0 | 0 | 0 |"])]
@@ -104,6 +107,7 @@ export async function qualityReport(ctx, { job, progress, trees, version, provid
         ...(gate?.by_eye_only.length ? [`Pages ${gate.by_eye_only.join(", ")} are scans: their figures rest on what was seen, not on the server's own scan.`] : []),
         ...(left.length ? [`Regions of the source left out: ${left.map((e) => `${e.region} ${e.reason}${e.reviewer ? ` (${e.reviewer})` : ""}`).join(", ")}.`] : []),
         ...(tables.length ? [`Source tables, covered by the job's table questions: ${tables.map((f) => `${f.id} (question ${f.question})`).join(", ")}.`] : []),
+        ...(progress.focused_tests_not_planned?.length && plan ? [`Focused tests this job is too small for: ${progress.focused_tests_not_planned.join(", ")} (${job.plan.easy} easy, ${job.plan.medium} medium, ${job.plan.hard} hard questions planned).`] : []),
         ...(data.corrections.length ? ["", `Repaired by the server: ${data.corrections.length} places (${data.corrections.slice(0, 12).join("; ")}).`] : []),
         ...(people.length ? ["", "Decisions by people:", ...people.map((p) => `- ${p}`)] : []),
         ...(data.to_check.length ? ["", "Worth a look:", ...data.to_check.slice(0, 20).map((p) => `- ${p}`)] : []),

@@ -5,7 +5,8 @@ import { withArgumentHints } from "./arguments.js";
 import { envLine } from "./config.js";
 import { fileLock } from "./auth/lock.js";
 import { SignedOutError, UserFacingError } from "./errors.js";
-import { createQuestionsPrompt, diagnosticPrompt, fixQuestionPrompt, importExamPrompt, MCP_ROUTING_INSTRUCTIONS, QUESTION_RULES, REVIEW_RULES, SYLLABUS_RULES, TEST_RULES } from "./guidance.js";
+import { matchProblems, referenceOptions, registerTextbookTools, textbookProblems, textbookStart } from "./questions/textbook.js";
+import { createQuestionsPrompt, createTextbookPrompt, diagnosticPrompt, fixQuestionPrompt, importExamPrompt, MCP_ROUTING_INSTRUCTIONS, QUESTION_RULES, REVIEW_RULES, SYLLABUS_RULES, TEST_RULES } from "./guidance.js";
 import { cropPdf, MAX_PAGES_TEXT_ONLY, MAX_PAGES_WITH_IMAGES, readPdf } from "./pdf/reader.js";
 import { drawPicture, MAX_SVG_LENGTH } from "./pictures/draw.js";
 import { registerImageTools, generateReference } from "./pictures/tools.js";
@@ -163,6 +164,8 @@ const explanationChecksSchema = z.array(z.object({
     number: z.number().int().min(1).describe("The review number, e.g. 3 for Review 3."),
     explanation: z.enum(["consistent", "inconsistent"]).describe('"consistent": correct from start to end, and it agrees with the key and the last line. "inconsistent": say which step in note.'),
     reference: z.enum(["similar", "not_similar", "none"]).describe('"similar": it closely mirrors its reference question. "not_similar": it does not (say how in note). "none": it has no reference.'),
+    matches: z.object({ concept: z.boolean(), structure: z.boolean(), difficulty: z.boolean(), assessment: z.boolean() }).optional()
+        .describe('Only for a question of a textbook job with a reference: whether it matches the reference in concept, structure, difficulty and way of assessing. "similar" needs all four.'),
     note: z.string().max(1000).optional().describe("Why, when the explanation is inconsistent or the question does not mirror its reference."),
 })).min(1).max(500);
 const setCodesSchema = z.array(z.string().regex(/^qs-[0-9a-f]{6}$/i)).min(1).max(200);
@@ -549,7 +552,7 @@ async function recheckReferences(ctx, job) {
         if (saved.reference_verified) continue;
         const reference = await savedReference(ctx, saved);
         if (!reference) continue;
-        const checked = await checkReference(ctx.config.stateDir, reference, job.reference_pdfs ?? []);
+        const checked = await checkReference(ctx.config.stateDir, reference, job.reference_pdfs ?? [], referenceOptions(job));
         saved.reference = reference;
         saved.verified = saved.reference_verified = checked.verified === true;
     }
@@ -697,15 +700,15 @@ async function refuseSecondPaperJob(ctx, courseId, tags, mode) {
     }
 }
 /** The same exam questions PDF for the same course: a new chat continues that job, it does not save 50 more drafts. */
-async function refuseSecondTopicJob(ctx, courseId, examPdf) {
-    for (const job of await topicJobsFor(ctx.config.stateDir, { courseId, examPdf })) {
+async function refuseSecondTopicJob(ctx, courseId, examPdf, textbook = null) {
+    for (const job of await topicJobsFor(ctx.config.stateDir, { courseId, examPdf, textbook })) {
         const ids = Object.values(job.saved).map((q) => q.id);
         if (!(await ctx.api.getTrees(ids)).length)
             continue;
         const sets = await setsForJob(ctx.config.stateDir, job.code);
         const tests = sets.flatMap((set) => (set.tests ?? []).map((t) => t?.name)).filter(Boolean);
         throw new UserFacingError([
-            `Not started. These exam questions already have job ${job.code} in this course, so a new job would save the topic's questions twice.`,
+            `Not started. ${textbook ? `"${textbook.sub_module.title}" of this textbook already has` : "These exam questions already have"} job ${job.code} in this course, so a new job would save the topic's questions twice.`,
             jobLine(job),
             ...(tests.length ? [`Tests already made: ${tests.join(", ")}.`] : []),
             `Call job_status with job_code "${job.code}" and continue it: save only what is missing, finish the reviews, then call create_tests. If everything is made, report that. Only if the reviewer asked for more questions, or for another topic, from the same PDF, call start_job again with again_reason: their request.`,
@@ -732,6 +735,38 @@ async function coverProblems(pdf, [, year, , code]) {
     const years = [...new Set([...dated.matchAll(/\b(20\d{2})\b/g)].map((m) => m[1]))];
     return { problems: [...(codes.length && !codes.includes(code) ? [`the cover prints ${codes.join(", ")}, not ${code}`] : []), ...(years.length && !years.includes(year) ? [`the cover prints ${years.join(", ")}, not ${year}`] : [])],
         verified: { code: codes.includes(code), year: years.includes(year) } };
+}
+/** start_job kind "textbook": one sub-module, from the parts of a textbook that teach and test it. */
+async function startTextbookJob(ctx, args) {
+    if (!args.textbook_pdf)
+        throw new UserFacingError("Not started. A textbook job needs textbook_pdf: the textbook's full path, opened with read_pdf.");
+    if (args.exam_questions_pdf || args.revision_notes_pdf || args.reference_pdfs?.length)
+        throw new UserFacingError('Not started. A textbook job takes its reference questions from the textbook: send only textbook_pdf, and resource_pdf when the reviewer gave one. For exam questions and revision notes use kind "new_mcqs".');
+    const pdfs = [args.textbook_pdf, args.resource_pdf].filter(Boolean).map(pdfKey);
+    if (new Set(pdfs).size !== pdfs.length)
+        throw new UserFacingError("Not started. textbook_pdf and resource_pdf are the same file.");
+    for (const [i, pdf] of pdfs.entries()) {
+        const source = await findSource(ctx.config.stateDir, pdf);
+        if (!source || (i === 1 && !source.pages.includes(1)))
+            throw new UserFacingError(`Not started. Read ${i ? "page 1 of the resource PDF" : "the textbook's contents pages"} with read_pdf first: ${pdf}`);
+        if (await isPastPaper(pdf))
+            throw new UserFacingError(`Not started. ${pdf} is a past paper, not a ${i ? "resource for one sub-module" : "textbook"}.`);
+    }
+    const plan = jobPlan({ count: args.count, easy: args.easy, medium: args.medium, hard: args.hard, images: args.images, tables: args.tables, reason: args.plan_reason });
+    await signedInOrg(ctx);
+    const courseId = await resolveCourse(ctx, args.course);
+    const courseTree = await ctx.api.getCourseTree(courseId);
+    const { note, textbook } = await textbookStart(args, courseTree);
+    if (!args.again_reason?.trim())
+        await refuseSecondTopicJob(ctx, courseId, null, textbook);
+    const job = await startJob(ctx.config.stateDir, { courseId, courseName: courseTree.course_name, plan, referencePdfs: [textbook.pdf], extra: { mode: "textbook", textbook } });
+    return [
+        `Job ${job.code} started for ${courseTree.course_name?.trim() || courseId}. Send job_code "${job.code}" with every save_questions call of this job.`,
+        `Sub-module: "${textbook.sub_module.title}" (sub_module_id ${textbook.sub_module.id}), from ${textbook.sub_module.source}. Every question must be for it.`,
+        ...(note ? [note] : []),
+        `Plan: ${planText(plan)}`,
+        `Next: search_textbook {"job_code": "${job.code}"}, read the pages it finds, then record_textbook_sections with the chapter, its worked examples and its exercises. References must come from those pages.`,
+    ].join("\n");
 }
 /** start_job kind "paper": the paper (and its scheme) read, the details checked against the course, the mode clear. */
 async function startPaperJob(ctx, args) {
@@ -872,7 +907,10 @@ async function jobProgress(ctx, code) {
     }
     const subModules = new Set(sets.flatMap((s) => s.sub_modules ?? []));
     const titles = new Map((course.modules ?? []).flatMap((m) => (m.sub_modules ?? []).map((sub) => [sub.id, sub.title?.trim()])));
-    const focusSpecs = new Map(), focusIssues = [];
+    // A job of fewer questions than a Focused test holds was never going to fill it: the quality report says so, and does not wait for it.
+    const fits = (spec) => job.kind !== "new_mcqs" || !job.plan || ["easy", "medium", "hard"].every((level) => job.plan[level] >= spec[level]);
+    const tooSmall = FOCUSED_TESTS.filter((spec) => !fits(spec)).map((spec) => spec.level);
+    const focusSpecs = new Map(), focusIssues = [], owedIssues = [];
     for (const sub of subModules) {
         const title = titles.get(sub);
         const own = trees.filter((t) => t.sub_module_id === sub);
@@ -880,7 +918,10 @@ async function jobProgress(ctx, code) {
         for (const spec of FOCUSED_TESTS) {
             const name = focusedName(spec.level, title);
             const selection = chooseFocused(spec, own);
-            if (selection.problem) focusIssues.push(`${name}: ${selection.problem}.`);
+            if (selection.problem) {
+                focusIssues.push(`${name}: ${selection.problem}.`);
+                if (fits(spec)) owedIssues.push(name);
+            }
             else focusSpecs.set(name, { sub, spec });
         }
     }
@@ -947,18 +988,21 @@ async function jobProgress(ctx, code) {
     const status = !ids.length || missing.includes("verify_tests_in_dashboard") ? "BLOCKED" : missing.includes("finish_reviews") ? "REVIEW_PENDING"
         : missing.length ? "PARTIALLY_COMPLETED" : "COMPLETED";
     const ledgers = Object.fromEntries(Object.entries(job.saved ?? {}).filter(([, q]) => byId.has(q.id)).map(([key, q]) => [key, questionLedger(byId.get(q.id), key, q)]));
-    const quality = qualityStatus({ job, gate, ledgers, flags, progress: { missing_operations: missing, saved_count: owned.size } });
+    const owedTests = tooSmall.length && subModules.size && titles.get([...subModules][0]) ? subModules.size * (FOCUSED_TESTS.length - tooSmall.length) : null;
+    const owed = owedTests === null ? missing : missing.filter((m) => !(m === "resolve_focused_eligibility" && !owedIssues.length) && !(m === "create_tests" && actual.length >= owedTests));
+    const quality = qualityStatus({ job, gate, ledgers, flags, progress: { missing_operations: owed, saved_count: owned.size } });
     return {
         status, quality_status: quality, questions_flagged_as_alike: flags.map((f) => `${f.key} and ${f.with}`),
         source_pictures: gate ? { inventory_complete: gate.inventory_complete, required: gate.figures.length, verified: gate.figures.filter((f) => f.state === "VERIFIED").length, open: gateLines(gate).slice(0, 40) }
             : enforced(job) ? null : "This job was started with an earlier release: its pictures are not verified against their sources.",
         account: profile.profile.email ?? profile.profile.userId, environment: ctx.config.env,
         course_id: job.course_id, course_name: course.course_name ?? job.course_name, job_code: job.code,
-        workflow: job.kind, paper: job.paper ?? null, expected_question_count: expectedQuestions,
+        workflow: job.kind, mode: job.mode ?? null, textbook: job.textbook ? { sub_module: job.textbook.sub_module, sections: job.textbook.sections } : null, paper: job.paper ?? null, expected_question_count: expectedQuestions,
         saved_count: owned.size, locally_recorded_count: ids.length, question_set_codes: sets.map((s) => s.code),
         uncertain_question_keys: Object.keys(job.uncertain ?? {}),
         reviewed_count: covered.size, flagged_count: flagged.size, expected_test_count: expected,
         actual_test_count: actual.length, tests: actual, classification_repairs: repairs,
+        focused_tests_not_planned: tooSmall, quality_operations: owed,
         focused_eligibility_issues: job.kind === "new_mcqs" ? focusIssues : [],
         missing_operations: missing, next_action: missing[0] ?? "none",
         next_action_detail: ({
@@ -995,6 +1039,7 @@ export function createServer(getContext, updates) {
     registerImageTools(server, runTool);
     registerPictureRequests(server, runTool);
     registerFigureTools(server, runTool);
+    registerTextbookTools(server, runTool);
     registerApprovalTools(server, runTool, VERSION);
     registerLedgerTools(server, runTool, jobProgress, VERSION);
     let activeLogin = null;
@@ -1036,11 +1081,11 @@ export function createServer(getContext, updates) {
     server.registerTool("workflow_guide", {
         title: "Read workflow rules",
         description: "Read the existing academic rules for a RigorUp workflow. Use the matching guide before creating, reviewing or auditing questions.",
-        inputSchema: { workflow: z.enum(["topic", "paper", "diagnostic", "qa", "correction"]) },
+        inputSchema: { workflow: z.enum(["topic", "textbook", "paper", "diagnostic", "qa", "correction"]) },
         annotations: { readOnlyHint: true }
     }, ({ workflow }) => runTool(async () => {
         if (workflow === "qa") return `${QA_SERVER_INSTRUCTIONS}\n\n${AUDIT_RULES}`;
-        const guide = { topic: createQuestionsPrompt, paper: importExamPrompt,
+        const guide = { topic: createQuestionsPrompt, textbook: createTextbookPrompt, paper: importExamPrompt,
             diagnostic: diagnosticPrompt, correction: fixQuestionPrompt }[workflow];
         const details = workflow === "diagnostic" ? `\n\n${SYLLABUS_RULES}\n\n${QUESTION_RULES}\n\n${REVIEW_RULES}\n\n${TEST_RULES}` : "";
         return `${MCP_ROUTING_INSTRUCTIONS}\n\n${guide({})}${details}`;
@@ -1277,11 +1322,15 @@ export function createServer(getContext, updates) {
         if (args.reference) {
             if (!job || job.kind === "diagnostic")
                 throw new UserFacingError("Not saved. reference is only for a question saved in a topic or paper job on this computer.");
-            const checked = await checkReference(ctx.config.stateDir, { ...args.reference, pdf: args.reference.pdf ?? job.reference_pdfs?.[0] }, job.reference_pdfs ?? []);
+            const checked = await checkReference(ctx.config.stateDir, { ...args.reference, pdf: args.reference.pdf ?? job.reference_pdfs?.[0] }, job.reference_pdfs ?? [], referenceOptions(job));
             const key = Object.entries(job.saved).find(([, q]) => q.id === (current.id ?? id))?.[0];
             if (checked.problem || (job.kind === "paper" && questionNumberFromText(args.reference.question) !== key))
                 throw new UserFacingError(`Not saved. Fix the reference first: ${checked.problem ?? `an adapted question mirrors its own paper question (${key}).`}`);
-            newReference = { ...checked.ref, verified: checked.verified };
+            newReference = { ...checked.ref, verified: checked.verified, ...(job.textbook ? { aspects: true } : {}) };
+        }
+        if (job?.textbook) {
+            const strays = await textbookProblems(job, [proposed], ["question"], new Map([["question", { ref: newReference ?? Object.values(job.saved).find((q) => String(q.id).toLowerCase() === id)?.reference }]]));
+            if (strays.length) throw new UserFacingError(`Not saved. ${strays.join(" ")}`);
         }
         const invalidPictures=pictureProblems(proposed,ctx.config.supabaseUrl,'tree');
         if(invalidPictures.length) throw new UserFacingError('Not saved. Fix these pictures first:\n'+invalidPictures.join('\n'));
@@ -1617,11 +1666,12 @@ export function createServer(getContext, updates) {
         title: "Start a job",
         description: "Starts a job and returns its job_code, which every save of the job sends. " +
             'kind "new_mcqs" (default): new multiple-choice questions written from a topic\'s exam questions PDF and revision notes PDF (both needed; never from a past paper), 50 by default. Its plan is checked across all of its saves: the difficulty split (14 easy, 16 medium, 20 hard of 50), at least 3 picture and 3 table questions (as many pictures as the exam questions PDF has, when that is more), and at least 60% of the questions mirroring a verified reference question of the reference PDFs. Change the standard plan only when the reviewer asks, with plan_reason. ' +
+            'kind "textbook": new multiple-choice questions for one sub-module, from the chapter, worked examples and exercises of a textbook (textbook_pdf, with sub_module or resource_pdf); the same plan and quality rules. ' +
             'kind "paper": a past paper, kept in its own format. It needs the paper and its mark scheme. A multiple-choice paper is fine: its questions stay multiple choice. mode "adapted" (default): an equivalent paper with every question and part in order, the same marks, concepts and difficulty, new wording, values and context, redrawn pictures and an AI-drafted mark scheme. Its test uses the source paper details (month, year, paper number and code). mode "exact": an exact copy, only when the reviewer asked for one (exact_reason). Next, record_inventory lists every question of the paper. ' +
             "Read every PDF named here with read_pdf first.",
         inputSchema: {
             course,
-            kind: z.enum(["new_mcqs", "paper"]).default("new_mcqs").describe('"new_mcqs": new multiple-choice questions from a topic\'s exam questions and revision notes. "paper": open-ended questions from a past paper and its mark scheme.'),
+            kind: z.enum(["new_mcqs", "textbook", "paper"]).default("new_mcqs").describe('"new_mcqs": new multiple-choice questions from a topic\'s exam questions and revision notes. "textbook": new multiple-choice questions for one sub-module from a textbook. "paper": open-ended questions from a past paper and its mark scheme.'),
             exam_questions_pdf: pdfPath.optional().describe('kind "new_mcqs" (required): the topic\'s exam questions PDF, every page read with read_pdf. Text-based picture counts are checked and flagged for visual review.'),
             revision_notes_pdf: pdfPath.optional().describe('kind "new_mcqs" (required): the topic\'s revision notes PDF, read with read_pdf.'),
             reference_pdfs: z
@@ -1630,6 +1680,9 @@ export function createServer(getContext, updates) {
                 .max(10)
                 .optional()
                 .describe('kind "new_mcqs", only when the topic has more exam questions or revision notes PDFs than the two above: their full paths. Read each one with read_pdf first.'),
+            textbook_pdf: pdfPath.optional().describe('kind "textbook" (required): the textbook PDF. Open its contents pages with read_pdf first; the whole book need not be read.'),
+            resource_pdf: pdfPath.optional().describe('kind "textbook": the PDF the reviewer gave beside the textbook, whose first page prints the sub-module. Read page 1 with read_pdf first.'),
+            sub_module: z.string().min(2).max(300).optional().describe('kind "textbook": the sub-module as the reviewer wrote it in chat; it goes before the one on the resource PDF. Leave it out when the reviewer named none: never fill in your own choice.'),
             paper_pdf: pdfPath.optional().describe('kind "paper" (required): the question paper PDF, every page read with read_pdf.'),
             mark_scheme_pdf: pdfPath.optional().describe('kind "paper" (required): its mark scheme PDF, every page read with read_pdf.'),
             paper: paperSchema.optional().describe('kind "paper" (required): the paper\'s details from its cover page.'),
@@ -1649,6 +1702,10 @@ export function createServer(getContext, updates) {
     }, (args) => runTool(async (ctx) => {
         if (args.kind === "paper")
             return startPaperJob(ctx, args);
+        if (args.kind === "textbook")
+            return startTextbookJob(ctx, args);
+        if (args.textbook_pdf || args.sub_module || args.resource_pdf)
+            throw new UserFacingError('Not started. textbook_pdf, resource_pdf and sub_module are only for kind "textbook". Work from exam questions and revision notes needs no textbook.');
         if (!args.exam_questions_pdf || !args.revision_notes_pdf)
             throw new UserFacingError(`Not started. New multiple-choice questions are written from the topic's exam questions and revision notes: send ${[!args.exam_questions_pdf && "exam_questions_pdf", !args.revision_notes_pdf && "revision_notes_pdf"].filter(Boolean).join(" and ")} too (ask the reviewer for the PDF, and read it with read_pdf).`);
         const examPdf = pdfKey(args.exam_questions_pdf);
@@ -1915,7 +1972,7 @@ export function createServer(getContext, updates) {
                 }
                 if (row.reference === undefined || row.reference === null || row.reference === "")
                     continue;
-                const checked = await checkReference(ctx.config.stateDir, row.reference, job.reference_pdfs ?? []);
+                const checked = await checkReference(ctx.config.stateDir, row.reference, job.reference_pdfs ?? [], referenceOptions(job));
                 if (checked.problem)
                     problems.push(`- ${keys[i]} reference: ${checked.problem}`);
                 else
@@ -1923,6 +1980,11 @@ export function createServer(getContext, updates) {
             }
             if (problems.length)
                 throw new UserFacingError(`Nothing saved. Fix these references first: each one is a real question of the job's reference PDFs, as printed there.\n${problems.slice(0, 60).join("\n")}`);
+        }
+        const strays = await textbookProblems(job, rows, keys, refs);
+        if (strays.length) {
+            await recordRefusal(ctx, job, keys, strays);
+            throw new UserFacingError(`Nothing saved. Fix these first (textbook job):\n${strays.slice(0, 60).map((p) => `- ${p}`).join("\n")}`);
         }
         const verified = (key) => refs.get(key)?.verified === true;
         if (job) {
@@ -2029,7 +2091,7 @@ export function createServer(getContext, updates) {
         if (job)
             await saveJob(ctx.config.stateDir, job);
         await snapshotSaved(ctx, job, results.filter((r) => r.outcome.ok).flatMap((r) => r.outcome.saved.map((s) => s.id)));
-        const refOf = (key) => (refs.has(key) ? { ...refs.get(key).ref, verified: refs.get(key).verified } : null);
+        const refOf = (key) => (refs.has(key) ? { ...refs.get(key).ref, verified: refs.get(key).verified, ...(job?.textbook ? { aspects: true } : {}) } : null);
         const reviewed = fresh.filter((f) => reviewable(f.sent));
         const written = fresh.filter((f) => !reviewable(f.sent));
         const review = await reviewLine(ctx, { courseId, courseName: courseTree.course_name, source: args.source, ids: reviewed.map((r) => r.id), points: reviewed.map((r) => r.point), refs: reviewed.map((r) => refOf(r.key)), kind: diagnostic ? "diagnostic" : "mcq" });
@@ -2415,6 +2477,7 @@ export function createServer(getContext, updates) {
                 "Judge two things for each question:",
                 '- explanation: "consistent" when it is correct from start to end (it uses the question\'s own values, every step follows from the one before, the steps lead to the key, the last line names the key) and teaches the idea to a beginner; "inconsistent" otherwise, with a note naming the wrong or missing step.',
                 '- reference: "similar" when the question closely mirrors its reference question (same concept, assessment objective, difficulty, structure and approach, with real changes to values, wording or context); "not_similar" when it does not, with a note (a quote found on the right page is not enough: compare the two questions themselves); "none" when it has no reference.',
+                ...((review.refs ?? []).some((r) => r?.aspects) ? ['These questions are from a textbook: for each reference also send matches {"concept", "structure", "difficulty", "assessment"}, true or false for each after comparing the two questions. "similar" needs all four true.'] : []),
                 `Then call check_explanations with review_code "${review.code}" and one check per question, e.g. {"number": ${args.from}, "explanation": "consistent", "reference": "similar"}.`,
                 ...(last < total ? [`After that, call review_questions with from ${last + 1}.`] : []),
                 "",
@@ -2544,6 +2607,9 @@ export function createServer(getContext, updates) {
             const ref = review.refs?.[n - 1] ?? null;
             if (ref && c.reference === "none")
                 throw new UserFacingError(`Review ${n} has a reference (question ${ref.question}, page ${ref.page}): judge whether the question mirrors it ("similar" or "not_similar").`);
+            const unmatched = matchProblems(ref, c);
+            if (unmatched)
+                throw new UserFacingError(`Review ${n}: ${unmatched}`);
             if (!ref && c.reference !== "none")
                 throw new UserFacingError(`Review ${n} has no reference: send "none".`);
         }
@@ -2552,7 +2618,7 @@ export function createServer(getContext, updates) {
         const flagged = [];
         for (const c of checksToRecord) {
             const n = c.number;
-            checks[n] = { explanation: c.explanation, reference: c.reference, ...(c.note?.trim() ? { note: c.note.trim() } : {}) };
+            checks[n] = { explanation: c.explanation, reference: c.reference, ...(c.matches ? { matches: c.matches } : {}), ...(c.note?.trim() ? { note: c.note.trim() } : {}) };
             if (c.explanation === "consistent" && c.reference !== "not_similar")
                 continue;
             const id = review.ids[n - 1];
@@ -3176,6 +3242,19 @@ export function createServer(getContext, updates) {
             notes: z.string().optional().describe("Anything else for the AI"),
         },
     }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: createQuestionsPrompt(args) } }] }));
+    server.registerPrompt("create_textbook_questions", {
+        title: "Create questions from a textbook",
+        description: "Write new multiple-choice questions for one sub-module from a textbook PDF: its chapter, worked examples and exercises. The sub-module is the one named in chat, or the one printed on page 1 of the resource PDF.",
+        argsSchema: {
+            course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
+            textbook: z.string().optional().describe("Full path of the textbook PDF (or attach it in chat)"),
+            resource: z.string().optional().describe("Optional: full path of the resource PDF whose first page prints the sub-module"),
+            sub_module: z.string().optional().describe("Sub-module name (leave empty to take it from page 1 of the resource PDF)"),
+            syllabus: z.string().optional().describe("Optional: full path of the specification (official syllabus) PDF"),
+            count: z.string().optional().describe("How many questions (default 50)"),
+            notes: z.string().optional().describe("Anything else for the AI"),
+        },
+    }, (args) => ({ messages: [{ role: "user", content: { type: "text", text: createTextbookPrompt(args) } }] }));
     server.registerPrompt("import_exam_questions", {
         title: "Create open-ended questions from a past paper",
         description: "Make open-ended questions from a past paper and its mark scheme, as drafts in the paper's own format: every question and part accounted for, with marks, mark schemes and pictures. By default the paper is adapted with new wording, values and context, redrawn pictures and an AI-drafted scheme; an exact copy is made only when asked. The test uses the paper's month, year, paper number and code. Multiple-choice papers retain their multiple-choice format.",

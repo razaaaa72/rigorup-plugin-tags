@@ -132,7 +132,7 @@ test("a call with a wrong argument name is told the right ones", async () => {
     assert.match(wrong.text, /find_course takes: name \(required\)/);
     assert.match(wrong.text, /not course_name/);
     const guide = await call("workflow_guide", { topic: "Inheritance" });
-    assert.match(guide.text, /workflow \(required: "topic", "paper", "diagnostic", "qa", "correction"\)/);
+    assert.match(guide.text, /workflow \(required: "topic", "textbook", "paper", "diagnostic", "qa", "correction"\)/);
     assert.ok((await call("find_course", { name: COURSE })).ok);
 });
 test("a path the model tidied up is answered with the real file, never opened in its place", async () => {

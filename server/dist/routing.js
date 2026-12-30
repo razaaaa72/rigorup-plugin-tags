@@ -22,6 +22,7 @@ const TIER = /\bno\s*tier\b|\b(?:core|extended|foundation|higher)\b/;
 const EXAM = /exam(?:ination)?[\s-]*qu?\w*[sn]\w*|topic\s*questions?/i;
 const NOTES = /rev\w{2,7}[\s-]*notes?|study\s*notes?/i;
 const PAPER = /past[\s-]*papers?|question[\s-]*papers?/i;
+const BOOK = /\b(?:text\s*-?\s*books?|(?:student|course|pupil)\s*-?\s*(?:book|text)s?)\b/i;
 const SCHEME = /mark(?:ing)?[\s-]*sch?e?a?me?s?\b|answers?\s*key/i;
 
 const MAKES = /\b(?:create|make|generate|write|draft|prepare|upload|import|add|adapt)\b[^.\n]{0,80}\b(?:mcqs?|questions?|tests?|papers?)\b/i;
@@ -57,7 +58,7 @@ export function isOtherWork(message) {
 }
 export const OTHER_WORK_MESSAGE = "[RigorUp plugin] This message is not a RigorUp request: it asks for other work, although it names a course, a syllabus or a PDF. Do what it asks in the usual way, with your own tools. Call no RigorUp tool for it, not even whoami, find_course or read_pdf.";
 
-/** @returns {null | {workflow: "topic"|"paper"|"diagnostic"|"qa"|"continue"|null, pdfs: string[], job?: string}} */
+/** @returns {null | {workflow: "topic"|"textbook"|"paper"|"diagnostic"|"qa"|"continue"|null, pdfs: string[], job?: string}} */
 export function recogniseRequest(message) {
     const { pdfs, words, makes } = read(message);
     if (OTHER_WORK.test(words)) return null;
@@ -70,7 +71,7 @@ export function recogniseRequest(message) {
     const status = STATUS.test(words);
     const signs = [CODE.test(words), QUALIFICATION.test(plain), BOARD.test(plain) || SHORT_BOARD.test(words), status, TIER.test(words.toLowerCase()) || plain.includes("notier")];
     const course = signs.filter(Boolean).length;
-    const kinds = { exam: EXAM.test(words), notes: NOTES.test(words), paper: PAPER.test(words), scheme: SCHEME.test(words) };
+    const kinds = { exam: EXAM.test(words), notes: NOTES.test(words), paper: PAPER.test(words), scheme: SCHEME.test(words), book: BOOK.test(words) };
     const material = Object.values(kinds).some(Boolean);
     const audit = /\b(?:audit|qa|check)\b[^.\n]{0,40}\bquestions?\b/i.test(words);
     const named = RIGORUP.test(words) && (pdfs.length > 0 || makes || audit);
@@ -81,6 +82,7 @@ export function recogniseRequest(message) {
     const workflow = audit ? "qa"
         : /\bdiagnostic\b/i.test(words) ? "diagnostic"
         : kinds.scheme || (kinds.paper && !kinds.notes) ? "paper"
+        : kinds.book && !(kinds.exam && kinds.notes) ? "textbook"
         : kinds.exam || kinds.notes ? "topic"
         : null;
     return { workflow, pdfs };
@@ -89,6 +91,7 @@ export function recogniseRequest(message) {
 const WORK = {
     topic: "new multiple-choice questions from the topic's exam questions and revision notes (workflow_guide topic): 50 MCQs and four Focused tests, unless the message gives another number",
     paper: "open-ended questions adapted from the past paper and its mark scheme (workflow_guide paper), and its Comprehensive test",
+    textbook: "new multiple-choice questions for one sub-module from the textbook (workflow_guide textbook). The sub-module is the one the user named, else the one printed on page 1 of the resource PDF",
     diagnostic: "a Diagnostic Test from the past paper (workflow_guide diagnostic)",
     qa: "a read-only audit of the course's questions (workflow_guide qa)",
     continue: "continuing an existing job",
@@ -96,7 +99,7 @@ const WORK = {
 /** What the model is told, beside the message, before it first answers. */
 export function routingMessage({ workflow, pdfs, job }) {
     const args = (value) => JSON.stringify(value);
-    const guide = { topic: "topic", paper: "paper", diagnostic: "diagnostic", qa: "qa" }[workflow];
+    const guide = { topic: "topic", textbook: "textbook", paper: "paper", diagnostic: "diagnostic", qa: "qa" }[workflow];
     return [
         `[RigorUp plugin] This message is a RigorUp request${workflow ? `: ${WORK[workflow]}` : ". Exam questions with revision notes mean new MCQs; a past paper with its mark scheme means open-ended questions"}. It is complete as it stands: the user does not have to say what to do, or name RigorUp. Start the work now, with the tools of the RigorUp MCP server that has save_questions and create_tests (usually rigorup_questions; in Antigravity through call_mcp_tool, with the arguments below as Arguments).`,
         `1. whoami {}. If not signed in, sign_in {}.`,

@@ -1,6 +1,6 @@
 ---
 name: rigorup-questions
-description: Use whenever a message has a course name such as "British Cambridge A Level Biology No Tier (9700)(draft)" with exam question, revision note, past paper or mark scheme PDFs, even if it does not say what to do or name RigorUp. Makes RigorUp MCQs, open-ended questions and tests with the RigorUp MCP tools. Not for summaries, flashcards, study help or local-only work.
+description: Use whenever a message has a course name such as "British Cambridge A Level Biology No Tier (9700)(draft)" with exam question, revision note, past paper, mark scheme or textbook PDFs, even if it does not say what to do or name RigorUp. Makes RigorUp MCQs, open-ended questions and tests with the RigorUp MCP tools. Not for summaries, flashcards, study help or local-only work.
 ---
 
 # Rigorup questions
@@ -10,7 +10,7 @@ A course as RigorUp lists it (board, qualification, subject, a code such as (970
 Select the question server that advertises whoami, read_pdf and create_tests for authoring and QA. Verify rigorup_readiness, save_questions and start_audit. The standalone QA server is read-only, for audits. Keep each audit on its originating server. Discover exact server names for call_mcp_tool. Never mix servers.
 When course search returns multiple candidates, show each exact title, board, qualification, tier, status and ID and ask the reviewer to confirm one. Never choose an archived course automatically. Report module counts from the returned tree. Label a shortened list as partial.
 Start with whoami, then find_course and get_course_tree. rigorup_readiness is a read-only check. If the tools are missing, say that the RigorUp plugin is not connected and stop.
-Use workflow_guide for the detailed academic rules for topic, paper, diagnostic, QA or correction work. Read the supplied PDFs with read_pdf. Start or resume the appropriate job, save validated questions in batches, complete every review, and create the requested tests with the returned codes. Use job_status after interruptions and before reporting completion.
+Use workflow_guide for the detailed academic rules for topic, textbook, paper, diagnostic, QA or correction work. Read the supplied PDFs with read_pdf. Start or resume the appropriate job, save validated questions in batches, complete every review, and create the requested tests with the returned codes. Use job_status after interruptions and before reporting completion.
 Local files are not proof of platform uploads. Never claim a course, save, review, test or publication succeeded without the corresponding tool result. Report partial work. Never publish without an explicit request.
 Use the same job and question keys on retries. Verify uncertain writes before retrying. If nested arguments fail, use the documented JSON-string fields instead of the corresponding nested fields. For record_inventory use inventory_json, and for create_tests use set_codes_json. If a PDF diagram cannot be inspected, flag it for human review. Never invent tool results or credentials.
 
@@ -41,7 +41,10 @@ Stop only for what needs a person, and finish everything else first: a name that
 - Use plain characters only outside math spans and do not include broken or replacement characters (�).
 - The server checks dollar delimiters and parses math with KaTeX before a save. It also flags common raw forms such as 5^2, x^3, sqrt(25), raw LaTeX commands, and chemical formulae. Fix every reported issue before uploading.
 
-Prompts: create_questions (topic MCQs), import_exam_questions (a past paper), fix_question, create_diagnostic_test. The specification (syllabus) PDF is optional: read it first when supplied.
+Prompts: create_questions (topic MCQs), create_textbook_questions, import_exam_questions (a past paper), fix_question, create_diagnostic_test. The specification (syllabus) PDF is optional: read it first when supplied.
+
+## Textbook
+MCQs for one sub-module: the one named in chat, else on page 1 of the resource PDF. Read workflow_guide textbook. 60% mirror its examples and exercises, never copied. Exam question work needs no textbook exercises.
 
 ## Past papers
 Open-ended questions are made from a past paper and its mark scheme, in the paper's own format. Both PDFs are needed: if the mark scheme is missing, ask me for it before start_job. A multiple-choice paper is used like any other when I ask for open-ended questions: never refuse it, and never ask for a written paper instead. Its mark scheme is the answer key (letters only), which is enough. Keep every multiple-choice question multiple choice, on a multiple-choice paper or inside a written one: give it question_type "multiple_choice" in the inventory (1 mark unless the paper says otherwise), and save it with save_questions, its four options, one correct answer and an explanation by "Explanations"; it needs no marking_scheme. Never turn it into a written question unless I ask. When a question's stem has fewer than 6 words, continue the reference quote into its options.
@@ -56,7 +59,7 @@ An adapted paper (mode "adapted", the default):
 - Solve every part, then write its mark scheme with rubric_source "ai_drafted": keep the official scheme's marking logic, points, alternatives and partial credit, and recalculate every value for the new numbers. The marks add up to the part's. Multiple-choice questions get an explanation by "Explanations".
 - Every adapted question needs its sub_module_id (the server tags it with its sub-module, its pictures and tables, then the paper's details). Its test uses the source paper's month, year, paper number and code. Never present an adapted paper or its scheme as the official one.
 An exact copy (mode "exact", only when I ask):
-- Write each question exactly as printed: same wording, numbers, part labels and marks. Do not rewrite, simplify or add to the questions. Leave out "[2]"-style marks from the text (they go in points), answer lines and dotted lines. Crop every needed picture with crop_pdf_picture.
+- Write each question exactly as printed. Leave the marks out of the text (they go in points). Crop every needed picture with crop_pdf_picture.
 - Use the official mark scheme for every scheme with rubric_source "uploaded"; for a part it does not cover, write one and set "ai_drafted". Multiple-choice questions get an explanation by "Explanations", leading to the mark scheme's answer; never change the printed question to fit it.
 
 ## Syllabus
@@ -88,7 +91,6 @@ Rules:
 
 
 ## Pictures
-- Every source figure gets a picture of its own kind. Never replace a photo or micrograph with a schematic or another graph.
 - Exact copies: crop_pdf_picture. draw_picture: give reference_kind and reference_crop; check labels and units.
 - list_picture_requests, prepare_picture_request, claim_host_picture_request once, generate once in the host, import_prepared_picture. Never switch provider automatically.
 - review_picture_candidate, then request_human_approval once: a subject expert signs there. Never invent magnification.
@@ -118,5 +120,5 @@ Every save that saves questions ends with a question set code ("qs-..."). When t
 - A past paper, adapted or exact: one Comprehensive test of all compulsory questions and the selected choice(s), in paper order, 60 minutes, named "<month> <year> <paper number> <code>" (e.g. "May/June 2025 Paper 4 0610/42"). If the paper has either/or groups, create one draft per permitted selection, up to 32, and append the selected question number(s), e.g. "October/November 2024 Paper 1 9699/11 (Option Q4)".
 A paper's test is not made until every question of its inventory is saved. A flag left in a review or an unreviewed question stops it. One with an AI-drafted mark scheme, or paper pages that could not be checked in code, is saved as a draft for a person to check and publish. Never call create_tests twice for the same sets, and never make a job's tests by hand. A saved explanation that fails the format stops every test, drafts too: create_tests names the questions; correct them with fix_question (repair_layout when only the layout is wrong) and review them again. One you cannot correct stays pending review: say so. In your report, list every test create_tests made, which are drafts and why, and any focused test it could not make and why.
 
-Before writing, read workflow_guide (topic, paper, diagnostic, QA or correction) for the
+Before writing, read workflow_guide (topic, textbook, paper, diagnostic, QA or correction) for the
 full question schema, marking schemes, reference rules and diagnostic blueprint.

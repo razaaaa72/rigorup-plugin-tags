@@ -192,7 +192,7 @@ export async function compare(call, job_code, key, checks = PASS) {
     return call("review_question_picture", { job_code, key, checks, note: "Compared the structures, labels and answer with the source." });
 }
 /** Both review stages of one save: every answer agrees with the key, except those of the review numbers in wrong. */
-export async function review(call, saved, { wrong = [] } = {}) {
+export async function review(call, saved, { wrong = [], checks = null } = {}) {
     const review_code = /review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1], count = saved.data.confirmed_count;
     for (let from = 1; from <= count; from += 8) {
         const sheet = (await call("review_questions", { review_code, from })).text;
@@ -200,6 +200,7 @@ export async function review(call, saved, { wrong = [] } = {}) {
         const r = await call("check_review_answers", { review_code, answers });
         if (!r.ok) throw new Error(r.text);
     }
+    if (checks) return checks(review_code);
     const r = await call("check_explanations", { review_code, checks: Array.from({ length: count }, (_, i) => ({ number: i + 1, explanation: "consistent", reference: "similar" })) });
     if (!r.ok) throw new Error(r.text);
     return /"(qs-[0-9a-f]{6})"/.exec(saved.text)[1];

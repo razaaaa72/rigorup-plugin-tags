@@ -1,3 +1,4 @@
+import { figurePages } from "../questions/textbook.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { UserFacingError } from "../errors.js";
@@ -58,7 +59,7 @@ export function enforced(job) {
     const [a, b] = parts(job?.started_version ?? job?.plugin_version);
     return a > 0 || b >= 16;
 }
-export const sourcePdf = (job) => job?.kind === "paper" ? job.paper_pdf : job?.kind === "new_mcqs" ? job.exam_image_count?.pdf ?? null : null;
+export const sourcePdf = (job) => job?.kind === "paper" ? job.paper_pdf : job?.kind === "new_mcqs" ? job.textbook?.pdf ?? job.exam_image_count?.pdf ?? null : null;
 export const isExact = (job) => job?.kind === "paper" && job.mode === "exact";
 export const TEXTURE_LIMIT = 0.1;
 /** Fine irregular tones over a real share of what is drawn: a photograph, a micrograph or a richly shaded picture. */
@@ -66,14 +67,14 @@ export const SOFT_LIMIT = 0.3;
 export const looksPhotographic = (e) => e.tones >= 12 && (e.textured / Math.max(0.001, e.textured + e.sharp) >= TEXTURE_LIMIT || (e.soft ?? 0) / Math.max(0.001, e.textured + e.sharp) >= SOFT_LIMIT);
 const MAX_SCAN_PAGES = 400;
 /** Every page of the PDF scanned once, in order, one page in memory at a time. The result is kept by file content. */
-export async function scanPdf(stateDir, path, pageCount) {
+export async function scanPdf(stateDir, path, pageCount, only = null) {
     const sha = hashBytes(await readFile(path));
-    const dir = join(stateDir, "figure-scans"), file = join(dir, `${sha}.json`);
+    const dir = join(stateDir, "figure-scans"), file = join(dir, `${sha}${only ? `-${hashBytes(Buffer.from(only.join())).slice(0, 12)}` : ""}.json`);
     const kept = await readFile(file, "utf8").then(JSON.parse).catch(() => null);
     if (kept?.version === FIGURE_VERSION && kept.page_count === pageCount) return kept;
     const pages = [], failed = [];
-    for (let n = 1; n <= pageCount; n++) {
-        if (n > MAX_SCAN_PAGES) { failed.push(n); continue; }
+    for (const [i, n] of (only ?? Array.from({ length: pageCount }, (_, k) => k + 1)).entries()) {
+        if (i >= MAX_SCAN_PAGES) { failed.push(n); continue; }
         try { pages.push(await pageFigures(path, n)); }
         catch { failed.push(n); }
     }
@@ -83,7 +84,7 @@ export async function scanPdf(stateDir, path, pageCount) {
         for (const box of p.decoration)
             if (looksPhotographic(await pixelEvidence((await cropPdf(path, p.page, box)).png))) p.regions.push(box);
     const plain = ({ print: _, ...box }) => box;
-    const scan = { version: FIGURE_VERSION, pdf_sha256: sha, page_count: pageCount, failed,
+    const scan = { version: FIGURE_VERSION, pdf_sha256: sha, page_count: pageCount, failed, ...(only ? { only } : {}),
         pages: kept_pages.map((p) => ({ page: p.page, has_text: p.has_text, decoration: p.decoration.filter((b) => !p.regions.includes(b)).map(plain),
             regions: p.has_text ? p.regions.map((box, i) => ({ id: `p${p.page}-${i + 1}`, box: plain(box) })) : [] })) };
     await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -94,10 +95,12 @@ export async function scanPdf(stateDir, path, pageCount) {
 /** The job's scan, made now when it has none. */
 export async function jobScan(stateDir, job, pageCount, { retry = false } = {}) {
     const old = job.figure_scan;
-    const same = old && hashBytes(await readFile(sourcePdf(job))) === old.pdf_sha256;
+    // A textbook is scanned only where the job takes questions from: its recorded examples and exercises.
+    const only = figurePages(job), sameFile = old && hashBytes(await readFile(sourcePdf(job))) === old.pdf_sha256;
+    const same = sameFile && String(old.only ?? "") === String(only ?? "");
     if (same && !(retry && old.failed.some((n) => n <= MAX_SCAN_PAGES))) return old;
-    const scan = await scanPdf(stateDir, sourcePdf(job), pageCount);
-    if (old && !same) {
+    const scan = await scanPdf(stateDir, sourcePdf(job), pageCount, only);
+    if (old && !sameFile) {
         // Another file under the same name: what was recorded and counted was about the old one.
         job.replaced_figures = [...(job.replaced_figures ?? []), { pdf_sha256: old.pdf_sha256, at: new Date().toISOString(), figures: job.figures ?? null }];
         delete job.figures;
@@ -170,9 +173,12 @@ export const gapText = (g) => ({ not_scanned: "the source PDF was not scanned fo
     counted_question: `question ${g.question} (page ${g.page}) was counted as a picture question, but no needed figure is recorded for it` })[g.kind];
 export const questionsOf = (f) => [f.question, ...(f.shared_with ?? [])].map(String);
 /** The figures the job must make a picture for. Tables are made as tables and have their own count in the plan. */
-export function required(job, { tables = false } = {}) {
+export function required(job, { tables = false, all = false } = {}) {
+    // A chapter has more figures than a job has questions: there a figure is owed once a saved question mirrors its question.
+    const mirrored = !job?.textbook || all ? null : Object.values(job.saved ?? {}).map((q) => q.reference).filter(Boolean);
+    const owed = (f) => !mirrored || mirrored.some((r) => questionsOf(f).includes(questionKey(r.question)) && Math.abs(f.page - r.page) <= 3);
     // Said not to be needed, but no person has confirmed it yet: still owed.
-    return figuresOf(job).filter((f) => (f.essential || f.status === "NEEDS_REVIEW") && (tables || f.category !== "TABLE"));
+    return figuresOf(job).filter((f) => owed(f) && (f.essential || f.status === "NEEDS_REVIEW") && (tables || f.category !== "TABLE"));
 }
 const questionKey = (value) => String(value ?? "").trim().replace(/^q(uestion)?\s*/i, "").replace(/^0+(?=\d)/, "").match(/^\d+/)?.[0] ?? String(value ?? "").trim().toLowerCase();
 export const partKey = (value) => String(value ?? "").toLowerCase().replace(/^\s*(?:q(?:uestion)?\s*)?\d*/, "").match(/[a-z]+/g)?.join(".") ?? "";
@@ -183,6 +189,7 @@ export async function recordFigure(ctx, job, entry) {
     if (entry.region && !region) throw new UserFacingError(`Region ${entry.region} was not found by scan_source_figures.`);
     const page = region?.page ?? entry.page, box = entry.box ?? region?.box;
     if (!page || !box) throw new UserFacingError("Give each figure its region from scan_source_figures, or its page and box.");
+    if (job.textbook && !figurePages(job).includes(page)) throw new UserFacingError(`Page ${page} is not in the job's recorded examples or exercises (record_textbook_sections). Only their figures are recorded.`);
     if (page > job.figure_scan.page_count) throw new UserFacingError(`Page ${page} does not exist in the source PDF.`);
     const inside = (job.figure_scan.pages.find((p) => p.page === page)?.regions ?? []).filter((r) => insideShare(r.box, box) >= 0.8);
     if (inside.length > 1 && !entry.multi_panel)
@@ -333,7 +340,7 @@ export async function figureProblems(stateDir, job, tree, who, { reference = nul
     }
     const own = number ?? (reference ? questionKey(reference.question) : null);
     const near = (f) => number !== null || !reference?.page || Math.abs(f.page - reference.page) <= 3;
-    const mirrored = own ? required(job).filter((f) => questionsOf(f).includes(own) && near(f)) : [];
+    const mirrored = own ? required(job, { all: true }).filter((f) => questionsOf(f).includes(own) && near(f)) : [];
     for (const { path, facts, figures } of mapped) {
         const common = figures.length ? questionsOf(figures[0]).filter((q) => figures.every((f) => questionsOf(f).includes(q))) : [];
         if (figures.length > 1 && !common.length) { refuse(`its picture stands for ${figures.map((f) => f.id).join(", ")}, which belong to different questions. Make one picture for each.`, { code: "SOURCE_FIGURE_MISMATCH", figureId: figures[0].id }); continue; }
@@ -446,7 +453,7 @@ async function pictureRequestsOf(stateDir, code) {
 }
 /** More source figures left than questions: a save that would make full coverage impossible. */
 export async function figureCapacity(stateDir, job, rows, keys) {
-    if (!enforced(job) || job.kind !== "new_mcqs") return null;
+    if (!enforced(job) || job.kind !== "new_mcqs" || job.textbook) return null;
     const covered = new Set(Object.values(job.saved).flatMap((q) => q.figures ?? []));
     for (const row of rows) for (const m of await mappedFigures(stateDir, job, row)) for (const f of m.figures) covered.add(f.id);
     const open = required(job).filter((f) => !f.waived && !covered.has(f.id));
