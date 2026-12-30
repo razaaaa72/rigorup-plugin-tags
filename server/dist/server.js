@@ -10,9 +10,11 @@ import { cropPdf, MAX_PAGES_TEXT_ONLY, MAX_PAGES_WITH_IMAGES, readPdf } from "./
 import { drawPicture, MAX_SVG_LENGTH } from "./pictures/draw.js";
 import { registerImageTools, generateReference } from "./pictures/tools.js";
 import { assertDrawingKind, classifyReference, REFERENCE_KINDS, rasterEvidence } from "./pictures/workflow.js";
-import { approvalProblems, registerPicture } from "./pictures/approval.js";
+import { approvalProblems, bindApprovals, registerPicture } from "./pictures/approval.js";
 import { registerPictureRequests } from "./pictures/requests.js";
 import { figureJob, registerFigureTools } from "./pictures/figure-tools.js";
+import { registerApprovalTools } from "./approval/tools.js";
+import { bindApprovalKeys } from "./approval/signing.js";
 import { assertDetail, assertMethod, enforced, FigureError, figureCapacity, figureProblems, figuresAt, inventoryGaps, isExact, jobScan, mappedFigures, refuseFigures, requireFigure, sourcePdf } from "./pictures/figures.js";
 import { assertReady, assertTries, gateLines, imageGate, openFlags, qualityStatus, questionLedger, recordRefusal, registerLedgerTools } from "./questions/ledger.js";
 import { assertExplanations, layoutRepairs } from "./questions/explanation-gate.js";
@@ -269,7 +271,9 @@ async function run(getContext, work, notice) {
     const update = notice?.();
     const header = update ? `${headerFor(getContext)}\n${update}` : headerFor(getContext);
     try {
-        const out = await work(getContext());
+        const ctx = getContext();
+        bindApprovalKeys(ctx.config?.stateDir, ctx.approvalKeys);
+        const out = await work(ctx);
         if (typeof out === "string")
             return { content: [{ type: "text", text: `${header}\n\n${out}` }] };
         if (out.structuredContent)
@@ -991,6 +995,7 @@ export function createServer(getContext, updates) {
     registerImageTools(server, runTool);
     registerPictureRequests(server, runTool);
     registerFigureTools(server, runTool);
+    registerApprovalTools(server, runTool, VERSION);
     registerLedgerTools(server, runTool, jobProgress, VERSION);
     let activeLogin = null;
     let activeGeminiSetup = null;
@@ -1280,7 +1285,7 @@ export function createServer(getContext, updates) {
         }
         const invalidPictures=pictureProblems(proposed,ctx.config.supabaseUrl,'tree');
         if(invalidPictures.length) throw new UserFacingError('Not saved. Fix these pictures first:\n'+invalidPictures.join('\n'));
-        const approvals=await approvalProblems(ctx.config.stateDir,proposed,current);
+        const approvals=await approvalProblems(ctx.config.stateDir,proposed,current,{key:job ? Object.entries(job.saved).find(([, q]) => String(q.id).toLowerCase() === id)?.[0] : null,job_code:job?.code ?? null});
         if(approvals.length) throw new UserFacingError('Not saved. '+approvals.join(' '));
         if (job && enforced(job)) {
             const entry = Object.entries(job.saved).find(([, q]) => String(q.id).toLowerCase() === id);
@@ -1302,6 +1307,7 @@ export function createServer(getContext, updates) {
             outcome = await ctx.api.updateTree({ if_updated_at: args.if_updated_at, tree });
         }
         if (outcome.ok) {
+            await bindApprovals(ctx.config.stateDir, proposed, current.id ?? id);
             const out = ["Saved. The question was changed in place (same id, same status)."];
             if (outcome.warnings.length)
                 out.push("", "Warnings:", ...outcome.warnings.map((w) => `- ${w}`));
@@ -1874,7 +1880,7 @@ export function createServer(getContext, updates) {
                 throw new UserFacingError(`Nothing saved. Every question of the job needs difficulty ("easy", "medium" or "hard"): the job's split is counted from it. Missing on: ${levelless.slice(0, 30).join(", ")}`);
         }
         const pictures = rows.flatMap((row, i) => pictureProblems(row, ctx.config.supabaseUrl, keys[i]));
-        for(const row of rows) pictures.push(...await approvalProblems(ctx.config.stateDir,row));
+        for(const [i,row] of rows.entries()) pictures.push(...await approvalProblems(ctx.config.stateDir,row,null,{key:keys[i],job_code:job?.code ?? null}));
         if (pictures.length)
             throw new UserFacingError(`Nothing saved. Fix these pictures first:\n${pictures.slice(0, 40).map((p) => `- ${p}`).join("\n")}`);
         // The Quality Standards checks: explanations, maths markers and typed \n; for new questions, repeats within the
@@ -2002,6 +2008,7 @@ export function createServer(getContext, updates) {
                 const key = group.keys[at];
                 const row = rowByKey.get(key) ?? {};
                 const before = job?.saved[key];
+                await bindApprovals(ctx.config.stateDir, row, s.id);
                 if (job) {
                     const fp = fingerprint(row, key);
                     if (before)
@@ -2120,7 +2127,7 @@ export function createServer(getContext, updates) {
             if (missing.length)
                 before.push(`- ${name(tree, i)}: the question needs ${missing.join(" and ")}`);
             before.push(...pictureProblems(tree, ctx.config.supabaseUrl, name(tree, i)).map((p) => `- ${p}`));
-            before.push(...(await approvalProblems(ctx.config.stateDir,tree)).map(p=>'- '+p));
+            before.push(...(await approvalProblems(ctx.config.stateDir,tree,null,{key:item.key ?? null,job_code:job?.code ?? null})).map(p=>'- '+p));
             before.push(...[...treeMathsProblems(tree, name(tree, i)), ...treeTableProblems(tree, name(tree, i)), ...(item.passage ? [...mathsProblems(item.passage.content, `${name(tree, i)} passage`), ...treeTableProblems({ content: item.passage.content }, `${name(tree, i)} passage`)] : [])].map((p) => `- ${p}`));
             before.push(...treeExplanationProblems(tree, name(tree, i)).map((p) => `- ${p}`));
             if (!job) {
@@ -2253,6 +2260,7 @@ export function createServer(getContext, updates) {
                     delete job.uncertain[key];
                     job.saved[key] = { id, ...passageNote(unsure.passage), title: unsure.title, reference_verified: ref?.verified === true, reference: ref, scheme_verified: schemeTextVerified(item.tree, key, schemePages) };
                     savedTrees.push({ id, question: item.tree });
+                    await bindApprovals(ctx.config.stateDir, item.tree, id);
                     if (reviewable(item.tree)) { mcqIds.push(id); mcqRefs.push(ref); }
                     else { writtenIds.push(id); writtenRefs.push(ref); }
                     found.push(`- Question ${key} recovered [${id}] for review without saving a duplicate.`);
@@ -2285,6 +2293,7 @@ export function createServer(getContext, updates) {
                             writtenRefs.push(ref);
                         }
                         savedTrees.push({ id: outcome.id, question: item.tree });
+                        await bindApprovals(ctx.config.stateDir, item.tree, outcome.id);
                         if (job && key)
                             job.saved[key] = { id: outcome.id, ...passageNote(item.passage), title: item.tree.title, reference_verified: ref?.verified === true, reference: ref, scheme_verified: schemeTextVerified(item.tree, key, schemePages) };
                         delete job.uncertain[key];

@@ -7,6 +7,7 @@ import {UserFacingError} from '../errors.js';
 import {generateSimilarPicture,DEFAULT_GEMINI_IMAGE_MODEL} from './generate.js';
 import {cropPdf} from '../pdf/reader.js';
 import {pdfKey} from '../questions/sources.js';
+import {spendPermission} from '../approval/tools.js';
 
 const idSchema=z.string().uuid();
 const fail=message=>{throw new UserFacingError(message);};
@@ -179,9 +180,14 @@ export function registerPictureRequests(server,runTool){
     },args=>runTool(async ctx=>{
         if(!args.confirmed_billing || !args.confirmed_external_processing || args.estimated_max_inr>args.approved_max_inr)
             return fail('Explicit billing and processing approval within the estimated budget is required.');
-        const store=req(ctx);
+        const store=req(ctx), waiting=await store.load(args.request_id);
+        if(args.approved_model!==(ctx.config.geminiImageModel ?? DEFAULT_GEMINI_IMAGE_MODEL) ||
+           args.approved_source_sha256!==waiting.record.source_sha256) return fail('Approval does not match this model and source.');
         const key=ctx.config.geminiApiKey || await ctx.geminiKeyStore?.load();
         if(!key) return fail('Configure the Google image key first.');
+        if(waiting.record.provider!=='google' || waiting.record.status!=='prepared') return fail('Request already started or not assigned to Google.');
+        await spendPermission(ctx,{provider:'google',model:args.approved_model,image_path:join(waiting.dir,'source.png'),png:waiting.source,max_inr:args.approved_max_inr,
+            job_code:/^jb-[0-9a-f]{6}$/i.test(waiting.record.job_id) ? waiting.record.job_id.toLowerCase() : null,notes:waiting.record.brief});
         const {record,source}=await store.locked(args.request_id,async({record,source,dir})=>{
             if(record.provider!=='google' || record.status!=='prepared') return fail('Request already started or not assigned to Google.');
             if(args.approved_model!==(ctx.config.geminiImageModel ?? DEFAULT_GEMINI_IMAGE_MODEL) ||

@@ -123,7 +123,8 @@ export async function findJob(stateDir, code) {
         throw new UserFacingError(`Job ${wanted} belongs to RigorUp ${job.plugin_version}, newer than this installation (${JOB_VERSION}). Update the plugin, then continue it.`);
     if (!continues(job.plugin_version))
         throw new UserFacingError(`Job ${wanted} belongs to ${job.plugin_version ? "RigorUp " + job.plugin_version : "an unverified version"}. Preserve its records and verify the original version before continuing.`);
-    return job;
+    const { dropUnsigned } = await import("../pictures/figures.js");
+    return dropUnsigned(stateDir, job);
 }
 /** The paper jobs of one course for the same paper (its four details) and mode that recorded an inventory, newest first. */
 export async function paperJobsFor(stateDir, { courseId, paper, mode }) {

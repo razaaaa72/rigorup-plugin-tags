@@ -4,6 +4,8 @@ import { ApiClient } from "./api/client.js";
 import { fileLock } from "./auth/lock.js";
 import { startLoginServer } from "./auth/loginServer.js";
 import { startGeminiKeySetupServer } from "./auth/geminiKeyServer.js";
+import { ApprovalKeyStore } from "./auth/approvalKeyStore.js";
+import { startApprovalPage } from "./approval/page.js";
 import { GeminiKeyStore } from "./auth/geminiKeyStore.js";
 import { SessionManager } from "./auth/session.js";
 import { KeyringStore } from "./auth/store.js";
@@ -21,6 +23,8 @@ function buildContext() {
         session,
         geminiKeyStore,
         api: new ApiClient({ config, session }),
+        approvalKeys: new ApprovalKeyStore(config),
+        startApproval: (deps) => startApprovalPage({ config, session, ...deps }),
         startLogin: () => startLoginServer({ config, session }),
         startGeminiKeySetup: () => startGeminiKeySetupServer({ env: envLine(config), keyStore: geminiKeyStore }),
         openBrowser,

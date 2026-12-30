@@ -198,10 +198,12 @@ test("40, 41: tests and COMPLETED wait for the comparison; a waived figure is re
     const waive = { job_code: j.code, figure_id: j.ids[1], decision: "waive" };
     assert.equal((await j.call("review_source_figure", waive)).ok, false);
     assert.ok((await j.call("review_source_figure", { ...waive, reviewer: "A. Teacher", note: "No suitable photograph is available.", confirmed_human_decision: true })).ok);
+    assert.equal((await make()).ok, false, "asked, not decided");
+    await j.call.human.approve(j.call);
     assert.ok((await make()).ok);
     const report = await j.call("quality_report", { job_code: j.code });
     assert.notEqual(report.data.quality_status, "COMPLETED");
-    assert.match(report.text, /waive by A\. Teacher/);
+    assert.match(report.text, /waive by teacher@example\.test/);
 });
 test("a question refused again and again for the same fault stops at the limit, for the reviewer", async () => {
     const j = await job(["GRAPH"]), bad = j.q(3, { explanation: "Because." });
@@ -209,8 +211,10 @@ test("a question refused again and again for the same fault stops at the limit, 
     const r = await save(j.call, j.code, [bad]);
     assert.equal(r.data.code, "REPAIR_LIMIT_REACHED", r.text);
     assert.ok((await save(j.call, j.code, [j.q(4)])).ok, "the other questions go on");
-    assert.equal((await j.call("resolve_quality_flag", { job_code: j.code, key: "q3", decision: "retry", note: "Write the explanation again in full." })).ok, false);
-    assert.ok((await j.call("resolve_quality_flag", { job_code: j.code, key: "q3", decision: "retry", note: "Write the explanation again in full.", reviewer: "A. Teacher" })).ok);
+    assert.equal((await j.call("resolve_quality_flag", { job_code: j.code, key: "q3", decision: "retry", note: "Too short." })).ok, false);
+    assert.match((await j.call("resolve_quality_flag", { job_code: j.code, key: "q3", decision: "retry", note: "Write the explanation again in full.", reviewer: "A. Teacher" })).text, /Nothing is decided yet/);
+    assert.equal((await save(j.call, j.code, [j.q(3)])).data.code, "REPAIR_LIMIT_REACHED");
+    await j.call.human.approve(j.call);
     assert.ok((await save(j.call, j.code, [j.q(3)])).ok);
 });
 

@@ -74,13 +74,16 @@ test("14: an approved realistic picture is accepted, and counts only once compar
     assert.equal((await state()).approved, 0);
 });
 
-test("15: an UNKNOWN figure waits for a person, who settles it; the decision needs a name", async () => {
+test("15: an UNKNOWN figure waits for a person, who settles it; the decision needs a person's signature", async () => {
     const j = await job(["GRAPH"], { change: (f) => ({ ...f, category: "UNKNOWN" }) });
     assert.equal(j.recorded.data.inventory_status, "NEEDS_REVIEW");
     assert.equal((await draw(j.call, j.code, 1, j.ids)).ok, false);
     const decide = (extra) => j.call("review_source_figure", { job_code: j.code, figure_id: j.ids[0], decision: "confirm_category", category: "GRAPH", ...extra });
     assert.equal((await decide({})).ok, false);
-    assert.ok((await decide({ reviewer: "A. Teacher", note: "It is a line graph.", confirmed_human_decision: true })).ok);
+    const asked = await decide({ reviewer: "A. Teacher", note: "It is a line graph.", confirmed_human_decision: true });
+    assert.equal(asked.data.status, "PENDING_HUMAN_APPROVAL");
+    assert.equal((await draw(j.call, j.code, 1, j.ids)).ok, false, "a name typed by the assistant decides nothing");
+    await j.call.human.approve(j.call);
     assert.ok((await draw(j.call, j.code, 1, j.ids)).ok);
 });
 

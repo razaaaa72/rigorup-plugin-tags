@@ -1,6 +1,6 @@
 import { readdir, readFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { hashBytes, reviewMismatch, CandidateStore } from './workflow.js';
+import { hashBytes, reviewMismatch, CandidateStore, signedReview, unsignedReview } from './workflow.js';
 
 /**
  * The server's receipt of a picture it uploaded. png: the exact bytes, kept so a later comparison looks at what was
@@ -33,7 +33,7 @@ export async function pictureFacts(stateDir,url) {
         return {url,method:p.authentic ? 'APPROVED_AUTHENTIC_IMAGE' : 'REFERENCE_GUIDED_GENERATION',job:p.job_id ?? null,
             figures:p.figures ?? [],pdf:p.pdf_path ?? null,page:p.page ?? null,box:p.box ?? null,sha256:candidate.sha256,
             candidate_id:candidate.candidate_id,provider:p.provider ?? null,simulation:p.simulation ?? null,
-            expert:candidate.review?.reviewer_type==='subject_expert'};
+            expert:(await signedReview(stateDir,candidate))?.reviewer_type==='subject_expert'};
     }
     const receipt=await readFile(join(stateDir,'picture-receipts',hashBytes(url)+'.json'),'utf8').then(JSON.parse).catch(()=>null);
     return receipt?.url===url ? {method:'UNRECORDED',figures:[],...receipt} : null;
@@ -57,7 +57,15 @@ function urls(node, out=new Set()) {
     }
     return out;
 }
-export async function approvalProblems(stateDir,question,previous=null) {
+const sameKey=k=>String(k).trim().toLowerCase().replace(/^question\s*/,'');
+/** After a save: the approvals of the pictures on this question now belong to its id. */
+export async function bindApprovals(stateDir,question,question_id) {
+    const wanted=urls(question); if(!wanted.size) return;
+    const store=new CandidateStore(stateDir);
+    for(const r of await listCandidates(store)) if(r.upload?.url && wanted.has(r.upload.url)) await store.bind(r,question_id);
+}
+/** Why a person's approval does not cover the pictures of a question. key, job_code: the question's place in its job, when it has one. */
+export async function approvalProblems(stateDir,question,previous=null,{key=null,job_code=null}={}) {
     const existing=urls(previous), incoming=urls(question), problems=[];
     const root=join(stateDir,'image-candidates');
     const ids=await readdir(root).catch(()=>[]), candidates=new Map();
@@ -71,9 +79,14 @@ export async function approvalProblems(stateDir,question,previous=null) {
     for(const url of incoming) {
         const record=candidates.get(url);
         if(record) {
-            try { await store.approved(record.candidate_id,record.sha256); }
+            const review=await signedReview(stateDir,record) ?? (existing.has(url) ? unsignedReview(record) : null);
+            try { await store.load(record.candidate_id,record.sha256); }
             catch { problems.push('Image approval or stored provenance is invalid.'); continue; }
-            const mismatch=reviewMismatch(question,url,record.review);
+            if(!review) { problems.push('Image approval is missing: no person has signed for this picture on the approval page. Call review_picture_candidate, then request_human_approval.'); continue; }
+            const other=(review.question_id && question.id && review.question_id!==question.id) || (review.question_id && !question.id && !(review.question_key && key)) ? 'it was approved for another saved question' :
+                review.question_key && key && sameKey(review.question_key)!==sameKey(key) ? `it was approved for question ${review.question_key}` :
+                    review.job_code && job_code && review.job_code!==job_code ? `it was approved in job ${review.job_code}` : null;
+            const mismatch=other ?? reviewMismatch(question,url,review);
             if(mismatch) problems.push(`Image review does not match the question and answer: ${mismatch}. Restore the reviewed version, or have a person review the picture with the current question.`);
         } else if(!existing.has(url)) {
             const receipt=await readFile(join(stateDir,'picture-receipts',hashBytes(url)+'.json'),'utf8').catch(()=>null);

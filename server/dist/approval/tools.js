@@ -1,0 +1,113 @@
+import { readFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+import { z } from "zod";
+import { UserFacingError } from "../errors.js";
+import { cropPdf } from "../pdf/reader.js";
+import { findJob, saveJob } from "../questions/jobs.js";
+import { figureCrop, findFigure, recordExclusion, sourcePdf } from "../pictures/figures.js";
+import { CandidateStore, needsExpert, hashBytes } from "../pictures/workflow.js";
+import { ask, findItem, itemsOf, settle } from "./queue.js";
+import { verified } from "./signing.js";
+/** What a person's decision does, by kind. Each one checks again that what it was given for is still there. */
+export function approvalHandlers(ctx) {
+    const { stateDir } = ctx.config, store = new CandidateStore(stateDir);
+    const by = (signed) => ({ reviewer: signed.payload.reviewer.name, note: signed.payload.note || signed.payload.snapshot.notes || "", at: signed.payload.at, human: signed });
+    const figureOf = async (item) => {
+        const job = await findJob(stateDir, item.job_code), figure = findFigure(job, item.snapshot.figure_id);
+        if (!figure || figure.crop_sha256 !== item.snapshot.crop_sha256) throw new UserFacingError("the figure was recorded again since");
+        return { job, figure };
+    };
+    return {
+        picture: {
+            pictures: async (item) => { const c = await store.load(item.snapshot.candidate_id, item.snapshot.sha256); return [c.source, c.png]; },
+            needsExpert: (item) => needsExpert(item.snapshot.reference_kind),
+            apply: (item, signed) => store.review(item.snapshot.candidate_id, item.snapshot.sha256, signed),
+            rejected: (item, signed) => store.reject(item.snapshot.candidate_id, item.snapshot.sha256, signed.payload),
+        },
+        figure: {
+            pictures: async (item) => { const { job, figure } = await figureOf(item); return [await figureCrop(ctx, job, figure)]; },
+            apply: async (item, signed) => {
+                const { job, figure } = await figureOf(item), { decision, category } = item.snapshot, made = { ...by(signed), decision };
+                if (decision === "waive") figure.waived = made;
+                else if (decision === "not_needed") Object.assign(figure, { essential: false, not_essential_reason: made.note, status: "CONFIRMED", review: made });
+                else Object.assign(figure, { category, status: "CONFIRMED", review: made, conflicts: [] });
+                await saveJob(stateDir, job);
+            },
+        },
+        exclusion: {
+            pictures: async (item) => [(await cropPdf(item.snapshot.pdf, item.snapshot.page, item.snapshot.box)).png],
+            apply: async (item, signed) => {
+                const job = await findJob(stateDir, item.job_code), made = await recordExclusion(ctx, job, { region: item.snapshot.region, reason: item.snapshot.reason, note: item.snapshot.notes }, signed);
+                const before = job.figures ?? { version: 1, items: [], excluded: [], pages_without_figures: [] };
+                job.figures = { ...before, excluded: [...before.excluded.filter((e) => e.region !== made.region), made] };
+                await saveJob(stateDir, job);
+            },
+        },
+        retry: {
+            apply: async (item, signed) => {
+                const job = await findJob(stateDir, item.job_code), { [item.snapshot.question_key]: _, ...rest } = job.attempts ?? {};
+                job.attempts = rest;
+                job.retries = [...(job.retries ?? []), { key: item.snapshot.question_key, reviewer: signed.payload.reviewer.name, at: signed.payload.at }].slice(-200);
+                await saveJob(stateDir, job);
+            },
+        },
+        paid_image: {
+            pictures: async (item) => {
+                const s = item.snapshot, png = s.image_path ? await readFile(s.image_path) : (await cropPdf(s.pdf, s.page, s.box)).png;
+                return hashBytes(png) === s.source_sha256 ? [png] : [];
+            },
+            apply: async () => { },
+        },
+    };
+}
+/** What every "a person must decide" answer says next. */
+export const ASK_NEXT = "Nothing is decided yet. Prepare the job's other decisions too, then call request_human_approval once for all of them.";
+/**
+ * One paid request to an outside image service, allowed by a person on the approval page and used up by the call.
+ * The AI saying "the reviewer agreed" is not enough to send a picture out or to spend money.
+ */
+export async function spendPermission(ctx, { provider, model = null, pdf = null, page = null, box = null, image_path = null, png, max_inr = null, job_code = null, notes = "" }) {
+    const { stateDir } = ctx.config, source_sha256 = hashBytes(png), id = `paid:${provider}:${source_sha256.slice(0, 24)}`;
+    const item = await findItem(stateDir, id), payload = item?.status === "approved" ? await verified(stateDir, item.decision?.signed, "paid_image") : null;
+    const snapshot = { provider, model, source_sha256, pdf, page, box, image_path, max_inr, notes, asks: `Send this picture once to ${provider}${model ? ` (${model})` : ""} to make a similar one?${max_inr === null ? " The cost is not known to this plugin." : ` The assistant estimates it costs at most ${max_inr} INR; the provider decides the real cost.`}` };
+    if (payload?.decision === "approve" && payload.snapshot.source_sha256 === source_sha256 && payload.snapshot.provider === provider && payload.snapshot.model === model && (payload.snapshot.max_inr === null || max_inr <= payload.snapshot.max_inr)) {
+        await settle(stateDir, id, item.digest, "used", { ...item.decision, used_at: new Date().toISOString() });
+        return payload;
+    }
+    await ask(stateDir, { id, kind: "paid_image", job_code, snapshot });
+    throw new UserFacingError(`Nothing was sent. Sending a source picture to ${provider} needs a person's permission on the approval page. ${ASK_NEXT}`);
+}
+export function registerApprovalTools(server, runTool, version) {
+    let page = null;
+    server.registerTool("request_human_approval", {
+        title: "Ask a person to decide",
+        description: "Opens the approval page on this computer, where a person sees every waiting picture and decision and signs with their own RigorUp password. Call it once when all are prepared, tell the reviewer it is open, and call it again to see the result. Only this page approves: what is said in chat does not. Never fill it in or ask for the password.",
+        inputSchema: { job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).optional(), wait_seconds: z.number().int().min(0).max(50).default(0).describe("Wait this long for a decision before answering.") },
+        annotations: { destructiveHint: false, openWorldHint: false },
+    }, (args) => runTool(async (ctx) => {
+        const { stateDir } = ctx.config, job_code = args.job_code?.toLowerCase() ?? null;
+        const list = () => itemsOf(stateDir, { job_code });
+        let items = await list();
+        const show = (i) => ({ id: i.id, kind: i.kind, question: i.snapshot.question_key ?? null, figure_id: i.snapshot.figure_id ?? null, candidate_id: i.snapshot.candidate_id ?? null, status: i.status,
+            ...(i.decision ? { reviewer: i.decision.reviewer, note: i.decision.note, at: i.decision.at } : {}) });
+        const answer = (text) => {
+            const pending = items.filter((i) => i.status === "pending");
+            const data = { status: pending.length ? "PENDING_HUMAN_APPROVAL" : "DECIDED", pending: pending.length, items: items.map(show).slice(-100) };
+            return { text: `${text}\n${JSON.stringify(data)}`, structuredContent: data, images: [] };
+        };
+        if (!items.some((i) => i.status === "pending"))
+            return answer(items.length ? "Nothing waits for a person. Approved pictures can be uploaded now; for each one not approved, do what the note says." : "Nothing waits for a person. Prepare a decision first, for example with review_picture_candidate.");
+        if (!ctx.startApproval || !ctx.approvalKeys) throw new UserFacingError("The approval page is not available in this installation. The decisions stay pending: go on with other questions and tell the reviewer.");
+        // One page at a time; it always shows what waits now.
+        if (!page?.isOpen()) {
+            try { await ctx.approvalKeys.loadOrCreate(); }
+            catch { throw new UserFacingError("This computer's password store could not be opened, so approvals cannot be signed. Unlock it (macOS Keychain, Windows Credential Manager) and try again. The decisions stay pending."); }
+            page = await ctx.startApproval({ handlers: approvalHandlers(ctx), version });
+            ctx.openBrowser?.(page.url);
+        }
+        const until = Date.now() + args.wait_seconds * 1000;
+        while (Date.now() < until && items.some((i) => i.status === "pending")) { await sleep(500); items = await list(); }
+        const left = items.filter((i) => i.status === "pending").length;
+        return answer(left ? `The approval page is open in the reviewer's browser with ${left} waiting. If it did not open, they can visit ${page.url} on this computer. Tell them, go on with work that needs no decision, or end your turn; do not call this in a loop.` : "Everything is decided.");
+    }));
+}

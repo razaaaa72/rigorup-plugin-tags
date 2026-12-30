@@ -11,6 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../../dist/server.js";
 import { explained } from "./explained.js";
 import { notesPdf } from "./job.js";
+import { person } from "./person.js";
 
 export const COURSE = "11111111-1111-4111-8111-111111111111", MODULE = "22222222-2222-4222-8222-222222222222";
 export const SUB = "33333333-3333-4333-8333-333333333333", MICRO = "55555555-5555-4555-8555-555555555555";
@@ -117,7 +118,8 @@ export function world() {
             downloadPicture: async (url) => uploads[Number(/p(\d+)\.png/.exec(url)[1]) - 1],
         },
     };
-    return { ctx, stored, inserts, uploads };
+    ctx.human = person(ctx);
+    return { ctx, stored, inserts, uploads, human: ctx.human };
 }
 export async function open(ctx) {
     const server = createServer(() => ctx, null), [a, b] = InMemoryTransport.createLinkedPair();
@@ -128,6 +130,7 @@ export async function open(ctx) {
         const r = await client.callTool({ name, arguments: args });
         return { ok: !r.isError, text: r.content.filter((c) => c.type === "text").map((c) => c.text).join("\n"), data: r.structuredContent, images: r.content.filter((c) => c.type === "image").length };
     };
+    call.human = ctx.human;
     return { client, call };
 }
 const TOPICS = ["trolley", "cyclist", "parachute", "lift", "satellite", "sprinter", "train", "drone", "sledge", "ferry", "rocket", "skater", "tractor", "glider", "crane", "swimmer", "bus", "comet", "tram", "canoe",
@@ -174,10 +177,11 @@ export async function candidate(call, source, code, n, canvas, { question = null
     const imported = await call("import_picture_candidate", { path: source.path, page: n, box: { left: 0.12, top: 0.18, right: 0.86, bottom: 0.57 }, reference_kind: "micrograph", visual_brief: "Keep the visible structures of the source figure.", image_path, origin, job_code: code, ...extra });
     if (!imported.ok || !question) return imported;
     const who = { candidate_id: imported.data.candidate_id, sha256: imported.data.sha256 };
-    const reviewed = await call("review_picture_candidate", { ...who, confirmed_human_review: true, reviewer_type: "subject_expert", assessed_features_preserved: true, labels_correct: true, scale_accurate: true, answer_consistent: true, originality_checked: true,
+    const reviewed = await call("review_picture_candidate", { ...who, question_key: String(question.key), assessed_features_preserved: true, labels_correct: true, scale_accurate: true, answer_consistent: true, originality_checked: true,
         question_text: question.content, expected_answer: question.answer_options[question.correct_answers[0]].text, notes: "Simulated expert approval in an offline test.",
         reviewed_question: { content: question.content, question_type: question.question_type, answer_options: question.answer_options, correct_answers: question.correct_answers } });
     if (!reviewed.ok) return reviewed;
+    await call.human.approve(call, { expert });
     const uploaded = await call("upload_picture_candidate", { ...who, confirmed_upload: true });
     return { ...uploaded, url: uploaded.data?.url, ...who };
 }

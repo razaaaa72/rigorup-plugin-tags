@@ -106,6 +106,31 @@ export async function jobScan(stateDir, job, pageCount, { retry = false } = {}) 
     job.figure_scan = scan;
     return scan;
 }
+/** People's decisions in a job file count only while their signature and what they were given for hold. */
+export async function dropUnsigned(stateDir, job) {
+    const { verified } = await import("../approval/signing.js");
+    for (const f of figuresOf(job)) {
+        for (const [field, decisions] of [["review", ["confirm_category", "not_needed"]], ["waived", ["waive"]]]) {
+            const made = f[field];
+            if (!made) continue;
+            const p = await verified(stateDir, made.human, "figure"), s = p?.snapshot;
+            const holds = p?.decision === "approve" && p.job_code === job.code && s.figure_id === f.id && s.crop_sha256 === f.crop_sha256 && decisions.includes(s.decision)
+                && (s.decision !== "confirm_category" || s.category === f.category) && (s.decision !== "not_needed" || f.essential === false);
+            if (holds) continue;
+            f[field] = null;
+            if (field === "review") Object.assign(f, { essential: true, status: "NEEDS_REVIEW", conflicts: ["the recorded decision has no valid signature of a person"] });
+        }
+    }
+    if (job.figures?.excluded?.some((e) => e.reviewer)) {
+        const keep = [];
+        for (const e of job.figures.excluded) {
+            const p = e.reviewer ? await verified(stateDir, e.human, "exclusion") : null;
+            if (!e.reviewer || (p?.decision === "approve" && p.job_code === job.code && p.snapshot.region === e.region)) keep.push(e);
+        }
+        job.figures.excluded = keep;
+    }
+    return job;
+}
 export const figuresOf = (job) => job?.figures?.items ?? [];
 const excludedOf = (job) => job?.figures?.excluded ?? [];
 export const findFigure = (job, id) => figuresOf(job).find((f) => f.id === String(id ?? "").trim().toLowerCase()) ?? null;
@@ -193,7 +218,7 @@ const QUESTION_LINE = /^\s*(?:q(?:uestion)?\s*)?\d{1,3}(?:[.)]\s*|\s+)\S/im;
 /** Ruled rows or a filled panel, as tables, answer grids and tip boxes have; a graph has one axis across. */
 const ruledBox = (e) => e.rules >= 2 || e.panel;
 /** A detected region that is not a question's figure. A photograph is never explained away without a person. */
-export async function recordExclusion(ctx, job, entry) {
+export async function recordExclusion(ctx, job, entry, signed = null) {
     const region = job.figure_scan.pages.flatMap((p) => p.regions.map((r) => ({ ...r, page: p.page }))).find((r) => r.id === entry.region);
     if (!region) throw new UserFacingError(`Region ${entry.region} was not found by scan_source_figures.`);
     const crop = await cropPdf(sourcePdf(job), region.page, region.box);
@@ -209,10 +234,15 @@ export async function recordExclusion(ctx, job, entry) {
         const figure = requireFigure(job, entry.repeat_of);
         settled = (await perceptualSimilarity(await figureCrop(ctx, job, figure), crop.png)).score >= 0.9;
     }
-    if (!settled && !entry.reviewer?.trim())
-        throw new FigureError(`Region ${entry.region} ${doubtful}, so it is not left out on your word. Record it as a figure. If a person has looked at it and says it is not a question's figure, send reviewer with their name.`,
+    if (!settled && !signed) {
+        if (entry.ask_person)
+            return { region: entry.region, pdf: sourcePdf(job), page: region.page, box: region.box, crop_sha256: hashBytes(crop.png), reason: entry.reason, notes: entry.note ?? "",
+                asks: `The assistant says this region of page ${region.page} is not a question's figure (${entry.reason.replaceAll("_", " ")}). Is that right?` };
+        throw new FigureError(`Region ${entry.region} ${doubtful}, so it is not left out on your word. Record it as a figure. If it really is not a question's figure, send it again with ask_person true: a person then decides on the approval page.`,
             { code: "SOURCE_FIGURE_REVIEW_REQUIRED", region: entry.region, page: region.page, recoverable: true });
-    return { region: entry.region, page: region.page, box: region.box, reason: entry.reason, note: entry.note ?? null, photographic, repeat_of: entry.repeat_of ?? null, reviewer: entry.reviewer?.trim() || null };
+    }
+    if (!settled && signed.payload.snapshot.crop_sha256 !== hashBytes(crop.png)) throw new UserFacingError("the source PDF changed since");
+    return { region: entry.region, page: region.page, box: region.box, reason: entry.reason, note: entry.note ?? null, photographic, repeat_of: entry.repeat_of ?? null, reviewer: settled ? null : signed.payload.reviewer.name, ...(settled ? {} : { human: signed }) };
 }
 /** Keeps a recorded figure's crop. Only after the record is accepted: a refused one must not replace the crop in use. */
 export async function keepCrop(ctx, job, figure, png) {
@@ -395,7 +425,7 @@ export async function figureCoverage(stateDir, job, trees, version) {
 /** Candidates and requests under way for a job, with where each one stands. */
 async function pictureRequestsOf(stateDir, code) {
     const { PictureRequests } = await import("./requests.js");
-    const { CandidateStore } = await import("./workflow.js");
+    const { CandidateStore, signedReview } = await import("./workflow.js");
     const { listCandidates } = await import("./approval.js");
     const out = [];
     for (const r of await new PictureRequests(stateDir).list(code)) {
@@ -408,8 +438,9 @@ async function pictureRequestsOf(stateDir, code) {
         if (c.provenance?.job_id !== code || !c.provenance.figures?.length) continue;
         out.push({ figures: c.provenance.figures, at: c.created_at, state: c.upload?.url ? { state: "ATTACHMENT_PENDING", generated: true, reason: "its approved picture is uploaded but on no saved question" }
             : c.upload?.pending ? { state: "PROVIDER_PENDING", generated: true, reason: "the upload's outcome is unconfirmed" }
-                : c.review ? { state: "UPLOAD_PENDING", generated: true, reason: `candidate ${c.candidate_id} is approved and waits for upload` }
-                    : { state: "APPROVAL_PENDING", generated: true, reason: `candidate ${c.candidate_id} waits for a person's review` } });
+                : await signedReview(stateDir, c) ? { state: "UPLOAD_PENDING", generated: true, reason: `candidate ${c.candidate_id} is approved and waits for upload` }
+                    : c.rejected ? { state: "MISSING", reason: `${c.rejected.reviewer} did not approve candidate ${c.candidate_id}: ${c.rejected.note}. Make another one` }
+                    : { state: "APPROVAL_PENDING", generated: true, reason: `candidate ${c.candidate_id} waits for a person: review_picture_candidate, then request_human_approval` } });
     }
     return out.sort((a, b) => String(a.at).localeCompare(String(b.at)));
 }

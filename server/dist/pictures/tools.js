@@ -8,8 +8,10 @@ import { findJob } from "../questions/jobs.js";
 import { enforced, assertMethod, drawnError, drawnForPhoto, findFigure, figuresAt, referenceKind, requireFigure, sourcePdf } from "./figures.js";
 import { UserFacingError } from "../errors.js";
 import { CandidateStore, REFERENCE_KINDS, classifyReference, referenceProvenance, pngImage,
-    updateRecord, containsPicture, rasterEvidence, reviewMismatch, reviewedTreeHash, reviewedChoice, namesKey, bareAnswer } from "./workflow.js";
+    updateRecord, containsPicture, rasterEvidence, reviewMismatch, reviewedTreeHash, reviewedChoice, namesKey, bareAnswer, signedReview, unsignedReview } from "./workflow.js";
 import { generateWithProvider, IMAGE_PROVIDERS, providerOptions } from "./providers.js";
+import { ask } from "../approval/queue.js";
+import { ASK_NEXT, spendPermission } from "../approval/tools.js";
 
 const box = z.object({left:z.number().min(0).max(1),top:z.number().min(0).max(1),
     right:z.number().min(0).max(1),bottom:z.number().min(0).max(1)});
@@ -63,6 +65,8 @@ export async function generateReference(ctx,args,provider) {
         options.googleKey=ctx.config.geminiApiKey || await ctx.geminiKeyStore?.load();
         options.fetchImpl=ctx.googleFetch ?? ctx.imageFetch;
     }
+    if (provider === "google" && !options.googleKey) throw new UserFacingError("Realistic image generation is not configured. Use configure_image_generation or set GEMINI_API_KEY. Nothing was sent.");
+    await spendPermission(ctx,{provider,model:provider === "google" ? ctx.config.geminiImageModel ?? null : null,pdf:pdfKey(args.path),page:args.page,box:args.box,png:source.png,job_code:linked.job_id ?? null,notes:args.visual_brief});
     const image=await generateWithProvider(provider,{sourcePng:source.png,visualBrief:args.visual_brief},options);
     return saveCandidate(ctx,args,source,image,provider,linked);
 }
@@ -132,17 +136,17 @@ export function registerImageTools(server,runTool) {
         return preview(record,dir,(await pngImage(source)).preview,(await pngImage(png)).preview);
     }));
     server.registerTool("review_picture_candidate",{
-        title:"Record human scientific review",
-        description:"Only record a review explicitly completed by a human. For photographs, micrographs, specimens and apparatus require a subject expert. Check structures, labels, scale and the actual question and answer. Never infer human approval.",
-        inputSchema:{...identity,confirmed_human_review:z.boolean(),reviewer_type:z.enum(["subject_expert","reviewer"]),
+        title:"Prepare a picture for a person's approval",
+        description:"After you compared the candidate with its source yourself, puts it with its question and answer in the list a person decides (request_human_approval). It approves nothing: only a person can, on the approval page. Check structures, labels, scale and the actual question and answer first. If the question changes later, prepare it again.",
+        inputSchema:{...identity,question_key:z.string().min(1).max(100).optional().describe("The question's key in the job. Needed for a picture of a job."),
             assessed_features_preserved:z.boolean(),labels_correct:z.boolean(),scale_accurate:z.boolean(),
             originality_checked:z.boolean().optional(),
             answer_consistent:z.boolean(),question_text:z.string().min(1).max(10000),
-            expected_answer:z.string().min(1).max(10000).describe("The answer the reviewer agreed with, e.g. the correct option's letter or text."),notes:z.string().min(1).max(1500),
+            expected_answer:z.string().min(1).max(10000).describe("The correct answer for the new picture, e.g. the correct option's letter or text."),notes:z.string().min(1).max(1500).describe("What you compared, and anything the person should look at."),
             reviewed_question:z.record(z.string(),z.unknown()).optional().describe("Always send it: the question the picture belongs to, exactly as it will be saved. Multiple choice: content, question_type, answer_options and correct_answers. Written: content and its mark scheme or model answer. With parts: the complete tree.")},
         annotations:{openWorldHint:false}
     },args=>runTool(async ctx=>{
-        const {reviewed_question,...review}=args;
+        const {reviewed_question,question_key,...review}=args;
         const normal=s=>typeof s==='string'?s.trim().replace(/\s+/g,' '):'';
         if(reviewed_question) {
             const parts=Array.isArray(reviewed_question.parts) && reviewed_question.parts.length>0;
@@ -158,18 +162,26 @@ export function registerImageTools(server,runTool) {
             if(!choice && !complete(reviewed_question))
                 throw new UserFacingError('Provide the reviewed question, and every child question if it has parts, with their answers or marking schemes.');
             if(choice && !namesKey(choice,review.expected_answer))
-                throw new UserFacingError('expected_answer is not the correct option of reviewed_question. Check the answer key with the reviewer before recording the review.');
+                throw new UserFacingError('expected_answer is not the correct option of reviewed_question. Check the answer key first.');
             if(choice) review.reviewed_choice=choice;
             else review.reviewed_tree_sha256=reviewedTreeHash(reviewed_question);
         } else if(bareAnswer(review.expected_answer))
             throw new UserFacingError('A letter, row or number alone does not show which answer was reviewed. Send reviewed_question: the question exactly as it will be saved (content, question_type, answer_options, correct_answers).');
-        const record=await store(ctx).review(args.candidate_id,args.sha256,review);
-        return result({candidate_id:record.candidate_id,sha256:record.sha256,reviewed:true});
+        const record=await store(ctx).prepareReview(args.candidate_id,args.sha256,review);
+        const job_code=/^jb-[0-9a-f]{6}$/i.test(record.provenance.job_id ?? '') ? record.provenance.job_id.toLowerCase() : null;
+        if(job_code && !question_key?.trim() && enforced(await findJob(ctx.config.stateDir,job_code)))
+            throw new UserFacingError('Send question_key: the key of the question this picture is for. The approval holds for that question only.');
+        const item=await ask(ctx.config.stateDir,{id:`picture:${record.candidate_id}`,kind:'picture',job_code,snapshot:{
+            candidate_id:record.candidate_id,sha256:record.sha256,source_sha256:record.source_sha256,reference_kind:record.provenance.reference_kind,
+            question_key:question_key?.trim() || null,figures:record.provenance.figures ?? [],question_text:review.question_text,expected_answer:review.expected_answer,
+            reviewed_choice:review.reviewed_choice,reviewed_tree_sha256:review.reviewed_tree_sha256,question:reviewed_question ?? null,
+            notes:review.notes,originality_warning:Boolean(record.regions?.suspicious)}});
+        return result({candidate_id:record.candidate_id,sha256:record.sha256,reviewed:false,status:'PENDING_HUMAN_APPROVAL',approval_id:item.id,next_action:ASK_NEXT});
     }));
     server.registerTool("upload_picture_candidate",{
         title:"Upload the reviewed picture",
-        description:"Upload exactly the reviewed bytes to RigorUp storage. Ask the reviewer before uploading to the platform. No generation occurs.",
-        inputSchema:{...identity,confirmed_upload:z.boolean().optional().default(false)},
+        description:"Upload exactly the bytes a person approved on the approval page to RigorUp storage; that approval covers the upload. Refused without it. No generation occurs.",
+        inputSchema:{...identity,confirmed_upload:z.boolean().optional().default(false).describe("true once request_human_approval shows this picture as approved.")},
         annotations:{openWorldHint:true}
     },args=>runTool(async ctx=>{
         if (!args.confirmed_upload) throw new UserFacingError("Explicit approval to upload to RigorUp is required.");
@@ -198,7 +210,7 @@ export function registerImageTools(server,runTool) {
     },args=>runTool(async ctx=>{
         const {record}=await store(ctx).load(args.candidate_id,args.sha256);
         if (!record.upload?.url) throw new UserFacingError("This candidate has no confirmed upload.");
-        const mismatch=reviewMismatch(args.question,record.upload.url,record.review);
+        const mismatch=reviewMismatch(args.question,record.upload.url,await signedReview(ctx.config.stateDir,record) ?? unsignedReview(record));
         return result({attached:containsPicture(args.question,record.upload.url),url:record.upload.url,
             review_matches:mismatch===null,...(mismatch?{mismatch}:{}),
             note:mismatch?"Restore the reviewed version of the question, or have a person review the picture with the current one.":"The picture, question and answer are the reviewed ones."});

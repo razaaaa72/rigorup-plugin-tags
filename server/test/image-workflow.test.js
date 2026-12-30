@@ -8,6 +8,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createServer } from '../dist/server.js';
 import { pdfBytes } from './helpers/pdf.js';
+import { person, TEACHER } from './helpers/person.js';
 
 async function fixture(fn) {
   const dir = mkdtempSync(join(tmpdir(), 'rigorup-images-test-'));
@@ -25,6 +26,7 @@ async function fixture(fn) {
     api: {uploadPicture:async b=>{uploads.push(Buffer.from(b));return 'https://sb.example.test/storage/v1/object/public/question-images/test.png';}},
     googleFetch: async()=>new Response(JSON.stringify({output_image:{data:bytes.toString('base64')}}))
   };
+  const human = person(ctx,{user:{...TEACHER,organization_id:null}});
   const server = createServer(()=>ctx,null);
   const [a,b] = InMemoryTransport.createLinkedPair(); await server.connect(a);
   const client = new Client({name:'image-test',version:'1'}); await client.connect(b);
@@ -32,7 +34,7 @@ async function fixture(fn) {
     const r = await client.callTool({name,arguments:args});
     return {error:r.isError === true, text:r.content.filter(x=>x.type==='text').map(x=>x.text).join('\n'), content:r.content, data:r.structuredContent};
   };
-  try { await fn({call, pdf, image, bytes, uploads, dir,ctx}); }
+  try { await fn({call, pdf, image, bytes, uploads, dir,ctx,human}); }
   finally { await client.close(); rmSync(dir,{recursive:true,force:true}); }
 }
 const reference = pdf => ({path:pdf,page:1,box:{left:0.1,top:0.1,right:0.9,bottom:0.9},
@@ -51,7 +53,7 @@ test('local reference preview and host observation use the MCP schema',async()=>
   assert.equal(data(classified).visual_basis,'host_reported');
 }));
 
-test('imported local candidate needs scientific approval and uploads exact reviewed bytes', async()=>fixture(async({call,pdf,image,bytes,uploads})=>{
+test('imported local candidate needs scientific approval and uploads exact reviewed bytes', async()=>fixture(async({human,call,pdf,image,bytes,uploads})=>{
   const imported = await call('import_picture_candidate',{...reference(pdf),image_path:image});
   assert.equal(imported.error,false,imported.text);
   const candidate = data(imported);
@@ -59,30 +61,38 @@ test('imported local candidate needs scientific approval and uploads exact revie
   assert.match(candidate.sha256,/^[a-f0-9]{64}$/);
   assert.equal((await call('upload_picture_candidate',{confirmed_upload:true,candidate_id:candidate.candidate_id,sha256:candidate.sha256})).error,true);
   const review = await call('review_picture_candidate',{candidate_id:candidate.candidate_id,sha256:candidate.sha256,
-    confirmed_human_review:true,reviewer_type:'subject_expert',assessed_features_preserved:true,
+    assessed_features_preserved:true,
     labels_correct:true,scale_accurate:true,answer_consistent:true,question_text:'Compare the acorn cupules.',expected_answer:'The cupules differ in shape.',notes:'Reviewed acorn features and question.'});
   assert.equal(review.error,false,review.text);
+  await human.approve(call);
   const uploaded = await call('upload_picture_candidate',{confirmed_upload:true,candidate_id:candidate.candidate_id,sha256:candidate.sha256});
   assert.equal(uploaded.error,false,uploaded.text);
   assert.deepEqual(uploads,[bytes]);
 }));
 
-test('generation returns local previews without uploading and requires provider consent', async()=>fixture(async({call,pdf,uploads})=>{
+test('generation returns local previews without uploading and requires provider consent', async()=>fixture(async({human,call,pdf,uploads})=>{
   const denied=await call('generate_reference_picture',{...reference(pdf),provider:'google',confirmed_external_processing:false});
   assert.equal(denied.error,true);
+  // The assistant saying "confirmed" sends nothing: a person allows the one request on the approval page.
+  const unsigned=await call('generate_reference_picture',{...reference(pdf),provider:'google',confirmed_external_processing:true});
+  assert.equal(unsigned.error,true); assert.match(unsigned.text,/Nothing was sent/);
+  await human.approve(call);
   const generated=await call('generate_reference_picture',{...reference(pdf),provider:'google',confirmed_external_processing:true});
   assert.equal(generated.error,false,generated.text);
   assert.match(data(generated).sha256,/^[a-f0-9]{64}$/);
   assert.equal(uploads.length,0);
+  const twice=await call('generate_reference_picture',{...reference(pdf),provider:'google',confirmed_external_processing:true});
+  assert.match(twice.text,/Nothing was sent/,'one permission is one request');
 }));
 
-test('a changed candidate cannot be uploaded after review', async()=>fixture(async({call,pdf,image,dir})=>{
+test('a changed candidate cannot be uploaded after review', async()=>fixture(async({human,call,pdf,image,dir})=>{
   const imported=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
   const review=await call('review_picture_candidate',{candidate_id:imported.candidate_id,sha256:imported.sha256,
-    confirmed_human_review:true,reviewer_type:'subject_expert',assessed_features_preserved:true,
+    assessed_features_preserved:true,
     labels_correct:true,scale_accurate:true,answer_consistent:true,question_text:'Compare the acorn cupules.',expected_answer:'The cupules differ in shape.',notes:'Reviewed.'});
   assert.equal(review.error,false,review.text);
   writeFileSync(join(dir,'image-candidates',imported.candidate_id,'candidate.png'),'tampered');
+  await human.approve(call);
   assert.equal((await call('upload_picture_candidate',{confirmed_upload:true,candidate_id:imported.candidate_id,sha256:imported.sha256})).error,true);
 }));
 
@@ -103,11 +113,11 @@ test('drawing refuses a photographic reference even when SVG is supplied',async(
   assert.match(r.text,/photographic|reference/i);
 }));
 
-test('attachment verification finds the reviewed URL at the correct nested node',async()=>fixture(async({call,pdf,image})=>{
+test('attachment verification finds the reviewed URL at the correct nested node',async()=>fixture(async({human,call,pdf,image})=>{
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
-  await call('review_picture_candidate',{candidate_id:c.candidate_id,sha256:c.sha256,confirmed_human_review:true,
-    reviewer_type:'subject_expert',assessed_features_preserved:true,labels_correct:true,scale_accurate:true,
+  await call('review_picture_candidate',{candidate_id:c.candidate_id,sha256:c.sha256,assessed_features_preserved:true,labels_correct:true,scale_accurate:true,
     answer_consistent:true,question_text:'Compare the acorn cupules.',expected_answer:'The cupules differ in shape.',notes:'Reviewed.'});
+  await human.approve(call);
   const u=data(await call('upload_picture_candidate',{confirmed_upload:true,candidate_id:c.candidate_id,sha256:c.sha256}));
   for (const [question,expected] of [[{image_url:u.url},true],[{parts:[{images:[{url:u.url}]}]},true],
     [{parts:[{images:[{url:'https://example.test/other.png'}]}]},false]]) {
@@ -116,15 +126,19 @@ test('attachment verification finds the reviewed URL at the correct nested node'
   }
 }));
 
-test('scientific review rejects an unchecked scale or missing question context',async()=>fixture(async({call,pdf,image})=>{
+test('scientific review rejects an unchecked scale or missing question context',async()=>fixture(async({human,call,pdf,image})=>{
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
-  const base={candidate_id:c.candidate_id,sha256:c.sha256,confirmed_human_review:true,
-    reviewer_type:'subject_expert',assessed_features_preserved:true,labels_correct:true,
+  const base={candidate_id:c.candidate_id,sha256:c.sha256,assessed_features_preserved:true,labels_correct:true,
     scale_accurate:false,answer_consistent:true,question_text:'Compare the cupules.',
     expected_answer:'They differ in shape.',notes:'Scale is unclear.'};
   assert.equal((await call('review_picture_candidate',base)).error,true);
   assert.equal((await call('review_picture_candidate',{...base,scale_accurate:true,question_text:''})).error,true);
-  assert.equal((await call('review_picture_candidate',{...base,scale_accurate:true,reviewer_type:'reviewer'})).error,true);
+  // Someone who does not say they are qualified in the subject cannot approve a specimen's photograph.
+  assert.equal((await call('review_picture_candidate',{...base,scale_accurate:true})).error,false);
+  await call('request_human_approval');
+  const unqualified=await human.decide({expert:false});
+  assert.equal(unqualified.status,400); assert.match(unqualified.html,/qualified in the subject/);
+  assert.equal((await call('upload_picture_candidate',{candidate_id:c.candidate_id,sha256:c.sha256,confirmed_upload:true})).error,true);
 }));
 
 test('a local SVG cannot be imported as a photographic candidate',async()=>fixture(async({call,pdf,dir})=>{
@@ -154,11 +168,11 @@ test('raster evidence keeps continuous-tone images out of drawing routes',async(
   assert.equal(classifyReference('Diagram',undefined,evidence).method,'review');
 });
 
-test('changed question text invalidates a recorded scientific review',async()=>fixture(async({call,pdf,image})=>{
+test('changed question text invalidates a recorded scientific review',async()=>fixture(async({human,call,pdf,image})=>{
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
-  await call('review_picture_candidate',{candidate_id:c.candidate_id,sha256:c.sha256,confirmed_human_review:true,
-    reviewer_type:'subject_expert',assessed_features_preserved:true,labels_correct:true,scale_accurate:true,
+  await call('review_picture_candidate',{candidate_id:c.candidate_id,sha256:c.sha256,assessed_features_preserved:true,labels_correct:true,scale_accurate:true,
     answer_consistent:true,question_text:'Compare the acorn cupules.',expected_answer:'The cupules differ.',notes:'Checked.'});
+  await human.approve(call);
   const u=data(await call('upload_picture_candidate',{confirmed_upload:true,candidate_id:c.candidate_id,sha256:c.sha256}));
   const check=question=>call('verify_picture_attachment',{candidate_id:c.candidate_id,sha256:c.sha256,question});
   const valid=data(await check({content:'Compare the acorn cupules.',explanation:'The cupules differ.',image_url:u.url}));
@@ -183,13 +197,13 @@ test('perceptual comparison detects resized images with changed exposure',async(
   assert.equal((await perceptualSimilarity(await a.encode('png'),await b.encode('png'))).suspicious,true);
 });
 
-test('save approval rejects direct URLs and checks reviewed question context',async()=>fixture(async({call,pdf,image,dir})=>{
+test('save approval rejects direct URLs and checks reviewed question context',async()=>fixture(async({human,call,pdf,image,dir})=>{
   const {approvalProblems}=await import('../dist/pictures/approval.js');
   assert.ok((await approvalProblems(dir,{image_url:'https://sb.example.test/storage/v1/object/public/question-images/direct.png'})).length);
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
-  await call('review_picture_candidate',{candidate_id:c.candidate_id,sha256:c.sha256,confirmed_human_review:true,
-    reviewer_type:'subject_expert',assessed_features_preserved:true,labels_correct:true,scale_accurate:true,
+  await call('review_picture_candidate',{candidate_id:c.candidate_id,sha256:c.sha256,assessed_features_preserved:true,labels_correct:true,scale_accurate:true,
     answer_consistent:true,question_text:'Compare the cupules.',expected_answer:'They differ.',notes:'Checked.'});
+  await human.approve(call);
   const u=data(await call('upload_picture_candidate',{confirmed_upload:true,candidate_id:c.candidate_id,sha256:c.sha256}));
   assert.deepEqual(await approvalProblems(dir,{content:'Compare the cupules.',explanation:'They differ.',image_url:u.url}),[]);
   assert.ok((await approvalProblems(dir,{content:'Calculate magnification.',explanation:'10',image_url:u.url})).length);
@@ -204,26 +218,26 @@ test('each nested use of a reviewed image must match its own reviewed question',
   assert.equal(matchesReviewedQuestion({parts:[part,{...part,explanation:'They are identical.'}]},url,review),false);
 });
 
-test('an uncertain upload cannot be retried automatically',async()=>fixture(async({call,pdf,image,ctx})=>{
+test('an uncertain upload cannot be retried automatically',async()=>fixture(async({human,call,pdf,image,ctx})=>{
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
   const identity={candidate_id:c.candidate_id,sha256:c.sha256};
-  const review=await call('review_picture_candidate',{...identity,confirmed_human_review:true,
-    reviewer_type:'subject_expert',assessed_features_preserved:true,labels_correct:true,scale_accurate:true,
+  const review=await call('review_picture_candidate',{...identity,assessed_features_preserved:true,labels_correct:true,scale_accurate:true,
     answer_consistent:true,question_text:'Compare cupules.',expected_answer:'They differ.',notes:'Mock review.'});
   assert.equal(review.error,false,review.text);
   let attempts=0;ctx.api.uploadPicture=async()=>{attempts++;throw new Error('Connection lost');};
+  await human.approve(call);
   assert.equal((await call('upload_picture_candidate',{...identity,confirmed_upload:true})).error,true);
   const retry=await call('upload_picture_candidate',{...identity,confirmed_upload:true});
   assert.equal(retry.error,true);assert.match(retry.text,/uncertain/i);assert.equal(attempts,1);
 }));
 
-test('nested replacement requires review of the replacement on its intended part',async()=>fixture(async({call,pdf,image,dir})=>{
+test('nested replacement requires review of the replacement on its intended part',async()=>fixture(async({human,call,pdf,image,dir})=>{
   const {approvalProblems}=await import('../dist/pictures/approval.js');
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
   const identity={candidate_id:c.candidate_id,sha256:c.sha256};
-  await call('review_picture_candidate',{...identity,confirmed_human_review:true,reviewer_type:'subject_expert',
-    assessed_features_preserved:true,labels_correct:true,scale_accurate:true,answer_consistent:true,
+  await call('review_picture_candidate',{...identity,assessed_features_preserved:true,labels_correct:true,scale_accurate:true,answer_consistent:true,
     question_text:'Compare the cupules.',expected_answer:'They differ.',notes:'Mock review.'});
+  await human.approve(call);
   const url=data(await call('upload_picture_candidate',{...identity,confirmed_upload:true})).url;
   const previous={content:'Parent figure',image_url:'https://example.test/legacy.png',parts:[{content:'Old part'}]};
   const part={content:'Compare the cupules.',explanation:'They differ.',image_url:url};
@@ -231,19 +245,19 @@ test('nested replacement requires review of the replacement on its intended part
   assert.ok((await approvalProblems(dir,{...previous,parts:[{...part,content:'Calculate scale.'}]},previous)).length);
 }));
 
-test('a parent image binds all child questions and marking schemes during review',async()=>fixture(async({call,pdf,image,dir})=>{
+test('a parent image binds all child questions and marking schemes during review',async()=>fixture(async({human,call,pdf,image,dir})=>{
   const {approvalProblems}=await import('../dist/pictures/approval.js');
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
   const identity={candidate_id:c.candidate_id,sha256:c.sha256};
   const tree={content:'Use the stem image.',parts:[{part_label:'a',content:'Name the tissue.',
     rubric:{marking_scheme:[{description:'Xylem',marks:1}]}}]};
-  const review={...identity,confirmed_human_review:true,reviewer_type:'subject_expert',
-    assessed_features_preserved:true,labels_correct:true,scale_accurate:true,answer_consistent:true,
+  const review={...identity,assessed_features_preserved:true,labels_correct:true,scale_accurate:true,answer_consistent:true,
     question_text:tree.content,expected_answer:'Part a: xylem.',notes:'Mock parent review.'};
   const bad=await call('review_picture_candidate',{...review,reviewed_question:{...tree,parts:[{content:'Name the tissue.'}]}});
   assert.equal(bad.error,true);
   const approved=await call('review_picture_candidate',{...review,reviewed_question:tree});
   assert.equal(approved.error,false,approved.text);
+  await human.approve(call);
   const url=data(await call('upload_picture_candidate',{...identity,confirmed_upload:true})).url;
   const attached={...tree,image_url:url};
   assert.deepEqual(await approvalProblems(dir,attached),[]);
@@ -270,7 +284,7 @@ test('prepared host handoff imports locally and requires a single claim',async()
   assert.equal(uploads.length,0);
 }));
 
-test('Google rejection is recorded and unknown server outcomes cannot be retried',async()=>fixture(async({call,image,ctx})=>{
+test('Google rejection is recorded and unknown server outcomes cannot be retried',async()=>fixture(async({human,call,image,ctx})=>{
   for(const [status,expected] of [[429,'failed'],[403,'failed'],[502,'api_pending']]) {
     let calls=0;
     ctx.googleFetch=async()=>{calls++;return new Response('private error',{status});};
@@ -281,6 +295,9 @@ test('Google rejection is recorded and unknown server outcomes cannot be retried
     const args={request_id,confirmed_billing:true,confirmed_external_processing:true,approved_max_inr:10,estimated_max_inr:5,
       approved_model:'gemini-nano-banana-3',approved_source_sha256:data(p).source_sha256};
     assert.equal((await call('generate_prepared_google_picture',{...args,approved_source_sha256:'0'.repeat(64)})).error,true);
+    assert.match((await call('generate_prepared_google_picture',args)).text,/Nothing was sent/);
+    assert.equal(calls,0);
+    await human.approve(call);
     const rejected=await call('generate_prepared_google_picture',args);
     assert.equal(rejected.error,true);
     assert.doesNotMatch(rejected.text,/private error/);
@@ -290,17 +307,17 @@ test('Google rejection is recorded and unknown server outcomes cannot be retried
   }
 }));
 
-const approval=c=>({candidate_id:c.candidate_id,sha256:c.sha256,confirmed_human_review:true,reviewer_type:'subject_expert',
-  assessed_features_preserved:true,labels_correct:true,scale_accurate:true,answer_consistent:true,notes:'Checked.'});
+const approval=c=>({candidate_id:c.candidate_id,sha256:c.sha256,assessed_features_preserved:true,labels_correct:true,scale_accurate:true,answer_consistent:true,notes:'Checked.'});
 const choice={content:'Which row describes the cupules?',question_type:'multiple_choice',
   answer_options:[{text:'both smooth'},{text:'both scaly'},{text:'one smooth, one scaly'},{text:'neither visible'}],
   correct_answers:[2],explanation:'Concept: cupules. Therefore, The correct answer is C.'};
 
-test('a flat multiple-choice review binds the question, options and key, not the wording of the explanation',async()=>fixture(async({call,pdf,image,dir})=>{
+test('a flat multiple-choice review binds the question, options and key, not the wording of the explanation',async()=>fixture(async({human,call,pdf,image,dir})=>{
   const {approvalProblems}=await import('../dist/pictures/approval.js');
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
   const recorded=await call('review_picture_candidate',{...approval(c),question_text:choice.content,expected_answer:'C',reviewed_question:choice});
   assert.equal(recorded.error,false,recorded.text);
+  await human.approve(call);
   const url=data(await call('upload_picture_candidate',{candidate_id:c.candidate_id,sha256:c.sha256,confirmed_upload:true})).url;
   const saved={...choice,type:'multiple_choice',question_type:undefined,id:'x',images:[{url}],explanation:'Reworded. Therefore, The correct answer is C.'};
   assert.deepEqual(await approvalProblems(dir,saved),[]);
@@ -328,12 +345,13 @@ test('a bare option letter is refused at review time, with what to send instead'
   assert.equal(noKey.error,true);
 }));
 
-test('a flat written question is bound to its mark scheme',async()=>fixture(async({call,pdf,image,dir})=>{
+test('a flat written question is bound to its mark scheme',async()=>fixture(async({human,call,pdf,image,dir})=>{
   const {approvalProblems}=await import('../dist/pictures/approval.js');
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
   const q={content:'Describe the cupules.',question_type:'open_ended',points:1,marking_scheme:[{description:'scaly',marks:1}]};
   const r=await call('review_picture_candidate',{...approval(c),question_text:q.content,expected_answer:'They are scaly.',reviewed_question:q});
   assert.equal(r.error,false,r.text);
+  await human.approve(call);
   const url=data(await call('upload_picture_candidate',{candidate_id:c.candidate_id,sha256:c.sha256,confirmed_upload:true})).url;
   assert.deepEqual(await approvalProblems(dir,{...q,image_url:url}),[]);
   assert.match((await approvalProblems(dir,{...q,image_url:url,marking_scheme:[{description:'smooth',marks:1}]}))[0],/mark scheme/);

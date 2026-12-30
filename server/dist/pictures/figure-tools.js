@@ -7,6 +7,8 @@ import { findSource } from "../questions/sources.js";
 import { pixelEvidence } from "../pdf/figures.js";
 import { pictureBytes } from "./approval.js";
 import { pngImage } from "./workflow.js";
+import { ask } from "../approval/queue.js";
+import { ASK_NEXT } from "../approval/tools.js";
 import { ALWAYS_CHECKED, CATEGORIES, COMPARISON_CHECKS, allowedMethods, enforced, figureCrop, figuresOf, gapText, inventoryGaps, isExact, jobScan, keepCrop, looksPhotographic, mappedFigures, questionsOf, recordExclusion, recordFigure, requireFigure, required, reviewKey, sourcePdf } from "./figures.js";
 
 const jobCode = z.string().regex(/^jb-[0-9a-f]{6}$/i).describe("The job_code start_job gave.");
@@ -85,7 +87,7 @@ export function registerFigureTools(server, runTool) {
             not_figures: z.array(z.object({
                 region: z.string().max(20), reason: z.enum(["logo_or_watermark", "decoration", "answer_space", "text_or_formula_box", "worked_solution", "repeat_of_figure"]),
                 repeat_of: z.string().max(20).optional().describe("The figure id it repeats."), note: z.string().max(300).optional(),
-                reviewer: z.string().max(100).optional().describe("Only the name of a person who looked at a photographic region and said it is not a question's figure."),
+                ask_person: z.boolean().default(false).describe("true when the server refuses to leave the region out on your word: a person then decides on the approval page."),
             })).max(200).default([]),
             pages_without_figures: z.array(z.number().int().min(1)).max(400).default([]).describe("Scanned pages you looked at that have no figure."),
         },
@@ -118,9 +120,10 @@ export function registerFigureTools(server, runTool) {
             if (at < 0) items.push(f); else items[at] = f;
         }
         job.figures = { ...before, items };
-        const excluded = [...before.excluded];
+        const excluded = [...before.excluded], asked = [];
         for (const entry of args.not_figures) {
             const e = await recordExclusion(ctx, job, entry);
+            if (e.asks) { asked.push(e); continue; }
             const at = excluded.findIndex((o) => o.region === e.region);
             if (at < 0) excluded.push(e); else excluded[at] = e;
         }
@@ -129,32 +132,35 @@ export function registerFigureTools(server, runTool) {
             job.plan.images = Math.min(job.plan.count, Math.max(job.plan.images, new Set(required(job).map((f) => `${f.page}:${f.question}`)).size));
         for (const f of made) await keepCrop(ctx, job, f, crops.get(f.id));
         await saveJob(ctx.config.stateDir, job);
-        const data = { ...summary(job), recorded: made.map((f) => ({ id: f.id, page: f.page, question: f.question, category: f.category, status: f.status, allowed_methods: allowedMethods(f.category, { exact: isExact(job) }) })) };
-        return reply(data.inventory_status === "COMPLETE" ? "Every detected figure is accounted for." : data.inventory_status === "NEEDS_REVIEW" ? "Some figures wait for a person: show them the crops and record the decision with review_source_figure." : "The inventory is not complete yet.", data);
+        for (const e of asked) await ask(ctx.config.stateDir, { id: `exclusion:${job.code}:${e.region}`, kind: "exclusion", job_code: job.code, snapshot: e });
+        const data = { ...summary(job), waiting_for_a_person: asked.map((e) => e.region), recorded: made.map((f) => ({ id: f.id, page: f.page, question: f.question, category: f.category, status: f.status, allowed_methods: allowedMethods(f.category, { exact: isExact(job) }) })) };
+        return reply(data.inventory_status === "COMPLETE" ? "Every detected figure is accounted for." : data.inventory_status === "NEEDS_REVIEW" ? "Some figures wait for a person: prepare each decision with review_source_figure, then call request_human_approval." : "The inventory is not complete yet.", data);
     }));
     server.registerTool("review_source_figure", {
-        title: "Record a person's decision on a source figure",
-        description: "Shows a source figure's crop, or records what a person decided about it: its category, that it is not needed, or that the job goes on without it (waive; the job is then reported as partially completed). Only for a decision a person actually made.",
+        title: "Prepare a decision on a source figure",
+        description: "Shows a source figure's crop, or puts a decision about it in the list a person decides (request_human_approval): its category, that it is not needed, or that the job goes on without it (waive; the job is then reported as partially completed). It decides nothing itself, except reopen.",
         inputSchema: { job_code: jobCode, figure_id: z.string().max(20), decision: z.enum(["show", "confirm_category", "not_needed", "waive", "reopen"]).default("show"),
-            category: z.enum(CATEGORIES).optional(), reviewer: z.string().max(100).optional().describe("Who decided."), note: z.string().max(500).optional(), confirmed_human_decision: z.boolean().default(false) },
+            category: z.enum(CATEGORIES).optional(), note: z.string().max(500).optional().describe("Why, for the person who decides.") },
         annotations: { destructiveHint: false },
     }, (args) => runTool(async (ctx) => {
         const job = await figureJob(ctx, args.job_code), figure = requireFigure(job, args.figure_id);
         const crop = (await pngImage(await figureCrop(ctx, job, figure))).preview;
         if (args.decision === "show") return reply(`Source figure ${figure.id}.`, figure, [crop]);
-        if (!args.confirmed_human_decision || !args.reviewer?.trim() || !args.note?.trim())
-            throw new UserFacingError("Send reviewer, note and confirmed_human_decision true, for a decision the person made after seeing the crop. Nothing was changed.");
-        const by = { reviewer: args.reviewer.trim(), note: args.note.trim(), at: new Date().toISOString(), decision: args.decision };
-        if (args.decision === "confirm_category") {
-            const category = args.category ?? figure.declared_category;
-            if (["UNKNOWN", "OTHER"].includes(category)) throw new UserFacingError("Send the category the person settled on.");
-            Object.assign(figure, { category, status: "CONFIRMED", review: by, conflicts: [] });
+        if (!args.note?.trim()) throw new UserFacingError("Send note: why this decision is proposed. Nothing was changed.");
+        const note = args.note.trim(), category = args.category ?? figure.declared_category;
+        if (args.decision === "reopen") {
+            // Only makes the job stricter, so nobody has to sign for it.
+            Object.assign(figure, { waived: null, review: null, essential: true, status: "NEEDS_REVIEW", conflicts: [`opened again: ${note}`] });
+            await saveJob(ctx.config.stateDir, job);
+            return reply(`${figure.id} is open again.`, summary(job));
         }
-        else if (args.decision === "not_needed") Object.assign(figure, { essential: false, not_essential_reason: by.note, status: "CONFIRMED", review: by });
-        else if (args.decision === "waive") figure.waived = by;
-        else Object.assign(figure, { waived: null, review: null, essential: true, status: "NEEDS_REVIEW", conflicts: [`opened again by ${by.reviewer}: ${by.note}`] });
-        await saveJob(ctx.config.stateDir, job);
-        return reply(`Recorded ${by.reviewer}'s decision on ${figure.id}.`, summary(job));
+        if (args.decision === "confirm_category" && ["UNKNOWN", "OTHER"].includes(category)) throw new UserFacingError("Send the category to confirm.");
+        const asks = { confirm_category: `Is this figure (page ${figure.page}, question ${figure.question}) a ${category.replaceAll("_", " ").toLowerCase()}?`,
+            not_needed: `Can question ${figure.question} (page ${figure.page}) be answered in full without this figure?`,
+            waive: `Finish the job without a picture for this figure (page ${figure.page}, question ${figure.question})? The job is then reported as partially completed.` }[args.decision];
+        const item = await ask(ctx.config.stateDir, { id: `figure:${job.code}:${figure.id}`, kind: "figure", job_code: job.code,
+            snapshot: { figure_id: figure.id, crop_sha256: figure.crop_sha256, decision: args.decision, category: args.decision === "confirm_category" ? category : null, asks, notes: note } });
+        return reply(`Nothing is decided yet: a person decides this on the approval page. ${ASK_NEXT}`, { ...summary(job), status: "PENDING_HUMAN_APPROVAL", approval_id: item.id }, [crop]);
     }));
     server.registerTool("review_question_picture", {
         title: "Compare a question's picture with its source",

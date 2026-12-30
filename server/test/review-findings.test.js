@@ -47,6 +47,8 @@ test("R2: a figure said not to be needed stays owed until a person confirms it",
     assert.equal((await j.report()).data.image_coverage.reduce((n, c) => n + c.pending, 0), 1);
     const settled = await j.call("review_source_figure", { job_code: j.code, figure_id: id, decision: "not_needed", reviewer: "A. Teacher", note: "Decorative photograph.", confirmed_human_decision: true });
     assert.ok(settled.ok, settled.text);
+    assert.equal((await j.report()).data.image_coverage.reduce((n, c) => n + c.pending, 0), 1);
+    await j.call.human.approve(j.call);
     assert.equal((await j.report()).data.image_coverage.reduce((n, c) => n + c.pending, 0), 0);
 });
 test("R2: a graph recorded as a table waits for a person", async () => {

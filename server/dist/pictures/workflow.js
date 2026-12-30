@@ -4,6 +4,7 @@ import { join, isAbsolute } from "node:path";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { UserFacingError } from "../errors.js";
 import { multiscaleSimilarity } from "./multiscale.js";
+import { sign, verified } from "../approval/signing.js";
 
 export const REFERENCE_KINDS = ["photograph", "micrograph", "biological_specimen", "laboratory_apparatus",
     "scientific_diagram", "graph", "mathematical_diagram", "circuit_diagram", "unknown",
@@ -141,7 +142,7 @@ export async function pngImage(bytes) {
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export class CandidateStore {
-    constructor(stateDir) { this.root = join(stateDir, "image-candidates"); }
+    constructor(stateDir) { this.stateDir = stateDir; this.root = join(stateDir, "image-candidates"); }
     directory(id) {
         if (typeof id !== "string" || !ID.test(id)) throw new UserFacingError("Invalid candidate ID.");
         return join(this.root, id);
@@ -178,29 +179,61 @@ export class CandidateStore {
             hashBytes(source) !== record.source_sha256) throw new UserFacingError("Candidate or source hash changed. Create and review a new candidate.");
         return {record,png,source,dir};
     }
-    async review(id, sha256, review) {
-        const {record,dir} = await this.load(id,sha256);
+    /** Checks what the AI prepared for the person who will look at this candidate. It approves nothing. */
+    async prepareReview(id, sha256, review) {
+        const {record} = await this.load(id,sha256);
         if (!review.question_text?.trim() || !review.expected_answer?.trim())
             throw new UserFacingError("Record the question and expected answer reviewed with this image.");
-        if (!review.confirmed_human_review || !review.assessed_features_preserved || !review.labels_correct ||
+        if (!review.assessed_features_preserved || !review.labels_correct ||
             !review.scale_accurate || !review.answer_consistent || !review.notes?.trim())
-            throw new UserFacingError("Human review must confirm assessed features, labels, scale and question/answer consistency with notes.");
-        if (REALISTIC.has(record.provenance.reference_kind) && review.reviewer_type !== "subject_expert")
-            throw new UserFacingError("A subject expert must review photographs, micrographs, specimens and apparatus.");
+            throw new UserFacingError("Compare the candidate with its source first: only a picture whose assessed features, labels, scale and question/answer agree, with notes, goes to a person.");
         if (record.regions?.suspicious && !review.originality_checked)
-            throw new UserFacingError("Possible duplicated details require explicit subject review of originality.");
-        record.review = {...review,sha256,reviewed_at:new Date().toISOString()};
-        const temp = join(dir, randomUUID()+".json");
-        await writeFile(temp,JSON.stringify(record,null,2),{mode:0o600,flag:"wx"});
-        await rename(temp,join(dir,"record.json"));
+            throw new UserFacingError("Possible duplicated details: check the picture's originality first and say so with originality_checked.");
         return record;
+    }
+    /** Stores a person's signed approval of exactly these bytes. */
+    async review(id, sha256, human) {
+        const {record,dir} = await this.load(id,sha256);
+        const updated = {...record, review:{sha256, reviewed_at:human?.payload?.at, human}, rejected:null};
+        if (!await signedReview(this.stateDir, updated)) throw new UserFacingError("Only a person's signed approval can be recorded for a picture.");
+        await updateRecord(dir,updated);
+        return updated;
+    }
+    async reject(id, sha256, {reviewer,note,at}) {
+        const {record,dir} = await this.load(id,sha256);
+        await updateRecord(dir,{...record,review:null,rejected:{reviewer:reviewer.name,note,at}});
+    }
+    /** Ties the approval to the question it was given for, once that question has an id. */
+    async bind(record, question_id) {
+        const review = await signedReview(this.stateDir, record);
+        if (!review || review.question_id) return;
+        const dir = this.directory(record.candidate_id);
+        await updateRecord(dir,{...record,review:{...record.review,bound:await sign(this.stateDir,{v:1,kind:"binding",candidate_id:record.candidate_id,sha256:record.sha256,approval:record.review.human.mac,question_id})}});
     }
     async approved(id, sha256) {
         const {record,png} = await this.load(id,sha256);
-        if (record.review?.sha256 !== sha256) throw new UserFacingError("Review this exact candidate before uploading.");
+        if (!await signedReview(this.stateDir, record)) throw new UserFacingError("No person has approved this exact picture. Call review_picture_candidate, then request_human_approval.");
         return png;
     }
 }
+
+/** Is a subject expert needed to approve a picture of this kind? */
+export const needsExpert = (kind) => REALISTIC.has(kind);
+/**
+ * The approval a person signed for exactly this picture, or null. Read from the signed text only: nothing else in the
+ * record, and nothing an AI or a file says about an approval, counts.
+ */
+export async function signedReview(stateDir, record) {
+    const p = await verified(stateDir, record?.review?.human, "picture"), s = p?.snapshot;
+    if (!s || p.decision !== "approve" || s.candidate_id !== record.candidate_id || s.sha256 !== record.sha256 || s.source_sha256 !== record.source_sha256) return null;
+    const bound = await verified(stateDir, record.review.bound, "binding");
+    return {question_text:s.question_text,expected_answer:s.expected_answer,reviewed_choice:s.reviewed_choice,reviewed_tree_sha256:s.reviewed_tree_sha256,
+        question_key:s.question_key ?? null,job_code:p.job_code ?? null,sha256:record.sha256,reviewed_at:p.at,reviewer:p.reviewer,note:p.note,
+        reviewer_type:p.subject_expert ? "subject_expert" : "reviewer",
+        question_id:bound && bound.candidate_id === record.candidate_id && bound.approval === record.review.human.mac ? bound.question_id : null};
+}
+/** An approval an earlier release recorded, without a signature: it stands only for the question that already has the picture. */
+export const unsignedReview = (record) => record?.review && !record.review.human && record.review.sha256 === record.sha256 ? record.review : null;
 
 export async function referenceProvenance({path,page,box,reference_kind,visual_brief}, crop, provider) {
     if (!isAbsolute(path)) throw new UserFacingError("Use an absolute PDF path.");

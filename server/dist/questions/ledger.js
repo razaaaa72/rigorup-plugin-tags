@@ -8,6 +8,8 @@ import { MAX_REPAIRS } from "./repair.js";
 import { questionVersion } from "./review.js";
 import { findSource } from "./sources.js";
 import { treeTableProblems } from "./tables.js";
+import { ask } from "../approval/queue.js";
+import { ASK_NEXT } from "../approval/tools.js";
 /**
  * What is proven about a job, from records only: the stored questions as they are now, the reviews of those versions,
  * the PDF checks and the picture records. The backend's "saved" says a draft exists; the quality status says whether
@@ -130,7 +132,7 @@ export function assertTries(job, keys) {
     if (!job || !enforced(job)) return;
     const stuck = stuckKeys(job).filter((k) => keys.includes(k));
     if (stuck.length)
-        throw new FigureError(`Nothing saved. ${stuck.join(", ")} ${stuck.length === 1 ? "was" : "were"} refused ${MAX_REPAIRS()} times. Send the other questions without ${stuck.length === 1 ? "it" : "them"}, and show the reviewer what is wrong: ${stuck.map((k) => job.attempts[k].last[0]).join(" ")} After their answer, call resolve_quality_flag with decision "retry".`,
+        throw new FigureError(`Nothing saved. ${stuck.join(", ")} ${stuck.length === 1 ? "was" : "were"} refused ${MAX_REPAIRS()} times. Send the other questions without ${stuck.length === 1 ? "it" : "them"}, and show the reviewer what is wrong: ${stuck.map((k) => job.attempts[k].last[0]).join(" ")} To try again, call resolve_quality_flag with decision "retry", then request_human_approval.`,
             { code: "REPAIR_LIMIT_REACHED", keys: stuck, attempts: MAX_REPAIRS(), recoverable: true });
 }
 export function registerLedgerTools(server, runTool, progressOf, version) {
@@ -146,19 +148,19 @@ export function registerLedgerTools(server, runTool, progressOf, version) {
     }));
     server.registerTool("resolve_quality_flag", {
         title: "Settle a flagged question",
-        description: '"distinct": two questions flagged as alike test different things; say how. "retry": the reviewer answered about a question refused too often, so it may be sent again; needs reviewer.',
-        inputSchema: { job_code, key: z.string().max(100), decision: z.enum(["distinct", "retry"]), note: z.string().min(20).max(500), reviewer: z.string().max(100).optional() }, annotations: { destructiveHint: false },
+        description: '"distinct": two questions flagged as alike test different things; say how. "retry": asks a person on the approval page whether a question refused too often may be sent again (request_human_approval).',
+        inputSchema: { job_code, key: z.string().max(100), decision: z.enum(["distinct", "retry"]), note: z.string().min(20).max(500) }, annotations: { destructiveHint: false },
     }, (args) => runTool(async (ctx) => {
         const job = await findJob(ctx.config.stateDir, args.job_code);
         if (args.decision === "retry") {
-            if (!args.reviewer?.trim()) throw new UserFacingError("Send reviewer: who said to try again.");
             if (!job.attempts?.[args.key]) throw new UserFacingError(`${args.key} was not refused in this job.`);
-            const { [args.key]: _, ...rest } = job.attempts;
-            job.attempts = rest;
+            await ask(ctx.config.stateDir, { id: `retry:${job.code}:${args.key}`, kind: "retry", job_code: job.code, snapshot: { question_key: args.key, refused: job.attempts[args.key].total ?? job.attempts[args.key].count,
+                asks: `Question ${args.key} was refused ${job.attempts[args.key].total ?? job.attempts[args.key].count} times. Last reason: ${job.attempts[args.key].last?.[0] ?? "not recorded"} Let the assistant try again?`, notes: args.note } });
+            return `Nothing is decided yet: a person decides this on the approval page. ${ASK_NEXT}`;
         }
         else {
             if (!job.flags?.[args.key]) throw new UserFacingError(`${args.key} is not flagged in this job.`);
-            job.flags = { ...job.flags, [args.key]: { ...job.flags[args.key], decision: "distinct", note: args.note, reviewer: args.reviewer ?? "the reviewing model", at: new Date().toISOString() } };
+            job.flags = { ...job.flags, [args.key]: { ...job.flags[args.key], decision: "distinct", note: args.note, reviewer: "the reviewing model", at: new Date().toISOString() } };
         }
         await saveJob(ctx.config.stateDir, job);
         return `Recorded for ${args.key}.`;

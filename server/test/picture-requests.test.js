@@ -57,11 +57,13 @@ test('flagged reflected regions require explicit expert originality review',asyn
     const {record}=await store.create({sourcePng:await texture(1),image:await texture(1,true),
       provenance:{reference_kind:'micrograph',provider:'synthetic-test'}});
     assert.equal(record.regions.suspicious,true);
-    const review={confirmed_human_review:true,reviewer_type:'subject_expert',assessed_features_preserved:true,
+    const review={assessed_features_preserved:true,
       labels_correct:true,scale_accurate:true,answer_consistent:true,question_text:'Which tissue is visible?',
       expected_answer:'Xylem',notes:'Reviewed repeated details.'};
-    await assert.rejects(store.review(record.candidate_id,record.sha256,review),/duplicated details/);
-    await store.review(record.candidate_id,record.sha256,{...review,originality_checked:true});
+    await assert.rejects(store.prepareReview(record.candidate_id,record.sha256,review),/duplicated details/);
+    await store.prepareReview(record.candidate_id,record.sha256,{...review,originality_checked:true});
+    // Only a signed approval is stored, whatever the assistant says.
+    await assert.rejects(store.review(record.candidate_id,record.sha256,{...review,confirmed_human_review:true}),/signed approval/);
   } finally {await rm(dir,{recursive:true,force:true});}
 });
 test('unsupported precise figures are routed for review or structured tables',()=>{

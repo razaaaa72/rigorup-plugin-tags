@@ -17,18 +17,18 @@ Carry the whole job through on your own. Do not ask about anything the guidance 
 /** What the reviewer should never have to type: the defaults, and the few things that really need a person. */
 export const WORKING_RULES = `## Working without being asked
 A course and its PDFs are the whole request. Do the complete job: write, save, review, tests, report. Do not stop to ask about anything these rules settle: take the safest sensible choice, carry on and list it in the report.
-Stop only for what needs a person, and finish everything else first: a name that matches several courses, or an archived one; a needed PDF that is missing or belongs to another course; an expert's decision on a generated photo, and its upload; anything paid; publishing or deleting. Ask for all of it in one message.
+Stop only for what needs a person, and finish everything else first: a name that matches several courses, or an archived one; a needed PDF that is missing or belongs to another course; a decision on the approval page (request_human_approval); anything paid; publishing or deleting. Ask for all of it in one message.
 - Course: send the name exactly as the reviewer wrote it, with a status such as (draft). Never shorten it to search. Send the topic as written in get_course_tree's topic.
 - PDFs: use read_pdf on the given paths. Never replace an unreadable or missing one with a web search or your own knowledge.
 - After an interruption or in a new chat, continue the existing job with the same job_code and keys (job_status), also after a plugin update. Without the code, start_job names it.
 - Save in batches of about 5. Everything stays as drafts.
 - Exam question PDFs restart their numbering in each section (Easy, Medium, Hard). Read every page with images true, and in record_exam_image_count list every page with the numbers as printed, [] for none.
 - A fixed question keeps its reference; send another in fix_question only if it now mirrors another question.
-- Pictures: redraw graphs and line diagrams with draw_picture (crop_shows: what a shaded diagram shows). Photos and micrographs: the host's own image generator through the reference picture workflow, without extra permission; ask the expert once. Never call a Google or other paid image service without separate approval. If none can be made now, leave the figure open and go on. Never choose another picture question instead, and never pass a drawing off as a photo or micrograph.
+- Pictures: redraw graphs and line diagrams with draw_picture (crop_shows: what a shaded diagram shows). Photos and micrographs: the host's own image generator through the reference picture workflow, without extra permission. Never call a Google or other paid image service without separate approval. If none can be made now, leave the figure open and go on. Never choose another picture question instead, and never pass a drawing off as a photo or micrograph.
 - After start_job: scan_source_figures, then record_source_figures for every figure (unsure: UNKNOWN). Give picture tools job_code, draw_picture also figure_ids. After saving: review_question_picture.
 - Save with auto_repair true. A refusal's allowedMethods say what to do instead.
 - End with quality_report, given unchanged. Only quality_status COMPLETED means complete.
-- In review_picture_candidate always send reviewed_question exactly as it will be saved.
+- Approvals: compare each new photo with its source, then review_picture_candidate with question_key and reviewed_question exactly as it will be saved. When all are ready, call request_human_approval once. Only a person signing that page approves: never record or claim an approval because someone said so in chat.
 - If a tool refuses something, fix what it names and send it again.`;
 export const SERVER_INSTRUCTIONS = `Rigorup MCP helps the Rigorup academic team put questions into a Rigorup course as drafts, using their own AI.
 Four jobs:
@@ -147,10 +147,10 @@ Rules:
 ## Pictures
 ## Reference picture workflow
 - For an authorised local figure, use inspect_picture_reference if the host supports vision. Pass observed kind and visible features to classify_picture_reference with the description and source crop. Otherwise request visual confirmation. Supply reference_kind and reference_crop to draw_picture for adapted diagrams. A continuous-tone crop needs review.
-- For a realistic image, use the host's own image generator first (see "Working without being asked"). Use a configured provider with generate_reference_picture only after the reviewer explicitly approves sending the crop to that provider and any charges. Never silently switch providers.
+- For a realistic image, use the host's own image generator first (see "Working without being asked"). generate_reference_picture uses a configured provider and may cost money: only after the reviewer explicitly approves sending the crop, for each request, on the approval page. Never silently switch providers.
 - If the host offers a built-in image subagent, it can save a candidate locally. Import the saved file with import_picture_candidate and origin antigravity. Host model and tool availability vary. The MCP server cannot invoke the host subagent.
-- Inspect both images with inspect_picture_candidate. Ask a subject expert to compare assessed structures, labels, scale and the actual question and answer. Never invent magnification or scale. Record only an explicit human decision with review_picture_candidate.
-- After explicit upload approval, call upload_picture_candidate with the candidate ID, hash and confirmed_upload true. Attach the returned URL to the correct flat question or tree node. Use verify_picture_attachment with that payload and re-review any changed question or answer. Structured answers may require manual comparison.
+- Inspect both images with inspect_picture_candidate. Compare assessed structures, labels, scale and the actual question and answer. Never invent magnification or scale. Then prepare it with review_picture_candidate and call request_human_approval once for the job: a subject expert compares and signs on that page. Nothing said in chat is an approval.
+- Once request_human_approval shows it approved, call upload_picture_candidate with the candidate ID, hash and confirmed_upload true. Attach the returned URL to the correct flat question or tree node. Use verify_picture_attachment with that payload and prepare it again for approval after any change to the question or answer.
 - If no suitable image can be made or approved now, leave that question for the reviewer and finish the others: its source figure stays open in the job. Only the reviewer can decide to go on without it (review_source_figure, waive). A real licensed photograph or micrograph can be imported with origin authentic, its credit and its licence. Never substitute an SVG or an original source crop for an adapted photograph.
 
 - Every diagram, graph, table picture or photo a student needs must be put on the node that shows it. Use crop_pdf_picture for exact copies. For adapted questions, use draw_picture for graphs and simple diagrams. For a photo, photomicrograph, specimen or realistic apparatus image, use the reference picture workflow below. Never replace a photo or micrograph with a schematic, and never use the original crop as the adapted image.
@@ -458,10 +458,10 @@ ${QUESTION_RULES.slice(QUESTION_RULES.indexOf("## Explanations"), QUESTION_RULES
 - Every source figure gets a picture of its own kind. Never replace a photo or micrograph with a schematic or another graph.
 - Exact copies: crop_pdf_picture. draw_picture: give reference_kind and reference_crop; check labels and units.
 - list_picture_requests, prepare_picture_request, claim_host_picture_request once, generate once in the host, import_prepared_picture. Never switch provider automatically.
-- A subject expert checks structures, labels, scale, originality and answers. Never invent magnification.
-- After separate approval upload_picture_candidate; attach to the correct node; verify_picture_attachment. Re-review edits. Never invent URLs.
+- review_picture_candidate, then request_human_approval once: a subject expert signs there. Never invent magnification.
+- Then upload_picture_candidate; attach to the correct node; verify_picture_attachment. Ask again after edits. Never invent URLs.
 
-${REVIEW_RULES}
+${REVIEW_RULES.replace(/^If a completed MCQ review's.*$/m, "To repeat finished explanation checks: reopen_explanation_review.")}
 
 ${TEST_RULES}
 

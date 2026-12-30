@@ -58,7 +58,10 @@ test("S4: a report or a comparison made during a save does not make that save fa
 });
 test("S5: figures a person let go no longer count as too many for the plan", async () => {
     const j = await job(["GRAPH", "GRAPH"]), stored = await j.load(), [one] = stored.figures.items;
-    stored.figures.items = Array.from({ length: 12 }, (_, i) => ({ ...one, id: `f1-00000${i.toString(16)}`, question: String(i + 1), waived: i < 2 ? { reviewer: "A. Teacher", note: "Not needed.", decision: "waive" } : null }));
+    stored.figures.items = Array.from({ length: 12 }, (_, i) => ({ ...one, id: `f1-00000${i.toString(16)}`, question: String(i + 1), waived: null }));
+    // Signed as the approval page signs them: a waiver without a person's signature does not count.
+    const { sign } = await import("../dist/approval/signing.js");
+    for (const f of stored.figures.items.slice(0, 2)) f.waived = { reviewer: "A. Teacher", note: "Not needed.", decision: "waive", human: await sign(j.dir, { v: 1, kind: "figure", job_code: j.code, decision: "approve", snapshot: { figure_id: f.id, crop_sha256: f.crop_sha256, decision: "waive", category: null }, reviewer: { name: "A. Teacher" } }) };
     await saveJob(j.dir, stored);
     const { unresolved } = await j.report();
     assert.ok(!unresolved.some((u) => /questions to cover/.test(u)), unresolved.join("\n"));

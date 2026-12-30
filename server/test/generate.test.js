@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { createCanvas } from "@napi-rs/canvas";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { person } from "./helpers/person.js";
 import { createServer } from "../dist/server.js";
 import { writePdf } from "./helpers/pdf.js";
 
@@ -55,12 +56,13 @@ async function generate({ confirmed = true, apiKey = "test-gemini-key", status =
             return new Response(status === 200 ? JSON.stringify({ output_image: { data: png.toString("base64") } }) : "{}", { status });
         },
     };
+    const human = person(ctx);
     const server = createServer(() => ctx, null);
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
     await server.connect(serverSide);
     const client = new Client({ name: "generate-test", version: "1.0.0" });
     await client.connect(clientSide);
-    const result = await client.callTool({
+    const request = () => client.callTool({
         name: "generate_similar_picture",
         arguments: {
             path: SOURCE,
@@ -70,6 +72,14 @@ async function generate({ confirmed = true, apiKey = "test-gemini-key", status =
             confirmed_google_processing: confirmed,
         },
     });
+    let result = await request();
+    if (confirmed && apiKey) {
+        // Permission to send and pay comes from the approval page, not from the argument.
+        assert.match(result.content[0].text, /Nothing was sent/);
+        assert.equal(requests.length, 0);
+        await human.approve((name, args) => client.callTool({ name, arguments: args }));
+        result = await request();
+    }
     const text = result.content.filter((item) => item.type === "text").map((item) => item.text).join("\n");
     await client.close();
     rmSync(stateDir,{recursive:true,force:true});

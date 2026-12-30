@@ -9,6 +9,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { person } from "./helpers/person.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../dist/server.js";
@@ -654,6 +655,7 @@ test("mocked five-question local workflow reviews two image attachments and one 
     const {ctx,sent,stored}=fakeContext();
     let uploads=0;
     ctx.api.uploadPicture=async()=>`https://sb.example.test/storage/v1/object/public/question-images/mock-${++uploads}.png`;
+    const human=person(ctx);
     const client=await connect(ctx), call=(name,args)=>client.callTool({name,arguments:args});
     try {
         const questions=topicJob(2,2,1), store=new CandidateStore(ctx.config.stateDir);
@@ -663,10 +665,10 @@ test("mocked five-question local workflow reviews two image attachments and one 
             const {record}=await store.create({sourcePng:await a.encode('png'),image:await b.encode('png'),
                 provenance:{reference_kind:'biological_specimen',provider:'mock'}});
             const identity={candidate_id:record.candidate_id,sha256:record.sha256},q=questions[i];
-            const review=await call('review_picture_candidate',{...identity,confirmed_human_review:true,
-                reviewer_type:'subject_expert',assessed_features_preserved:true,labels_correct:true,scale_accurate:true,
+            const review=await call('review_picture_candidate',{...identity,assessed_features_preserved:true,labels_correct:true,scale_accurate:true,
                 answer_consistent:true,question_text:q.content,expected_answer:q.explanation,notes:'Mock review only.'});
             assert.ok(!review.isError,text(review));
+            await human.approve(call);
             const upload=await call('upload_picture_candidate',{...identity,confirmed_upload:true});
             assert.ok(!upload.isError,text(upload));q.image_url=upload.structuredContent.url;
         }
@@ -685,6 +687,7 @@ test("mocked mixed 50-question batch reviews three images and tables before four
     const {ctx,sent,stored}=fakeContext();
     let uploads=0;
     ctx.api.uploadPicture=async()=>`https://sb.example.test/storage/v1/object/public/question-images/mock-${++uploads}.png`;
+    const human=person(ctx);
     const client=await connect(ctx);
     const call=(name,args)=>client.callTool({name,arguments:args});
     try {
@@ -699,11 +702,11 @@ test("mocked mixed 50-question batch reviews three images and tables before four
                 provenance:{reference_kind:"biological_specimen",provider:"mock"}});
             const identity={candidate_id:record.candidate_id,sha256:record.sha256};
             const q=questions[i];
-            const review=await call("review_picture_candidate",{...identity,confirmed_human_review:true,
-                reviewer_type:"subject_expert",assessed_features_preserved:true,labels_correct:true,
+            const review=await call("review_picture_candidate",{...identity,assessed_features_preserved:true,labels_correct:true,
                 scale_accurate:true,answer_consistent:true,question_text:q.content,expected_answer:q.explanation,
                 notes:"Synthetic reviewer attestation for offline test."});
             assert.ok(!review.isError,text(review));
+            await human.approve(call);
             const upload=await call("upload_picture_candidate",{...identity,confirmed_upload:true});
             assert.ok(!upload.isError,text(upload));
             q.image_url=upload.structuredContent?.url ?? JSON.parse(text(upload).split("\n").at(-1)).url;
