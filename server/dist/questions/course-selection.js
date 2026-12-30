@@ -82,6 +82,7 @@ export async function recordCandidates(dir, org, rows) {
         const existing = data[org];
         if (!existing && rows.length === 1 && rows[0].status?.toLowerCase() !== "archived") return;
         const entry = data[org] ??= { candidates: {}, confirmed: [] };
+        if (rows.length > 1) entry.latest = rows.map((row) => row.id.toLowerCase());
         for (const row of rows) {
             const previous = entry.candidates[row.id.toLowerCase()];
             if (!previous && rows.length === 1 && row.status?.toLowerCase() !== "archived") continue;
@@ -95,7 +96,8 @@ export async function checkCourseConfirmation(dir, org, id) {
     if (!dir) return;
     const entry = (await read(dir))[org];
     if (!entry?.candidates[id] || entry.confirmed.includes(id)) return;
-    await askCourse(dir, org, Object.values(entry.candidates));
+    // Only the courses of the latest search, or this one alone when it came from an earlier one.
+    await askCourse(dir, org, (entry.latest?.includes(id) ? entry.latest : [id]).map((c) => entry.candidates[c]));
     throw new UserFacingError(`This course was part of an ambiguous or archived search, so a person must confirm it. ${CHOOSE_NEXT}`);
 }
 export const CHOOSE_NEXT = "Call request_human_approval: the reviewer picks the course on that page in their browser. Then send the same call again with the course_id it gives.";

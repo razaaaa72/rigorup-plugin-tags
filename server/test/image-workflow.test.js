@@ -62,7 +62,7 @@ test('imported local candidate needs scientific approval and uploads exact revie
   assert.equal((await call('upload_picture_candidate',{confirmed_upload:true,candidate_id:candidate.candidate_id,sha256:candidate.sha256})).error,true);
   const review = await call('review_picture_candidate',{candidate_id:candidate.candidate_id,sha256:candidate.sha256,
     assessed_features_preserved:true,
-    labels_correct:true,scale_accurate:true,answer_consistent:true,question_text:'Compare the acorn cupules.',expected_answer:'The cupules differ in shape.',notes:'Reviewed acorn features and question.'});
+    labels_correct:true,scale_accurate:true,answer_consistent:true,question_text:'Compare the computer-generated acorn cupules.',expected_answer:'The cupules differ in shape.',notes:'Reviewed acorn features and question.'});
   assert.equal(review.error,false,review.text);
   await human.approve(call);
   const uploaded = await call('upload_picture_candidate',{confirmed_upload:true,candidate_id:candidate.candidate_id,sha256:candidate.sha256});
@@ -89,7 +89,7 @@ test('a changed candidate cannot be uploaded after review', async()=>fixture(asy
   const imported=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
   const review=await call('review_picture_candidate',{candidate_id:imported.candidate_id,sha256:imported.sha256,
     assessed_features_preserved:true,
-    labels_correct:true,scale_accurate:true,answer_consistent:true,question_text:'Compare the acorn cupules.',expected_answer:'The cupules differ in shape.',notes:'Reviewed.'});
+    labels_correct:true,scale_accurate:true,answer_consistent:true,question_text:'Compare the computer-generated acorn cupules.',expected_answer:'The cupules differ in shape.',notes:'Reviewed.'});
   assert.equal(review.error,false,review.text);
   const file=join(dir,'image-candidates',imported.candidate_id,'candidate.png'), upload=()=>call('upload_picture_candidate',{confirmed_upload:true,candidate_id:imported.candidate_id,sha256:imported.sha256});
   writeFileSync(file,'tampered');
@@ -121,7 +121,7 @@ test('drawing refuses a photographic reference even when SVG is supplied',async(
 test('attachment verification finds the reviewed URL at the correct nested node',async()=>fixture(async({human,call,pdf,image})=>{
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
   await call('review_picture_candidate',{candidate_id:c.candidate_id,sha256:c.sha256,assessed_features_preserved:true,labels_correct:true,scale_accurate:true,
-    answer_consistent:true,question_text:'Compare the acorn cupules.',expected_answer:'The cupules differ in shape.',notes:'Reviewed.'});
+    answer_consistent:true,question_text:'Compare the computer-generated acorn cupules.',expected_answer:'The cupules differ in shape.',notes:'Reviewed.'});
   await human.approve(call);
   const u=data(await call('upload_picture_candidate',{confirmed_upload:true,candidate_id:c.candidate_id,sha256:c.sha256}));
   for (const [question,expected] of [[{image_url:u.url},true],[{parts:[{images:[{url:u.url}]}]},true],
@@ -134,7 +134,7 @@ test('attachment verification finds the reviewed URL at the correct nested node'
 test('scientific review rejects an unchecked scale or missing question context',async()=>fixture(async({human,call,pdf,image})=>{
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
   const base={candidate_id:c.candidate_id,sha256:c.sha256,assessed_features_preserved:true,labels_correct:true,
-    scale_accurate:false,answer_consistent:true,question_text:'Compare the cupules.',
+    scale_accurate:false,answer_consistent:true,question_text:'Compare the computer-generated cupules.',
     expected_answer:'They differ in shape.',notes:'Scale is unclear.'};
   assert.equal((await call('review_picture_candidate',base)).error,true);
   assert.equal((await call('review_picture_candidate',{...base,scale_accurate:true,question_text:''})).error,true);
@@ -176,11 +176,11 @@ test('raster evidence keeps continuous-tone images out of drawing routes',async(
 test('changed question text invalidates a recorded scientific review',async()=>fixture(async({human,call,pdf,image})=>{
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
   await call('review_picture_candidate',{candidate_id:c.candidate_id,sha256:c.sha256,assessed_features_preserved:true,labels_correct:true,scale_accurate:true,
-    answer_consistent:true,question_text:'Compare the acorn cupules.',expected_answer:'The cupules differ.',notes:'Checked.'});
+    answer_consistent:true,question_text:'Compare the computer-generated acorn cupules.',expected_answer:'The cupules differ.',notes:'Checked.'});
   await human.approve(call);
   const u=data(await call('upload_picture_candidate',{confirmed_upload:true,candidate_id:c.candidate_id,sha256:c.sha256}));
   const check=question=>call('verify_picture_attachment',{candidate_id:c.candidate_id,sha256:c.sha256,question});
-  const valid=data(await check({content:'Compare the acorn cupules.',explanation:'The cupules differ.',image_url:u.url}));
+  const valid=data(await check({content:'Compare the computer-generated acorn cupules.',explanation:'The cupules differ.',image_url:u.url}));
   assert.equal(valid.review_matches,true);
   const changed=data(await check({content:'Calculate the magnification.',explanation:'The cupules differ.',image_url:u.url}));
   assert.equal(changed.review_matches,false);
@@ -207,10 +207,10 @@ test('save approval rejects direct URLs and checks reviewed question context',as
   assert.ok((await approvalProblems(dir,{image_url:'https://sb.example.test/storage/v1/object/public/question-images/direct.png'})).length);
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
   await call('review_picture_candidate',{candidate_id:c.candidate_id,sha256:c.sha256,assessed_features_preserved:true,labels_correct:true,scale_accurate:true,
-    answer_consistent:true,question_text:'Compare the cupules.',expected_answer:'They differ.',notes:'Checked.'});
+    answer_consistent:true,question_text:'Compare the computer-generated cupules.',expected_answer:'They differ.',notes:'Checked.'});
   await human.approve(call);
   const u=data(await call('upload_picture_candidate',{confirmed_upload:true,candidate_id:c.candidate_id,sha256:c.sha256}));
-  assert.deepEqual(await approvalProblems(dir,{content:'Compare the cupules.',explanation:'They differ.',image_url:u.url}),[]);
+  assert.deepEqual(await approvalProblems(dir,{content:'Compare the computer-generated cupules.',explanation:'They differ.',image_url:u.url}),[]);
   assert.ok((await approvalProblems(dir,{content:'Calculate magnification.',explanation:'10',image_url:u.url})).length);
 }));
 
@@ -227,7 +227,7 @@ test('an uncertain upload cannot be retried automatically',async()=>fixture(asyn
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
   const identity={candidate_id:c.candidate_id,sha256:c.sha256};
   const review=await call('review_picture_candidate',{...identity,assessed_features_preserved:true,labels_correct:true,scale_accurate:true,
-    answer_consistent:true,question_text:'Compare cupules.',expected_answer:'They differ.',notes:'Mock review.'});
+    answer_consistent:true,question_text:'Compare computer-generated cupules.',expected_answer:'They differ.',notes:'Mock review.'});
   assert.equal(review.error,false,review.text);
   let attempts=0;ctx.api.uploadPicture=async()=>{attempts++;throw new Error('Connection lost');};
   await human.approve(call);
@@ -241,11 +241,11 @@ test('nested replacement requires review of the replacement on its intended part
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
   const identity={candidate_id:c.candidate_id,sha256:c.sha256};
   await call('review_picture_candidate',{...identity,assessed_features_preserved:true,labels_correct:true,scale_accurate:true,answer_consistent:true,
-    question_text:'Compare the cupules.',expected_answer:'They differ.',notes:'Mock review.'});
+    question_text:'Compare the computer-generated cupules.',expected_answer:'They differ.',notes:'Mock review.'});
   await human.approve(call);
   const url=data(await call('upload_picture_candidate',{...identity,confirmed_upload:true})).url;
   const previous={content:'Parent figure',image_url:'https://example.test/legacy.png',parts:[{content:'Old part'}]};
-  const part={content:'Compare the cupules.',explanation:'They differ.',image_url:url};
+  const part={content:'Compare the computer-generated cupules.',explanation:'They differ.',image_url:url};
   assert.deepEqual(await approvalProblems(dir,{...previous,parts:[part]},previous),[]);
   assert.ok((await approvalProblems(dir,{...previous,parts:[{...part,content:'Calculate scale.'}]},previous)).length);
 }));
@@ -254,7 +254,7 @@ test('a parent image binds all child questions and marking schemes during review
   const {approvalProblems}=await import('../dist/pictures/approval.js');
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
   const identity={candidate_id:c.candidate_id,sha256:c.sha256};
-  const tree={content:'Use the stem image.',parts:[{part_label:'a',content:'Name the tissue.',
+  const tree={content:'Use the computer-generated stem image.',parts:[{part_label:'a',content:'Name the tissue.',
     rubric:{marking_scheme:[{description:'Xylem',marks:1}]}}]};
   const review={...identity,assessed_features_preserved:true,labels_correct:true,scale_accurate:true,answer_consistent:true,
     question_text:tree.content,expected_answer:'Part a: xylem.',notes:'Mock parent review.'};
@@ -313,7 +313,7 @@ test('Google rejection is recorded and unknown server outcomes cannot be retried
 }));
 
 const approval=c=>({candidate_id:c.candidate_id,sha256:c.sha256,assessed_features_preserved:true,labels_correct:true,scale_accurate:true,answer_consistent:true,notes:'Checked.'});
-const choice={content:'Which row describes the cupules?',question_type:'multiple_choice',
+const choice={content:'Which row describes the computer-generated cupules?',question_type:'multiple_choice',
   answer_options:[{text:'both smooth'},{text:'both scaly'},{text:'one smooth, one scaly'},{text:'neither visible'}],
   correct_answers:[2],explanation:'Concept: cupules. Therefore, The correct answer is C.'};
 
@@ -353,7 +353,7 @@ test('a bare option letter is refused at review time, with what to send instead'
 test('a flat written question is bound to its mark scheme',async()=>fixture(async({human,call,pdf,image,dir})=>{
   const {approvalProblems}=await import('../dist/pictures/approval.js');
   const c=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
-  const q={content:'Describe the cupules.',question_type:'open_ended',points:1,marking_scheme:[{description:'scaly',marks:1}]};
+  const q={content:'Describe the computer-generated cupules.',question_type:'open_ended',points:1,marking_scheme:[{description:'scaly',marks:1}]};
   const r=await call('review_picture_candidate',{...approval(c),question_text:q.content,expected_answer:'They are scaly.',reviewed_question:q});
   assert.equal(r.error,false,r.text);
   await human.approve(call);

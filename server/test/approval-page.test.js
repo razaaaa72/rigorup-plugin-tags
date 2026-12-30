@@ -94,7 +94,7 @@ test("one page decides several items at once, and shows the pictures, the questi
 });
 
 test("text of a question cannot run as code on the page, and its maths is shown", async () => {
-    const w = await waiting(), q = { ...w.q, content: 'Find $\\frac{1}{2}$ <script>alert(1)</script><img src=x onerror=alert(1)>' };
+    const w = await waiting(), q = { ...w.q, content: 'Computer-generated. Find $\\frac{1}{2}$ <script>alert(1)</script><img src=x onerror=alert(1)>' };
     await w.prepare(q);
     await w.call("request_human_approval", { job_code: w.code });
     const res = await w.human.get(), html = await res.text();

@@ -8,7 +8,7 @@ import { findJob } from "../questions/jobs.js";
 import { enforced, assertMethod, drawnError, drawnForPhoto, findFigure, figuresAt, referenceKind, requireFigure, sourcePdf } from "./figures.js";
 import { UserFacingError } from "../errors.js";
 import { CandidateStore, REFERENCE_KINDS, classifyReference, referenceProvenance, pngImage,
-    updateRecord, containsPicture, rasterEvidence, reviewMismatch, reviewedTreeHash, reviewedChoice, namesKey, bareAnswer, signedReview, unsignedReview } from "./workflow.js";
+    updateRecord, containsPicture, rasterEvidence, reviewMismatch, reviewedTreeHash, reviewedChoice, namesKey, bareAnswer, needsExpert, signedReview, unsignedReview } from "./workflow.js";
 import { generateWithProvider, IMAGE_PROVIDERS, providerOptions } from "./providers.js";
 import { ask } from "../approval/queue.js";
 import { ASK_NEXT, spendPermission } from "../approval/tools.js";
@@ -169,8 +169,8 @@ export function registerImageTools(server,runTool) {
         } else if(bareAnswer(review.expected_answer))
             throw new UserFacingError('A letter, row or number alone does not show which answer was reviewed. Send reviewed_question: the question exactly as it will be saved (content, question_type, answer_options, correct_answers).');
         const loaded=(await store(ctx).load(args.candidate_id,args.sha256)).record;
-        if(loaded.provenance.synthetic && loaded.provenance.reference_kind==='micrograph' && !SAYS_SYNTHETIC.test(review.question_text))
-            throw new UserFacingError('This micrograph is computer-generated, so the question must say so and not present it as a real one, e.g. "The computer-generated image represents a transmission electron micrograph of ...". Change the question text, then send it again. Keep the picture.');
+        if(loaded.provenance.synthetic && (needsExpert(loaded.provenance.reference_kind) || ['mixed','unknown'].includes(loaded.provenance.reference_kind)) && !SAYS_SYNTHETIC.test(review.question_text))
+            throw new UserFacingError('This picture is computer-generated, so the question must say so and not present it as a real one, e.g. "The computer-generated image represents a transmission electron micrograph of ...". Change the question text, then send it again. Keep the picture.');
         const record=await store(ctx).prepareReview(args.candidate_id,args.sha256,review);
         const job_code=/^jb-[0-9a-f]{6}$/i.test(record.provenance.job_id ?? '') ? record.provenance.job_id.toLowerCase() : null;
         if(job_code && !question_key?.trim() && enforced(await findJob(ctx.config.stateDir,job_code)))

@@ -64,7 +64,7 @@ test("16, 17: a provider's failure keeps the request and the figure open, and a 
 });
 
 test("18: an interrupted upload is not sent twice", async () => {
-    const j = await job(["PHOTO"]), q = j.q(1), upload = j.ctx.api.uploadPicture;
+    const j = await job(["PHOTO"]), q = { ...j.q(1), content: `The picture is computer-generated. ${j.q(1).content}` }, upload = j.ctx.api.uploadPicture;
     j.ctx.api.uploadPicture = async (png) => { await upload(png); throw new Error("connection lost"); };
     const c = await candidate(j.call, j.source, j.code, 1, photo(600), { question: q });
     assert.equal(c.ok, false);

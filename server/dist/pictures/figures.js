@@ -111,7 +111,10 @@ export async function jobScan(stateDir, job, pageCount, { retry = false } = {}) 
 }
 /** People's decisions in a job file count only while their signature and what they were given for hold. */
 export async function dropUnsigned(stateDir, job) {
-    const { verified } = await import("../approval/signing.js");
+    const { requireKey, verified } = await import("../approval/signing.js");
+    if (figuresOf(job).some((f) => f.review?.human || f.waived?.human) || job.figures?.excluded?.some((e) => e.human)) await requireKey(stateDir);
+    // What does not count is still kept on record: a replaced key must not wipe what a person decided.
+    const setAside = (entry) => { if (entry.human) job.set_aside_decisions = [...(job.set_aside_decisions ?? []), entry]; };
     for (const f of figuresOf(job)) {
         for (const [field, decisions] of [["review", ["confirm_category", "not_needed"]], ["waived", ["waive"]]]) {
             const made = f[field];
@@ -120,6 +123,7 @@ export async function dropUnsigned(stateDir, job) {
             const holds = p?.decision === "approve" && p.job_code === job.code && s.figure_id === f.id && s.crop_sha256 === f.crop_sha256 && decisions.includes(s.decision)
                 && (s.decision !== "confirm_category" || s.category === f.category) && (s.decision !== "not_needed" || f.essential === false);
             if (holds) continue;
+            setAside(made);
             f[field] = null;
             if (field === "review") Object.assign(f, { essential: true, status: "NEEDS_REVIEW", conflicts: ["the recorded decision has no valid signature of a person"] });
         }
@@ -129,6 +133,7 @@ export async function dropUnsigned(stateDir, job) {
         for (const e of job.figures.excluded) {
             const p = e.reviewer ? await verified(stateDir, e.human, "exclusion") : null;
             if (!e.reviewer || (p?.decision === "approve" && p.job_code === job.code && p.snapshot.region === e.region)) keep.push(e);
+            else setAside(e);
         }
         job.figures.excluded = keep;
     }

@@ -8,6 +8,7 @@ export async function waiting() {
     const { code } = await startJob(call, source, { count: 10, easy: 10, medium: 0, hard: 0, images: 1 });
     const { ids } = await recordAll(call, code, ["PHOTO"]);
     const q = mcq(1, { reference: source.ref(1) });
+    q.content = `The picture is computer-generated. ${q.content}`;
     const c = (await candidate(call, source, code, 1, photo(900))).data, who = { candidate_id: c.candidate_id, sha256: c.sha256 };
     const prepare = (question = q, extra = {}) => call("review_picture_candidate", { ...who, question_key: question.key, assessed_features_preserved: true, labels_correct: true, scale_accurate: true, answer_consistent: true, originality_checked: true,
         question_text: question.content, expected_answer: question.answer_options[question.correct_answers[0]].text, notes: "Compared.", reviewed_question: question, ...extra });

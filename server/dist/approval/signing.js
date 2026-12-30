@@ -7,6 +7,11 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 const keys = new Map();
 /** The key store of a state folder. Set for every tool call; without one, no approval is valid and none can be given. */
 export function bindApprovalKeys(stateDir, store) { if (stateDir && store) keys.set(stateDir, store); }
+/** Stops when signed decisions cannot be checked for want of the key: reading on would drop them at the next save. */
+export async function requireKey(stateDir) {
+    if (await Promise.resolve(keys.get(stateDir)?.load()).catch(() => null)) return;
+    throw new UserFacingError("This job has decisions a person signed, but this computer's signing key is not available, so they cannot be checked. Nothing was changed. Unlock the password store (macOS Keychain, Windows Credential Manager) and try again. If the key is gone for good, request_human_approval makes a new one: the old decisions stay on record but must be made again.");
+}
 export const canonical = (v) => Array.isArray(v) ? v.map(canonical)
     : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => [k, canonical(v[k])])) : v;
 const bytes = (value) => JSON.stringify(canonical(value));

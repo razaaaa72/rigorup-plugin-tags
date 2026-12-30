@@ -111,7 +111,7 @@ test("8, 9: an unapproved picture has no link, and one changed after approval is
     const plain = await candidate(j.call, j.source, j.code, 1, photo(300));
     assert.ok(plain.ok, plain.text);
     assert.equal((await j.call("upload_picture_candidate", { candidate_id: plain.data.candidate_id, sha256: plain.data.sha256, confirmed_upload: true })).ok, false);
-    const q = j.q(1), c = await candidate(j.call, j.source, j.code, 1, photo(301), { question: q });
+    const q = { ...j.q(1), content: `The picture is computer-generated. ${j.q(1).content}` }, c = await candidate(j.call, j.source, j.code, 1, photo(301), { question: q });
     assert.ok(c.url, c.text);
     writeFileSync(join(j.ctx.config.stateDir, "image-candidates", c.candidate_id, "candidate.png"), await photo(302).encode("png"));
     assert.equal((await save(j.call, j.code, [{ ...q, image_url: c.url }])).ok, false);

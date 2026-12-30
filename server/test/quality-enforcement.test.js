@@ -169,7 +169,7 @@ test("37, 38: before the figures are recorded no picture is saved, alone or in a
 });
 test("39: fix_question cannot swap in a drawing, by tree or by parts", async () => {
     const j = await job(["PHOTO", "GRAPH"]);
-    const q = j.q(1), c = await candidate(j.call, j.source, j.code, 1, photo(700), { question: q });
+    const q = { ...j.q(1), content: `The picture is computer-generated. ${j.q(1).content}` }, c = await candidate(j.call, j.source, j.code, 1, photo(700), { question: q });
     assert.ok((await save(j.call, j.code, [{ ...q, image_url: c.url }])).ok);
     const link = linkOf(await draw(j.call, j.code, 4, null)), [id, tree] = [...j.stored.entries()][0];
     const stamp = tree.updated_at;
@@ -186,7 +186,7 @@ test("39: fix_question cannot swap in a drawing, by tree or by parts", async () 
 });
 test("40, 41: tests and COMPLETED wait for the comparison; a waived figure is reported as partially completed", async () => {
     const j = await job(["GRAPH", "PHOTO"]);
-    const link = linkOf(await draw(j.call, j.code, 1, [j.ids[0]])), q = j.q(2);
+    const link = linkOf(await draw(j.call, j.code, 1, [j.ids[0]])), q = { ...j.q(2), content: `The picture is computer-generated. ${j.q(2).content}` };
     const c = await candidate(j.call, j.source, j.code, 2, photo(800), { question: q });
     const saved = await save(j.call, j.code, Array.from({ length: 10 }, (_, i) => i === 0 ? j.q(1, { image_url: link }) : i === 1 ? { ...q, image_url: c.url } : j.q(i + 1)));
     assert.ok(saved.ok, saved.text);
