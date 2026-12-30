@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rename, stat } from "node:fs/promises";
 import { join, isAbsolute } from "node:path";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { UserFacingError } from "../errors.js";
@@ -220,6 +220,19 @@ export class CandidateStore {
 }
 
 /** Is a subject expert needed to approve a picture of this kind? */
+/** The bytes of a picture on this computer, or a refusal that says what to do about it. */
+export async function readLocalImage(path) {
+    if (!isAbsolute(path)) throw new UserFacingError("Use an absolute local image path.");
+    let info;
+    try { info = await stat(path); }
+    catch (error) {
+        throw new UserFacingError(["ENOENT", "ENOTDIR"].includes(error.code)
+            ? `No file at ${path}. Nothing was changed. Check that it was made and saved there, then send its full path; if no picture was made, the source picture stays open.`
+            : `The file ${path} could not be opened (${error.code}). Nothing was changed. Check that this computer lets the plugin read it.`);
+    }
+    if (!info.isFile() || !info.size || info.size > 30 * 1024 * 1024) throw new UserFacingError("The file is empty, too large (over 30 MB) or not a file.");
+    return readFile(path).catch((error) => { throw new UserFacingError(`The file ${path} could not be read (${error.code}). Nothing was changed. Check that this computer lets the plugin read it.`); });
+}
 export const needsExpert = (kind) => REALISTIC.has(kind);
 /**
  * The approval a person signed for exactly this picture, or null. Read from the signed text only: nothing else in the

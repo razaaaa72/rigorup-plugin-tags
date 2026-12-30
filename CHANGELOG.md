@@ -23,6 +23,7 @@ A photograph or micrograph in the source can no longer be skipped or answered wi
 - Pictures, uncertain figures, paid requests and "this is the official specification" are approved only by a person who signs on a page of this computer (`request_human_approval`). What the AI says about approval counts for nothing.
 - When several courses match, the reviewer picks one on the approval page. The terminal command is gone. A full name that only one non-archived course has needs no choice.
 - A computer-generated photograph, specimen, apparatus or micrograph is labelled on the approval page, and its question must say that it is computer-generated.
+- A picture file that is missing, empty or unreadable is named with what to do next, instead of "Something went wrong".
 - Signed decisions are never lost when this computer's signing key is missing: the job stops with an explanation. After a key change they no longer count, but stay on record.
 - The approval page does not open again by itself for decisions the reviewer left for later.
 - A table or scale that only mentions a microscope is no longer taken for a micrograph. A practice run makes no paid image request.

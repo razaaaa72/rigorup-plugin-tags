@@ -1,8 +1,8 @@
-import {mkdir,readFile,writeFile,rename,open,unlink,stat,readdir} from 'node:fs/promises';
-import {join,isAbsolute} from 'node:path';
+import {mkdir,readFile,writeFile,rename,open,unlink,readdir} from 'node:fs/promises';
+import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
-import {CandidateStore,hashBytes,pngImage,REFERENCE_KINDS} from './workflow.js';
+import {CandidateStore,hashBytes,pngImage,readLocalImage,REFERENCE_KINDS} from './workflow.js';
 import {UserFacingError} from '../errors.js';
 import {generateSimilarPicture,DEFAULT_GEMINI_IMAGE_MODEL} from './generate.js';
 import {cropPdf} from '../pdf/reader.js';
@@ -19,10 +19,7 @@ export class PictureRequests {
     async prepare(args){
         if(Boolean(args.reference_path)===Boolean(args.pdf_source)) return fail('Provide either a raster reference or a PDF crop.');
         const path=args.pdf_source?.path ?? args.reference_path;
-        if(!isAbsolute(path)) return fail('Use an absolute local reference path.');
-        const info=await stat(path);
-        if(!info.isFile() || info.size>30*1024*1024) return fail('Reference file exceeds the limit or is not a file.');
-        const original=await readFile(path);
+        const original=await readLocalImage(path);
         const source=await pngImage(args.pdf_source ? (await cropPdf(path,args.pdf_source.page,args.pdf_source.box)).png : original);
         const id=randomUUID(), dir=this.dir(id);
         const record={...args,request_id:id,reference_path:path,local_reference_path:join(dir,'source.png'),
@@ -160,10 +157,7 @@ export function registerPictureRequests(server,runTool){
         description:'Register the locally saved host image against its claimed request. Review the candidate before upload.',
         inputSchema:{...identity,image_path:z.string().min(1).max(2000)},annotations:{openWorldHint:false}
     },args=>runTool(async ctx=>{
-        if(!isAbsolute(args.image_path)) return fail('Use an absolute local image path.');
-        const info=await stat(args.image_path);
-        if(!info.isFile() || info.size>30*1024*1024) return fail('Invalid image file.');
-        const image=await readFile(args.image_path), {record}=await req(ctx).load(args.request_id);
+        const image=await readLocalImage(args.image_path), {record}=await req(ctx).load(args.request_id);
         if(record.figures?.length) {
             const {figureJob}=await import('./figure-tools.js'), {drawnError,drawnForPhoto,findFigure}=await import('./figures.js');
             const job=await figureJob(ctx,record.job_id), {png}=await pngImage(image);

@@ -86,3 +86,19 @@ test("the pixel check tells textured pictures from line art", async () => {
     assert.ok(looksPhotographic(await pixelEvidence(await photo(2, { grey: true }).encode("png"))));
     assert.ok(!looksPhotographic(await pixelEvidence(await diagramArt(1).encode("png"))));
 });
+
+test("an image file that is not there is named, by every tool that reads one, and the request stays as it was", async () => {
+    const j = await job(["PHOTO"]), gone = join(j.ctx.config.stateDir, "not-made.png"), at = { path: j.source.path, page: 1, box: j.regions[0].box };
+    const prepared = await j.call("prepare_picture_request", { job_id: j.code, question_target: "q1", pdf_source: at, reference_kind: "photograph", brief: "A realistic picture of the same object.", strategy: "reference" });
+    const request_id = prepared.data.request_id;
+    await j.call("claim_host_picture_request", { request_id, confirmed_host_processing: true });
+    for (const [tool, args] of [["import_prepared_picture", { request_id }], ["import_picture_candidate", { ...at, job_code: j.code, reference_kind: "photograph", visual_brief: "A realistic picture of the same object.", origin: "antigravity" }], ["inspect_picture_reference", {}]]) {
+        const r = await j.call(tool, { ...args, image_path: gone });
+        assert.equal(r.ok, false);
+        assert.match(r.text, /No file at .*not-made\.png/, `${tool}: ${r.text}`);
+    }
+    assert.match((await j.call("prepare_picture_request", { job_id: "local", question_target: "q1", reference_path: gone, reference_kind: "photograph", brief: "A realistic picture of the same object.", strategy: "reference" })).text, /No file at/);
+    writeFileSync(gone, "");
+    assert.match((await j.call("import_prepared_picture", { request_id, image_path: gone })).text, /empty/);
+    assert.equal((await j.call("picture_request_status", { request_id })).data.status, "host_pending");
+});

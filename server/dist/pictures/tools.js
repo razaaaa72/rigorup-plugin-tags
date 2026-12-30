@@ -1,5 +1,5 @@
-import { readFile, stat, open, unlink } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { open, unlink } from "node:fs/promises";
+import { join } from "node:path";
 import { z } from "zod";
 import { cropPdf } from "../pdf/reader.js";
 import { pdfKey } from "../questions/sources.js";
@@ -8,7 +8,7 @@ import { findJob } from "../questions/jobs.js";
 import { enforced, assertMethod, drawnError, drawnForPhoto, findFigure, figuresAt, referenceKind, requireFigure, sourcePdf } from "./figures.js";
 import { UserFacingError } from "../errors.js";
 import { CandidateStore, REFERENCE_KINDS, classifyReference, referenceProvenance, pngImage,
-    updateRecord, containsPicture, rasterEvidence, reviewMismatch, reviewedTreeHash, reviewedChoice, namesKey, bareAnswer, needsExpert, signedReview, unsignedReview } from "./workflow.js";
+    updateRecord, containsPicture, rasterEvidence, reviewMismatch, reviewedTreeHash, reviewedChoice, namesKey, bareAnswer, needsExpert, readLocalImage, signedReview, unsignedReview } from "./workflow.js";
 import { generateWithProvider, IMAGE_PROVIDERS, providerOptions } from "./providers.js";
 import { ask } from "../approval/queue.js";
 import { ASK_NEXT, spendPermission } from "../approval/tools.js";
@@ -82,12 +82,7 @@ export function registerImageTools(server,runTool) {
         if(Boolean(args.image_path)===Boolean(args.source)) throw new UserFacingError("Provide one local image or PDF crop.");
         let bytes;
         if(args.source) bytes=(await cropPdf(args.source.path,args.source.page,args.source.box)).png;
-        else {
-            if(!isAbsolute(args.image_path)) throw new UserFacingError("Use an absolute local image path.");
-            const info=await stat(args.image_path);
-            if(!info.isFile() || info.size>30*1024*1024) throw new UserFacingError("Invalid image file.");
-            bytes=await readFile(args.image_path);
-        }
+        else bytes=await readLocalImage(args.image_path);
         const image=await pngImage(bytes), evidence=await rasterEvidence(image.png);
         return result({width:image.width,height:image.height,evidence,
             next_action:"If the host can inspect images, report observed kind and visible features to classify_picture_reference. Otherwise request visual confirmation."},[image.preview]);
@@ -118,13 +113,10 @@ export function registerImageTools(server,runTool) {
             licence:z.string().max(300).optional().describe("authentic: the licence that allows its use.")},
         annotations:{openWorldHint:false}
     },args=>runTool(async ctx=>{
-        if (!isAbsolute(args.image_path)) throw new UserFacingError("Use an absolute local image path.");
+        const image=await readLocalImage(args.image_path);
         if(args.origin==="authentic" && (!args.credit?.trim() || !args.licence?.trim()))
             throw new UserFacingError("An authentic image needs credit (who made it, where it is from) and licence. Without them send it as manual.");
         const linked=await linkFigures(ctx,args,args.origin==="authentic" ? "APPROVED_AUTHENTIC_IMAGE" : "REFERENCE_GUIDED_GENERATION");
-        const info=await stat(args.image_path);
-        if (!info.isFile() || info.size>30*1024*1024) throw new UserFacingError("Local image is too large or is not a file.");
-        const image=await readFile(args.image_path);
         const source=await cropPdf(args.path,args.page,args.box);
         return saveCandidate(ctx,args,source,image,args.origin,linked);
     }));
