@@ -241,6 +241,8 @@ export function paperLine(job) {
     return `Job ${job.code}: ${numbers.length - missing.length} of ${numbers.length} questions of the paper saved. ${missing.length ? `Still to save: ${compactNumbers(missing)}.` : "Every question of the paper is saved."}`;
 }
 /** The paper job that saved a question, if one did on this computer. */
+/** A saved question's key in its job. */
+export const keyOfQuestion = (job, id) => Object.entries(job?.saved ?? {}).find(([, q]) => String(q.id).toLowerCase() === String(id).toLowerCase())?.[0] ?? null;
 export async function paperJobOf(stateDir, id) {
     const wanted = String(id).toLowerCase();
     const job = (await readAll(stateDir)).find((job) => job.kind === "paper" && Object.values(job.saved ?? {}).some((q) => String(q.id).toLowerCase() === wanted));

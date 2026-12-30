@@ -58,6 +58,7 @@ const KINDS = {
     figure: { title: "A figure of the source PDF", approve: "Yes, record this", pictures: ["Source figure"], means: "" },
     exclusion: { title: "A region of the source PDF", approve: "Yes, it is not a question's figure", pictures: ["Region"], means: "" },
     retry: { title: "A question refused several times", approve: "Yes, try again", pictures: [], means: "" },
+    specification: { title: "The official specification of a course", approve: "Yes, this is the official specification", pictures: ["Page 1"], means: "Approving means you know this PDF is the exam board's own current specification for this course." },
     paid_image: { title: "A paid image request", approve: "Yes, send it once", pictures: ["Picture that would be sent"], means: "Approving sends this crop to the provider named below, once. It can cost money on that provider's account." },
 };
 function itemHtml(item, n, path, kept) {

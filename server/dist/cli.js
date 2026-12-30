@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { ApiClient } from "./api/client.js";
+import { practiceApi } from "./api/practice.js";
 import { fileLock } from "./auth/lock.js";
 import { startLoginServer } from "./auth/loginServer.js";
 import { startGeminiKeySetupServer } from "./auth/geminiKeyServer.js";
@@ -22,7 +23,7 @@ function buildContext() {
         config,
         session,
         geminiKeyStore,
-        api: new ApiClient({ config, session }),
+        api: config.practice ? practiceApi(new ApiClient({ config, session }), config) : new ApiClient({ config, session }),
         approvalKeys: new ApprovalKeyStore(config),
         startApproval: (deps) => startApprovalPage({ config, session, ...deps }),
         startLogin: () => startLoginServer({ config, session }),

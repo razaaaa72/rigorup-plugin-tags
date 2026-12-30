@@ -23,7 +23,7 @@ const SERVICE = "rigorup-mcp";
 export class KeyringStore {
     entry;
     constructor(config) {
-        this.entry = new AsyncEntry(SERVICE, `${config.env}@${config.apiHost}`);
+        this.entry = new AsyncEntry(SERVICE, config.account ?? `${config.env}@${config.apiHost}`);
     }
     async load() {
         const raw = await this.entry.getPassword();

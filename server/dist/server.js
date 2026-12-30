@@ -16,6 +16,7 @@ import { registerPictureRequests } from "./pictures/requests.js";
 import { figureJob, registerFigureTools } from "./pictures/figure-tools.js";
 import { registerApprovalTools } from "./approval/tools.js";
 import { bindApprovalKeys } from "./approval/signing.js";
+import { assertOfficialSource } from "./approval/specification.js";
 import { assertDetail, assertMethod, enforced, FigureError, figureCapacity, figureProblems, figuresAt, inventoryGaps, isExact, jobScan, mappedFigures, refuseFigures, requireFigure, sourcePdf } from "./pictures/figures.js";
 import { assertReady, assertTries, gateLines, imageGate, openFlags, qualityStatus, questionLedger, recordRefusal, registerLedgerTools } from "./questions/ledger.js";
 import { assertExplanations, layoutRepairs } from "./questions/explanation-gate.js";
@@ -25,8 +26,8 @@ import { explanationSheet, findReview, judge, picturePreview, pictureLinks, ques
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
 import { addTests, findSets, recordSet, repairSetClassifications, setKind, setPendingTest, setsForJob } from "./questions/sets.js";
 import { diagnosticEvidence, diagnosticPlan, diagnosticProblems, diagnosticSetProblems, DIAGNOSTIC_MINUTES } from "./questions/diagnostics.js";
-import { contentSimilarity, courseMap, distributionLine, duplicateProblems, explanationProblems, fingerprint, hasPicture, hasTable, literalNewlineProblems, mappingProblems, microModuleProblems, mathsProblems, questionExplanation, rowTextProblems, similarQuestions, treeExplanationProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
-import { capacityProblems, findJob, jobLine, jobOfQuestion, jobPlan, jobState, paperJobsFor, paperLine, paperState, planText, saveJob, startJob, topicJobsFor } from "./questions/jobs.js";
+import { contentSimilarity, courseMap, distributionLine, duplicateProblems, explanationProblems, fingerprint, hasPicture, hasTable, literalNewlineProblems, mappingProblems, microModuleProblems, mathsProblems, questionExplanation, rowTextProblems, similarQuestions, comparisonsFor, treeExplanationProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
+import { capacityProblems, findJob, jobLine, jobOfQuestion, keyOfQuestion, jobPlan, jobState, paperJobsFor, paperLine, paperState, planText, saveJob, startJob, topicJobsFor } from "./questions/jobs.js";
 import { checkReference, comparable, countPictureQuestions, examImageEstimate, isMcqPaper, isPastPaper, pageText, pdfKey, questionNumberFromText, recordRead, findSource } from "./questions/sources.js";
 import { topicLines } from "./questions/topics.js";
 import { compactNumbers, inventoryProblems, labelTokens, paperTypeProblems, questionNumber, sameTreeIdentity, schemeProblems, schemeTextVerified, showLabel, structureProblems, visualTags } from "./questions/papers.js";
@@ -166,6 +167,8 @@ const explanationChecksSchema = z.array(z.object({
     reference: z.enum(["similar", "not_similar", "none"]).describe('"similar": it closely mirrors its reference question. "not_similar": it does not (say how in note). "none": it has no reference.'),
     matches: z.object({ concept: z.boolean(), structure: z.boolean(), difficulty: z.boolean(), assessment: z.boolean() }).optional()
         .describe('Only for a question of a textbook job with a reference: whether it matches the reference in concept, structure, difficulty and way of assessing. "similar" needs all four.'),
+    same_as: z.array(z.string().max(100)).max(10).optional()
+        .describe('Required when the sheet lists earlier questions to compare with: the keys of those that test the same thing, only in other words, e.g. ["q3"]; [] when none does.'),
     note: z.string().max(1000).optional().describe("Why, when the explanation is inconsistent or the question does not mirror its reference."),
 })).min(1).max(500);
 const setCodesSchema = z.array(z.string().regex(/^qs-[0-9a-f]{6}$/i)).min(1).max(200);
@@ -818,6 +821,24 @@ async function startPaperJob(ctx, args) {
     ].join("\n");
 }
 /** A key the job already holds, sent with another question's words: it would overwrite the earlier draft. */
+/** The earlier questions of a new-question job that the second review stage compares this one with. */
+const comparisonsOf = (job, id) => (job && job.kind !== "paper" && enforced(job) ? comparisonsFor(job.saved, keyOfQuestion(job, id)) : []);
+/** Records what the comparison found: a question said to repeat another waits like any flagged pair. */
+async function recordComparisons(stateDir, found) {
+    const lines = [];
+    for (const { id, same_as } of found) {
+        if (!same_as) continue;
+        const job = await jobOfQuestion(stateDir, id), key = keyOfQuestion(job, id);
+        if (!key) continue;
+        job.compared = { ...job.compared, [key]: { with: comparisonsOf(job, id).map((c) => c.key), same_as } };
+        if (same_as.length && !job.flags?.[key]?.decision) {
+            job.flags = { ...job.flags, [key]: { kind: "same_idea", with: same_as[0] } };
+            lines.push(`- ${key} tests the same thing as ${same_as.join(", ")}: change one with fix_question, or settle it with resolve_quality_flag.`);
+        }
+        await saveJob(stateDir, job);
+    }
+    return lines;
+}
 function keyReuseProblems(job, rows, keys) {
     return rows.flatMap((row, i) => {
         const before = job.saved[keys[i]];
@@ -1097,7 +1118,12 @@ export function createServer(getContext, updates) {
         annotations: { readOnlyHint: true }
     }, ({ course: requested }) => structuredTool(async (ctx) => {
         const status = await ctx.session.status();
+        const host = server.server.getClientVersion?.() ?? null;
         const report = { plugin_version: VERSION, server: "available", environment: ctx.config.env,
+            // What the host says about itself. It never says which model runs, or whether that model sees pictures.
+            host: host ? { name: host.name, version: host.version, declares: Object.keys(server.server.getClientCapabilities?.() ?? {}) } : null,
+            host_picture_generation: "unknown: only the host's own generate_image tool shows it",
+            approval_page: ctx.startApproval && ctx.approvalKeys ? "available" : "unavailable", state_folder: ctx.config.stateDir, practice_run: Boolean(ctx.config.practice),
             authentication: status.signedIn ? "signed_in" : "required",
             backend: "not_checked", model_tool_calling: "unknown", vision: "unknown",
             pdf_processing: "server_tool_available", update_check: updates?.status?.() ?? { state: "unavailable", current: VERSION },
@@ -1633,7 +1659,7 @@ export function createServer(getContext, updates) {
             job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i),
             identity: z.enum(["matches", "uncertain"]),
             coverage: z.enum(["adequate", "uncertain"]),
-            official_source: z.enum(["confirmed_by_reviewer", "unverified"]),
+            official_source: z.enum(["confirmed_by_reviewer", "unverified"]).describe('"confirmed_by_reviewer" counts only once a person has signed it on the approval page; it never comes from this argument alone. Without that, "unverified".'),
             note: z.string().min(1).max(2000),
         },
         annotations: { destructiveHint: false, openWorldHint: false },
@@ -1649,6 +1675,7 @@ export function createServer(getContext, updates) {
                 q.syllabus_point === saved.diagnostic?.point;
         });
         if (!mapping) throw new UserFacingError("Saved questions no longer match the diagnostic blueprint.");
+        if (args.official_source === "confirmed_by_reviewer") await assertOfficialSource(ctx, job);
         if (args.identity === "matches" && (args.official_source !== "confirmed_by_reviewer" || !job.paper_code_verified ||
             Object.values(job.blueprint.identity_verified).some((v) => !v)))
             throw new UserFacingError("The curriculum identity is not fully supported by official syllabus evidence. Record it as uncertain.");
@@ -2440,6 +2467,7 @@ export function createServer(getContext, updates) {
         const last = Math.min(total, args.from + REVIEW_PAGE - 1);
         const blocks = [];
         const images = [];
+        let comparing = false;
         for (let n = args.from; n <= last; n++) {
             const tree = await ctx.api.getQuestion(review.ids[n - 1]);
             if (!tree) {
@@ -2464,7 +2492,9 @@ export function createServer(getContext, updates) {
             if (stage2) {
                 const ref = review.refs?.[n - 1] ?? null;
                 const text = ref ? await pageText(ref.pdf, ref.page).catch(() => null) : null;
-                blocks.push(explanationSheet(tree, n, { pictureLines, point, ref, pageText: text }));
+                const compare = comparisonsOf(await jobOfQuestion(ctx.config.stateDir, review.ids[n - 1]), review.ids[n - 1]);
+                comparing ||= compare.length > 0;
+                blocks.push(explanationSheet(tree, n, { pictureLines, point, ref, pageText: text, compare }));
             }
             else
                 blocks.push(reviewSheet(tree, n, pictureLines, point));
@@ -2478,6 +2508,7 @@ export function createServer(getContext, updates) {
                 '- explanation: "consistent" when it is correct from start to end (it uses the question\'s own values, every step follows from the one before, the steps lead to the key, the last line names the key) and teaches the idea to a beginner; "inconsistent" otherwise, with a note naming the wrong or missing step.',
                 '- reference: "similar" when the question closely mirrors its reference question (same concept, assessment objective, difficulty, structure and approach, with real changes to values, wording or context); "not_similar" when it does not, with a note (a quote found on the right page is not enough: compare the two questions themselves); "none" when it has no reference.',
                 ...((review.refs ?? []).some((r) => r?.aspects) ? ['These questions are from a textbook: for each reference also send matches {"concept", "structure", "difficulty", "assessment"}, true or false for each after comparing the two questions. "similar" needs all four true.'] : []),
+                ...(comparing ? ['Some questions list earlier ones to compare with. Send same_as for each of these: the keys of those that test the same thing in other words (same idea, same step to the answer), or [] when none does. Another context alone does not make a question new.'] : []),
                 `Then call check_explanations with review_code "${review.code}" and one check per question, e.g. {"number": ${args.from}, "explanation": "consistent", "reference": "similar"}.`,
                 ...(last < total ? [`After that, call review_questions with from ${last + 1}.`] : []),
                 "",
@@ -2612,6 +2643,12 @@ export function createServer(getContext, updates) {
                 throw new UserFacingError(`Review ${n}: ${unmatched}`);
             if (!ref && c.reference !== "none")
                 throw new UserFacingError(`Review ${n} has no reference: send "none".`);
+            const listed = comparisonsOf(await jobOfQuestion(ctx.config.stateDir, review.ids[n - 1]), review.ids[n - 1]).map((q) => q.key);
+            if (listed.length && !c.same_as)
+                throw new UserFacingError(`Review ${n}: compare it with ${listed.join(", ")} (shown by review_questions) and send same_as: the keys of those that test the same thing, or [].`);
+            const unknown = (c.same_as ?? []).filter((k) => !listed.includes(k));
+            if (unknown.length)
+                throw new UserFacingError(`Review ${n}: same_as names ${unknown.join(", ")}, which ${listed.length ? `is not one of ${listed.join(", ")}` : "was not listed for comparison"}.`);
         }
         await signedInOrg(ctx);
         const checks = {};
@@ -2632,6 +2669,8 @@ export function createServer(getContext, updates) {
                 flagged.push(`- ${who}: the question is not similar to its reference (question ${ref.question}, page ${ref.page}).${note}`);
             }
         }
+        for (const line of await recordComparisons(ctx.config.stateDir, checksToRecord.map((c) => ({ id: review.ids[c.number - 1], same_as: c.same_as }))))
+            flagged.push(line);
         const values = Object.values(checks);
         const count = (field, v) => values.filter((x) => x[field] === v).length;
         const out = [`Checked ${values.length}: ${count("explanation", "consistent")} explanations consistent, ${count("explanation", "inconsistent")} inconsistent; references: ${count("reference", "similar")} similar, ${count("reference", "not_similar")} not similar, ${count("reference", "none")} none.`];

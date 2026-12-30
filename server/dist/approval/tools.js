@@ -8,6 +8,7 @@ import { figureCrop, findFigure, recordExclusion, sourcePdf } from "../pictures/
 import { CandidateStore, needsExpert, hashBytes } from "../pictures/workflow.js";
 import { ask, findItem, itemsOf, settle } from "./queue.js";
 import { verified } from "./signing.js";
+import { specificationHash } from "./specification.js";
 /** What a person's decision does, by kind. Each one checks again that what it was given for is still there. */
 export function approvalHandlers(ctx) {
     const { stateDir } = ctx.config, store = new CandidateStore(stateDir);
@@ -48,6 +49,15 @@ export function approvalHandlers(ctx) {
                 const job = await findJob(stateDir, item.job_code), { [item.snapshot.question_key]: _, ...rest } = job.attempts ?? {};
                 job.attempts = rest;
                 job.retries = [...(job.retries ?? []), { key: item.snapshot.question_key, reviewer: signed.payload.reviewer.name, at: signed.payload.at }].slice(-200);
+                await saveJob(stateDir, job);
+            },
+        },
+        specification: {
+            pictures: async (item) => (await specificationHash(item.snapshot.pdf)) === item.snapshot.sha256 ? [(await cropPdf(item.snapshot.pdf, 1, { left: 0, top: 0, right: 1, bottom: 1 })).png] : [],
+            apply: async (item, signed) => {
+                const job = await findJob(stateDir, item.job_code);
+                if ((await specificationHash(item.snapshot.pdf)) !== item.snapshot.sha256) throw new UserFacingError("the specification PDF changed since");
+                job.official_source = by(signed);
                 await saveJob(stateDir, job);
             },
         },

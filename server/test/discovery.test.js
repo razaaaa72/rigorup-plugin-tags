@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -23,6 +23,8 @@ test("the shipped CLI starts and discovers the workflow tools over stdio", async
     assert.equal(client.getServerVersion()?.version, "0.16.0");
     const { tools } = await client.listTools();
     const names = new Set(tools.map((t) => t.name));
+    // The list the validation script compares an installation with.
+    assert.deepEqual([...names].sort(), JSON.parse(readFileSync(new URL("../scripts/expected-tools.json", import.meta.url), "utf8")));
     for (const name of ["whoami", "find_course", "save_questions", "save_question_trees", "create_tests",
       "create_diagnostic_test", "workflow_guide", "rigorup_readiness", "job_status", "recover_paper_job",
       "generate_reference_picture","import_picture_candidate","review_picture_candidate","upload_picture_candidate",

@@ -302,7 +302,7 @@ const savedLetter = (position) => String.fromCharCode(65 + position);
  * What the AI sees in the explanation check: the question as saved, with its options under A, B, C…, its key, its
  * explanation, and its reference with the text of the reference page (pageText: null when it cannot be read).
  */
-export function explanationSheet(tree, number, { pictureLines = [], point = null, ref = null, pageText = null } = {}) {
+export function explanationSheet(tree, number, { pictureLines = [], point = null, ref = null, pageText = null, compare = [] } = {}) {
     const options = optionsOf(tree);
     const key = [...new Set((Array.isArray(tree.correct_answers) ? tree.correct_answers : []).map(Number))].sort((a, b) => a - b);
     const lines = [`Review ${number}. ${tree.title?.trim() || "(no title)"}`];
@@ -323,6 +323,8 @@ export function explanationSheet(tree, number, { pictureLines = [], point = null
     }
     else
         lines.push("Reference: none (a new question that mirrors no reference question).");
+    if (compare.length)
+        lines.push("Earlier questions of this job to compare it with:", ...compare.map((c) => `- ${c.key}: ${c.content.replace(/\s+/g, " ").slice(0, 260)}${c.answer ? ` (answer: ${c.answer.slice(0, 80)})` : ""}`));
     return lines.join("\n");
 }
 

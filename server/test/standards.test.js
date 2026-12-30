@@ -447,7 +447,7 @@ test("fix_question checks what it changes, and a fix voids the question's review
     const rv = /review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1];
     const id = [...stored.keys()][0];
     await reviewAll(client, rv, stored);
-    assert.ok((await call(client, "check_explanations", { review_code: rv, checks: [{ number: 1, explanation: "consistent", reference: "similar" }] })).ok);
+    assert.ok((await call(client, "check_explanations", { review_code: rv, checks: [{ number: 1, explanation: "consistent", reference: "similar", same_as: [] }] })).ok);
     assert.match((await call(client, "review_questions", { review_code: rv })).text, /is finished: nothing is left to check/);
 
     const newline = await call(client, "fix_question", { question: id, if_updated_at: "x", parts: [{ id, content: "Which gas?\\nChoose one." }] });
@@ -540,16 +540,16 @@ test("after the answers, the review shows each key, explanation and reference pa
     assert.match(sheet.text, new RegExp(referenceWords(1)));
     assert.match(sheet.text, /How to approach:/);
 
-    const missingNote = await call(client, "check_explanations", { review_code: rv, checks: [{ number: 1, explanation: "inconsistent", reference: "similar" }] });
+    const missingNote = await call(client, "check_explanations", { review_code: rv, checks: [{ number: 1, explanation: "inconsistent", reference: "similar", same_as: [] }] });
     assert.equal(missingNote.ok, false);
     assert.match(missingNote.text, /note/);
-    const noneButHasRef = await call(client, "check_explanations", { review_code: rv, checks: [{ number: 1, explanation: "consistent", reference: "none" }] });
+    const noneButHasRef = await call(client, "check_explanations", { review_code: rv, checks: [{ number: 1, explanation: "consistent", reference: "none", same_as: [] }] });
     assert.equal(noneButHasRef.ok, false);
     assert.match(noneButHasRef.text, /has a reference/);
 
     const checks = await call(client, "check_explanations", { review_code: rv, checks: [
-        { number: 1, explanation: "consistent", reference: "similar" },
-        { number: 2, explanation: "consistent", reference: "not_similar", note: "The reference asks about rates; this question asks about a gas." },
+        { number: 1, explanation: "consistent", reference: "similar", same_as: [] },
+        { number: 2, explanation: "consistent", reference: "not_similar", same_as: [], note: "The reference asks about rates; this question asks about a gas." },
     ] });
     assert.ok(checks.ok, checks.text);
     assert.match(checks.text, /Review 2.*not similar/);
@@ -572,7 +572,7 @@ test("removing an image invalidates the old review and the job's image count", a
     const rv = /review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1];
     const set = /"(qs-[0-9a-f]{6})"/.exec(saved.text)[1];
     await reviewAll(client, rv, stored);
-    const checks = [1, 2].map((number) => ({ number, explanation: "consistent", reference: "similar" }));
+    const checks = [1, 2].map((number) => ({ number, explanation: "consistent", reference: "similar", same_as: [] }));
     assert.ok((await call(client, "check_explanations", { review_code: rv, checks })).ok);
     const [id, question] = [...stored.entries()][0];
     delete question.image_url;
@@ -618,7 +618,7 @@ test("focused tests are not made while the job is incomplete", async () => {
     const rv = /review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1];
     const set = /"(qs-[0-9a-f]{6})"/.exec(saved.text)[1];
     await reviewAll(client, rv, stored);
-    await call(client, "check_explanations", { review_code: rv, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar" })) });
+    await call(client, "check_explanations", { review_code: rv, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar", same_as: [] })) });
     const made = await call(client, "create_tests", { course: COURSE, set_codes: [set] });
     assert.equal(made.ok, false);
     assert.match(made.text, /job jb-[0-9a-f]{6} is not complete: 3 of 4 saved/);

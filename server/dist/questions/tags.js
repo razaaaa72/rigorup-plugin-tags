@@ -96,13 +96,20 @@ const SEPARATOR = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
 /** True when the text has a Markdown table: a row starting with | directly above a | --- | line. */
 export function hasMarkdownTable(text) {
     const lines = String(text ?? "").split(/\r?\n/);
-    return lines.some((line, i) => i > 0 && line.includes("-") && SEPARATOR.test(line) && lines[i - 1].trim().startsWith("|"));
+    return lines.some((line, i) => i > 0 && isTableRule(lines, i));
 }
+/** Is line i the | --- | line of a table? The dashboard also shows a table whose rows have no pipe at the ends. */
+export const isTableRule = (lines, i) => i > 0 && lines[i].includes("-") && SEPARATOR.test(lines[i])
+    && (lines[i - 1].trim().startsWith("|") || (lines[i].includes("|") && /[^\\]\|/.test(lines[i - 1])));
+/** A table written as a KaTeX array: columns parted by lines, and a line under a row. A matrix or a sum has not both. */
+const hasArrayTable = (text) => /\\begin\{array\}\s*\{[^{}]*[lcr]\s*\|+\s*[lcr][^{}]*\}[\s\S]*?\\hline[\s\S]*?\\end\{array\}/.test(String(text ?? ""));
+/** True when a student sees a table in the text, however it is written. */
+export const showsTable = (text) => hasMarkdownTable(text) || hasArrayTable(text);
 /** Tags for a question written from a resource PDF, or from a past paper (then paperDetails are its four details). */
 export function generatedTags(row, subModuleTitle, paperDetails = []) {
     const tags = subModuleTags(subModuleTitle);
     const options = Array.isArray(row.answer_options) ? row.answer_options.map((o) => (typeof o === "string" ? o : o?.text)) : [];
-    if ([row.content, ...options].some(hasMarkdownTable))
+    if ([row.content, ...options].some(showsTable))
         tags.push(TABLE_TAG, TABLE_BASED_TAG);
     if (typeof row.image_url === "string" && row.image_url.trim())
         tags.push(IMAGE_TAG, IMAGE_BASED_TAG);

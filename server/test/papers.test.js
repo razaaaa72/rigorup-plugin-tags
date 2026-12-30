@@ -809,7 +809,7 @@ test("a legacy saved MCQ with a malformed explanation is reported, and its paper
     stored.get(id).explanation = "Step 1: Recall the definition. Step 2: Match the definition to the options. Therefore, the correct answer is Stratified sampling.";
     const answered = await call(client, "check_review_answers", { review_code: reviewCode, answers: [{ number: 1, choice: letterAt(optionOrder(id, 4).indexOf(1)), syllabus: "in" }] });
     assert.ok(answered.ok, answered.text);
-    const checked = await call(client, "check_explanations", { review_code: reviewCode, checks: [{ number: 1, explanation: "consistent", reference: "none" }] });
+    const checked = await call(client, "check_explanations", { review_code: reviewCode, checks: [{ number: 1, explanation: "consistent", reference: "none", same_as: [] }] });
     assert.ok(checked.ok, checked.text);
     const made = await call(client, "create_tests", { course: COURSE, set_codes: [setCode, /"(qs-[0-9a-f]{6})"/.exec(second.text)[1]], publish: true });
     assert.equal(made.ok, false, made.text);
@@ -1048,7 +1048,7 @@ for (const mode of ["adapted", "exact"])
         const checked = await call(client, "check_review_answers", { review_code: rv, answers });
         assert.ok(checked.ok, checked.text);
         await call(client, "review_questions", { review_code: rv });
-        const explanations = await call(client, "check_explanations", { review_code: rv, checks: answers.map(({ number }) => ({ number, explanation: "consistent", reference: mode === "exact" ? "none" : "similar" })) });
+        const explanations = await call(client, "check_explanations", { review_code: rv, checks: answers.map(({ number }) => ({ number, explanation: "consistent", reference: mode === "exact" ? "none" : "similar", same_as: [] })) });
         assert.ok(explanations.ok, explanations.text);
         if (input === "legacy") {
             const { writeFileSync } = await import("node:fs");
@@ -1141,7 +1141,7 @@ test("0972/11 recovers four reviewed JSON batches after restart without re-impor
             const sheet = await call(client, "review_questions", { review_code, from });
             assert.ok(sheet.ok, sheet.text);
         }
-        const checks = answers.map(({ number }) => ({ number, explanation: "consistent", reference: "similar" }));
+        const checks = answers.map(({ number }) => ({ number, explanation: "consistent", reference: "similar", same_as: [] }));
         const done = await call(client, "check_explanations", { review_code, checks_json: JSON.stringify(checks) });
         assert.ok(done.ok, done.text);
         assert.match(done.text, /Nothing flagged/);

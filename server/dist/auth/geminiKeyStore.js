@@ -6,7 +6,7 @@ const VALID_KEY = /^[A-Za-z0-9._-]{20,512}$/;
 /** Stores an optional Google API key in the operating system credential manager. */
 export class GeminiKeyStore {
     entry;
-    constructor(config, entry = new AsyncEntry(SERVICE, `${config.env}@${config.apiHost}`)) {
+    constructor(config, entry = new AsyncEntry(SERVICE, config.account ?? `${config.env}@${config.apiHost}`)) {
         this.entry = entry;
     }
     async load() {

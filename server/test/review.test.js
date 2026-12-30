@@ -181,7 +181,7 @@ test("the two-stage review reads rubric.model_answer without invalidating its sa
     assert.doesNotMatch(explanationReview, /\(no explanation saved\)/);
     const checked = await client.callTool({
         name: "check_explanations",
-        arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar" })) },
+        arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar", same_as: [] })) },
     });
     assert.ok(!checked.isError, text(checked));
 });
@@ -201,7 +201,7 @@ test("a completed multiple-choice explanation review can be reopened and reads t
     await client.callTool({ name: "check_review_answers", arguments: { review_code: code, answers } });
     await client.callTool({
         name: "check_explanations",
-        arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar" })) },
+        arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar", same_as: [] })) },
     });
 
     const reopened = await client.callTool({ name: "reopen_explanation_review", arguments: { review_code: code } });
@@ -212,7 +212,7 @@ test("a completed multiple-choice explanation review can be reopened and reads t
     assert.doesNotMatch(sheet, /Review .* is finished/);
     const checked = await client.callTool({
         name: "check_explanations",
-        arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar" })) },
+        arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar", same_as: [] })) },
     });
     assert.ok(!checked.isError, text(checked));
     assert.match(text(checked), /Review finished/);
@@ -228,7 +228,7 @@ test("reopening an explanation review refuses questions changed since their save
     await client.callTool({ name: "check_review_answers", arguments: { review_code: code, answers } });
     await client.callTool({
         name: "check_explanations",
-        arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar" })) },
+        arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar", same_as: [] })) },
     });
     const first = [...stored.values()].find((tree) => tree.type === "multiple_choice");
     first.rubric = { model_answer: "Changed after review" };
@@ -265,7 +265,7 @@ test("check_review_answers compares each answer with the key and flags disagreem
     assert.match(out, /Review 3: Acid rain q3[\s\S]*Two options could be right/);
     assert.match(out, /Answers checked\. Next, the explanation check/);
     // Stage 2: the explanation and reference check; the review then finishes with the stage-1 flags kept.
-    const checks = await client.callTool({ name: "check_explanations", arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar" })) } });
+    const checks = await client.callTool({ name: "check_explanations", arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar", same_as: [] })) } });
     assert.ok(!checks.isError, text(checks));
     assert.match(text(checks), /Review finished\. Flagged: Review 2, Review 3\./);
 });

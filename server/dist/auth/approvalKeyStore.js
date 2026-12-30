@@ -3,7 +3,7 @@ import { AsyncEntry } from "@napi-rs/keyring";
 /** The secret that signs people's decisions on this computer. It is in the operating system's credential store, never in a file. */
 export class ApprovalKeyStore {
     entry;
-    constructor(config, entry = new AsyncEntry("rigorup-mcp-approvals", `${config.env}@${config.apiHost}`)) { this.entry = entry; }
+    constructor(config, entry = new AsyncEntry("rigorup-mcp-approvals", config.account ?? `${config.env}@${config.apiHost}`)) { this.entry = entry; }
     /** null when there is none yet; throws when the store cannot be read, so a passing fault never replaces the key. */
     async load() {
         const key = await this.entry.getPassword();

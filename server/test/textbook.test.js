@@ -142,7 +142,7 @@ test("ten questions: figures only where a question mirrors one, four-way compari
     const sheet = (await call("review_questions", { review_code, from: 1 })).text;
     assert.match(sheet, /send matches/);
     const all = { concept: true, structure: true, difficulty: true, assessment: true };
-    const check = (over = {}) => call("check_explanations", { review_code, checks: Array.from({ length: 10 }, (_, i) => ({ number: i + 1, explanation: "consistent", reference: i >= 1 && i <= 6 ? "similar" : "none", ...(i >= 1 && i <= 6 ? { matches: all } : {}), ...(over[i + 1] ?? {}) })) });
+    const check = (over = {}) => call("check_explanations", { review_code, checks: Array.from({ length: 10 }, (_, i) => ({ number: i + 1, explanation: "consistent", reference: i >= 1 && i <= 6 ? "similar" : "none", same_as: [], ...(i >= 1 && i <= 6 ? { matches: all } : {}), ...(over[i + 1] ?? {}) })) });
     assert.match((await check({ 3: { matches: undefined } })).text, /needs matches/);
     assert.match((await check({ 3: { matches: { ...all, structure: false } } })).text, /send "not_similar"/);
     const passed = await check();

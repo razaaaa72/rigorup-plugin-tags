@@ -213,7 +213,7 @@ test("the review shows the course and each question's syllabus point, and flags 
     assert.match(out, /Syllabus: 2 in, 1 out/);
     assert.match(out, /Review 3: Research method q3[\s\S]*outside the syllabus[\s\S]*demand characteristics/);
     assert.match(out, /Answers checked\. Next, the explanation check/);
-    const checks = await client.callTool({ name: "check_explanations", arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar" })) } });
+    const checks = await client.callTool({ name: "check_explanations", arguments: { review_code: code, checks: [1, 2, 3].map((number) => ({ number, explanation: "consistent", reference: "similar", same_as: [] })) } });
     assert.ok(!checks.isError, text(checks));
     assert.match(text(checks), /Review finished\. Flagged: Review 3\./);
 });

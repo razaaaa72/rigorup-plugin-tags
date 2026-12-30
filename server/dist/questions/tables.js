@@ -1,10 +1,15 @@
-import { hasMarkdownTable } from "./tags.js";
-/** The Markdown tables of a text: runs of lines that start with a pipe. */
+import { isTableRule, showsTable } from "./tags.js";
+/** The Markdown tables of a text: runs of lines that start with a pipe, or that hold one around a | --- | line. */
 function blocks(text) {
     const out = [];
     let current = null;
-    for (const line of String(text ?? "").split(/\r?\n/)) {
-        if (line.trim().startsWith("|")) (current ??= (out.push([]), out.at(-1))).push(line.trim());
+    const lines = String(text ?? "").split(/\r?\n/), bare = new Set();
+    lines.forEach((line, i) => {
+        if (!isTableRule(lines, i) || line.trim().startsWith("|")) return;
+        for (let j = i - 1; j < lines.length && lines[j].includes("|"); j++) bare.add(j);
+    });
+    for (const [i, line] of lines.entries()) {
+        if (line.trim().startsWith("|") || bare.has(i)) (current ??= (out.push([]), out.at(-1))).push(line.trim());
         else current = null;
     }
     return out;
@@ -31,7 +36,7 @@ export function cells(line) {
 const RULE = /^:?-+:?$/;
 /** Why the tables of a text would not show as tables, or show wrong. */
 export function tableProblems(text, where) {
-    const out = [];
+    const out = /<\/?(?:table|tr|td|th)\b[^>]*>/i.test(String(text ?? "")) ? [`${where}: a table is written in HTML, which does not show; use a Markdown table.`] : [];
     for (const rows of blocks(text)) {
         // |a| = 5 and |b| = 3 is a sentence, on one line or several: a table's row is | text | text |.
         if (!RULE.test(cells(rows[1] ?? "x")[0] ?? "") && !rows.every((r) => /^\|\s.*\s\|$/.test(r))) continue;
@@ -53,7 +58,7 @@ function studentTexts(node) {
     const options = Array.isArray(node?.answer_options) ? node.answer_options.map((o) => (typeof o === "string" ? o : o?.text)) : [];
     return [node?.content, ...options, ...(Array.isArray(node?.parts) ? node.parts.flatMap(studentTexts) : [])].filter((t) => typeof t === "string");
 }
-export const questionHasTable = (node, passage = null) => [...studentTexts(node), passage ?? ""].some(hasMarkdownTable);
+export const questionHasTable = (node, passage = null) => [...studentTexts(node), passage ?? ""].some(showsTable);
 export function treeTableProblems(node, where) {
     if (!node || typeof node !== "object") return [];
     const label = typeof node.part_label === "string" && node.part_label.trim() ? `${where} part ${node.part_label.trim()}` : where;

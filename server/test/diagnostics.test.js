@@ -12,6 +12,7 @@ import { createServer } from "../dist/server.js";
 import { diagnosticProblems, diagnosticSetProblems } from "../dist/questions/diagnostics.js";
 import { letterAt, optionOrder } from "../dist/questions/review.js";
 import { explained } from "./helpers/explained.js";
+import { person } from "./helpers/person.js";
 import { writePdf } from "./helpers/pdf.js";
 
 const COURSE = "11111111-1111-4111-8111-111111111111";
@@ -240,7 +241,7 @@ test("20 reviewed questions create one draft diagnostic with correct contract; e
         assert.ok((await call(client, "review_questions", { review_code: code })).ok);
         const answerCheck = await call(client, "check_review_answers", { review_code: code, answers });
         assert.ok(answerCheck.ok, answerCheck.text);
-        assert.ok((await call(client, "check_explanations", { review_code: code, checks: ids.map((_, i) => ({ number: i + 1, explanation: "consistent", reference: "none" })) })).ok);
+        assert.ok((await call(client, "check_explanations", { review_code: code, checks: ids.map((_, i) => ({ number: i + 1, explanation: "consistent", reference: "none", same_as: [] })) })).ok);
         return code;
     };
     const ids = [...stored.keys()];
@@ -250,6 +251,17 @@ test("20 reviewed questions create one draft diagnostic with correct contract; e
     await reviewBatch(first, ids.slice(0, 10));
     assert.match((await call(client, "create_diagnostic_test", { job_code: job })).text, /syllabus coverage/);
     assert.ok((await call(client, "get_diagnostic_blueprint", { job_code: job })).ok);
+    // The assistant's word that a reviewer confirmed the source is not a confirmation: a person signs it.
+    const confirm = { job_code: job, identity: "matches", coverage: "adequate", official_source: "confirmed_by_reviewer", note: "The reviewer confirmed it in chat." };
+    const claimed = await call(client, "check_diagnostic_blueprint", confirm);
+    assert.equal(claimed.ok, false);
+    assert.match(claimed.text, /counts only when a person signs it/);
+    assert.match((await call(client, "quality_report", { job_code: job })).text, /official specification: NOT VERIFIED/);
+    const human = person(ctx);
+    assert.equal((await human.approve((name, args) => call(client, name, args))).status, 200);
+    const signedReport = (await call(client, "quality_report", { job_code: job })).text;
+    assert.match(signedReport, /official specification: YES: .*20 of 20 syllabus points/);
+    assert.match(signedReport, /specification approved by .* on \d{4}-\d\d-\d\d/);
     const coverage = await call(client, "check_diagnostic_blueprint", { job_code: job, identity: "matches", coverage: "adequate",
         official_source: "confirmed_by_reviewer", note: "Reviewed identity and the coverage of all 20 questions against the supplied official syllabus." });
     assert.ok(coverage.ok, coverage.text);
@@ -357,9 +369,11 @@ test("flat JSON payloads support diagnostic blueprint, save and both review stag
     assert.match(malformedChecks.text, /Invalid explanation checks/);
     const explained = await call(client, "check_explanations", {
         review_code: reviewCode, checks: null,
-        checks_json: JSON.stringify(ids.map((_, i) => ({ number: i + 1, explanation: "consistent", reference: "none" }))),
+        checks_json: JSON.stringify(ids.map((_, i) => ({ number: i + 1, explanation: "consistent", reference: "none", same_as: [] }))),
     });
     assert.ok(explained.ok, explained.text);
+    await call(client, "check_diagnostic_blueprint", { job_code: job, identity: "matches", coverage: "adequate", official_source: "confirmed_by_reviewer", note: "Asks a person." });
+    await person(ctx).approve((name, args) => call(client, name, args));
     const coverage = await call(client, "check_diagnostic_blueprint", {
         job_code: job, identity: "matches", coverage: "adequate", official_source: "confirmed_by_reviewer",
         note: "Reviewed identity and coverage against the supplied official syllabus.",
@@ -390,7 +404,7 @@ test("the past paper alone is enough: no specification, uncertain coverage, and 
     const review_code = /review_code "(rv-[0-9a-f]{6})"/.exec(saved.text)[1];
     const ids = [...stored.keys()];
     assert.ok((await call(client, "check_review_answers", { review_code, answers: ids.map((id, i) => ({ number: i + 1, choice: letterAt(optionOrder(id, 4).indexOf(stored.get(id).correct_answers[0])), syllabus: "in" })) })).ok);
-    assert.ok((await call(client, "check_explanations", { review_code, checks: ids.map((_, i) => ({ number: i + 1, explanation: "consistent", reference: "none" })) })).ok);
+    assert.ok((await call(client, "check_explanations", { review_code, checks: ids.map((_, i) => ({ number: i + 1, explanation: "consistent", reference: "none", same_as: [] })) })).ok);
     const coverage = await call(client, "check_diagnostic_blueprint", { job_code: job, identity: "uncertain", coverage: "uncertain", official_source: "unverified", note: "No specification was given." });
     assert.ok(coverage.ok, coverage.text);
     const made = await call(client, "create_diagnostic_test", { job_code: job });

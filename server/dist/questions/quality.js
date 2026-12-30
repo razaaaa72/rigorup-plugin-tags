@@ -74,6 +74,10 @@ export function reasoningFlags(row, who) {
     const steps = sections(questionExplanation(row).split(/\r?\n/).map(plainLine).filter((l) => l && !/^therefore\b/i.test(l))).filter((p) => p.step !== null);
     const said = steps.map((s) => s.text).join(" ").replace(/[\s,{}\\$]/g, "");
     const out = [];
+    const plain = steps.map((s) => clean(s.text));
+    if (plain.some((t, i) => t && plain.indexOf(t) !== i)) out.push(`${who}: two steps say the same; each step must move the reasoning on.`);
+    if (steps.length && steps.every((s) => s.text.split(/\s+/).filter(Boolean).length < 5)) out.push(`${who}: no step explains anything; say what is done in each one and why.`);
+    if (row.difficulty === "hard" && steps.length === 1) out.push(`${who}: a hard question is explained in a single step; show the stages of the reasoning.`);
     for (const i of [...new Set(row.correct_answers ?? [])]) {
         const number = /^\s*\$?\s*(-?\d[\d,]*(?:\.\d+)?)/.exec(String(row.answer_options?.[i]?.text ?? ""))?.[1]?.replace(/,/g, "");
         if (number && !said.includes(number)) out.push(`${who}: the steps never reach the correct option's value (${number}); show how it is obtained.`);
@@ -235,8 +239,10 @@ export function literalNewlineProblems(text, where) {
     }
     return [];
 }
-function mathStyleProblems(expression, where) {
+function mathStyleProblems(whole, where) {
     const out = [];
+    // Words and units inside \text{...} are not maths: "km/h" there is no fraction.
+    const expression = whole.replace(/\\(?:text|textrm|textit|textbf|mathrm)\s*\{[^{}]*\}/g, "\\text{}");
     if (/[A-Za-z0-9})][\^_]\s*(?!\{)(?:[A-Za-z0-9]|\\[A-Za-z]+)/.test(expression))
         out.push(`${where}: put every exponent and subscript in curly braces, for example $x^{2}$ or $H_{2}O$.`);
     if (/[A-Za-z0-9})]\s*\/\s*(?:[A-Za-z0-9({\\])/.test(expression))
@@ -333,10 +339,14 @@ export function mathsProblems(text, where) {
         /\b\d+(?:\.\d+)?\s*[A-Za-z](?![\p{L}\p{N}])/u,
         /(?<![\p{L}\p{N}])(?:\d+(?:\.\d+)?|[A-Za-z](?![\p{L}\p{N}]))\s+-\s+(?:\d+(?:\.\d+)?|[A-Za-z](?![\p{L}\p{N}]))/u,
         /\b\d+(?:\.\d+)?-\d+(?:\.\d+)?(?=$|[.,;:!?)]|\s*(?:=|equals\b|gives\b))/i,
-        /\b\d+(?:\.\d+)?\s*%/,
+        /\b\d+(?:\.\d+)?\s*\\?%/,
         /\b(?:H\d+O|H2O|CO2|O2|N2|Cl2|NaCl)\b/i,
     ];
-    if (rawMathPatterns.some((re) => re.test(outsideMath)))
+    // "2025/26" is a year and "24/7" a phrase, not a fraction.
+    const words = outsideMath.replace(/(?<![\d/])((?:19|20)\d\d)\/(\d{4}|\d\d)(?![\d/])/g, (all, from, to) => (Number(to) % 100 === (Number(from) + 1) % 100 ? " " : all)).replace(/(?<![\d/])24\/7(?![\d/])/g, " ");
+    if (/[\u00BC-\u00BE\u2150-\u215E]/.test(words))
+        out.push(`${where}: write a fraction as $\\frac{1}{2}$, not with a single character such as ½.`);
+    if (rawMathPatterns.some((re) => re.test(words)))
         out.push(`${where}: a mathematical expression is outside $...$. Wrap the complete expression in one pair of single dollar signs.`);
     return out;
 }
@@ -474,17 +484,34 @@ export function duplicateProblems(rows, keyOf, earlier = []) {
  */
 export function similarQuestions(rows, keyOf, earlier = []) {
     const answer = (row) => clean((row.correct_answers ?? []).map((i) => row.answer_options?.[i]?.text ?? "").join(" | "));
-    const seen = earlier.map((e) => ({ key: e.key, words: wordsOf(e.content), answer: e.answer ?? null }));
+    // A table two questions share is not their wording. The same options in any order, for the same point and answer, are.
+    const stem = (text) => wordsOf(String(text ?? "").split(/\r?\n/).filter((l) => !l.includes("|")).join("\n"));
+    const choices = (text) => String(text ?? "").split(" | ").slice(1).sort().join(" | ");
+    const seen = earlier.map((e) => ({ key: e.key, words: wordsOf(e.content), stem: stem(e.content), choices: choices(e.text), point: pointOf(e.point), answer: e.answer ?? null }));
     const out = [];
     rows.forEach((row, i) => {
-        const me = { key: keyOf(row, i), words: wordsOf(row.content), answer: answer(row) };
-        const twin = seen.find((o) => o.key !== me.key && o.answer && o.answer === me.answer && similarity(o.words, me.words) >= SIMILAR);
+        const me = { key: keyOf(row, i), words: wordsOf(row.content), stem: stem(row.content), choices: choices(normalised(row)), point: pointOf(row.syllabus_point), answer: answer(row) };
+        const twin = seen.find((o) => o.key !== me.key && (
+            (o.answer && o.answer === me.answer && (similarity(o.words, me.words) >= SIMILAR || (me.point && o.point === me.point && me.choices && o.choices === me.choices)))
+            || similarity(o.stem, me.stem) >= NEAR_DUPLICATE));
         if (twin) out.push({ key: me.key, with: twin.key });
         seen.push(me);
     });
     return out;
 }
 const SIMILAR = 0.5;
+/**
+ * The earlier questions of the job a reviewer should read beside this one: the same syllabus point, the same answer or
+ * shared wording. Words cannot show that two questions ask the same thing; a reader can.
+ */
+export function comparisonsFor(saved, key, limit = 4) {
+    const entries = Object.entries(saved ?? {}).filter(([, q]) => q.fp), at = entries.findIndex(([k]) => k === key);
+    if (at < 1) return [];
+    const me = entries[at][1].fp, words = wordsOf(me.content);
+    return entries.slice(0, at).map(([k, { fp }]) => ({ key: k, content: fp.content, answer: fp.answer,
+        score: (me.point && pointOf(fp.point) === pointOf(me.point) ? 2 : 0) + (me.answer && fp.answer === me.answer ? 2 : 0) + similarity(words, wordsOf(fp.content)) * 3 }))
+        .filter((c) => c.score >= 1).sort((a, b) => b.score - a.score).slice(0, limit);
+}
 const percent = (part, whole) => (whole ? Math.round((part / whole) * 100) : 0);
 /** "This save: 10 new questions: 3 easy, 3 medium, 4 hard; 1 picture; 1 table; 7 with a verified reference." */
 export function distributionLine(rows, verified = () => false) {

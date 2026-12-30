@@ -9,7 +9,9 @@ import { MAX_REPAIRS } from "./repair.js";
 import { questionVersion } from "./review.js";
 import { findSource } from "./sources.js";
 import { treeTableProblems } from "./tables.js";
-import { ask } from "../approval/queue.js";
+import { ask, itemsOf } from "../approval/queue.js";
+import { verified } from "../approval/signing.js";
+import { officialSource } from "../approval/specification.js";
 import { ASK_NEXT } from "../approval/tools.js";
 /**
  * What is proven about a job, from records only: the stored questions as they are now, the reviews of those versions,
@@ -89,13 +91,20 @@ export async function qualityReport(ctx, { job, progress, trees, version, provid
     const errors = [...(job.textbook && !job.textbook.sections.length ? ["the textbook's sections were not recorded (record_textbook_sections)"] : []), ...(enforced(job) && job.exam_image_count?.needs_review ? ["the exam PDF's picture questions were not counted page by page (record_exam_image_count)"] : []), ...(plan?.missing ?? []), ...(gate ? gateLines(gate) : []), ...Object.values(ledgers).flatMap((l) => [...l.explanation, ...l.maths, ...l.tables, ...l.tags, ...l.topic]),
         ...flags.map((f) => `${f.key}: may repeat ${f.with}.`), ...stuckKeys(job).map((k) => `${k}: refused ${job.attempts[k].count} times; last: ${job.attempts[k].last[0] ?? "see the save"}`)];
     const people = figuresOf(job).flatMap((f) => [f.review, f.waived].filter(Boolean).map((r) => `${f.id}: ${r.decision} by ${r.reviewer}`));
-    const official = job.syllabus_pdf ? `a specification PDF was supplied (${job.syllabus_pdf}); see the diagnostic blueprint for what was matched` : "NO: no official specification was supplied, so nothing here was checked against one";
+    // Only what a person signed: pictures approved or refused, second tries, paid requests, the specification.
+    for (const item of await itemsOf(ctx.config.stateDir, { job_code: job.code })) {
+        const signed = ["figure", "exclusion"].includes(item.kind) ? null : await verified(ctx.config.stateDir, item.decision?.signed, item.kind);
+        if (signed) people.push(`${item.snapshot.question_key ?? item.kind}: ${item.kind.replace("_", " ")} ${signed.decision === "approve" ? "approved" : "refused"} by ${signed.reviewer.name} on ${signed.at.slice(0, 10)}`);
+    }
+    const source = await officialSource(ctx.config.stateDir, job), points = Object.values(job.blueprint?.questions ?? {}), found = points.filter((q) => q.verified).length;
+    const compared = Object.values(job.compared ?? {}).reduce((n, c) => n + c.with.length, 0);
+    const official = job.syllabus_pdf ? `${source && found === points.length && found ? "YES" : "NOT VERIFIED"}: the specification PDF ${job.syllabus_pdf} was used; the server found the cited words of ${found} of ${points.length} syllabus points in it; ${source ? `${source.reviewer} confirmed on ${source.at.slice(0, 10)} that it is the official one` : "no person has confirmed that it is the official one"}` : "NO: the server was given no official specification for this job, so it checked nothing against one. Any syllabus verdict is the reviewing model's own";
     const data = { plugin_version: version, job_code: job.code, started_version: job.started_version ?? job.plugin_version, course: progress.course_name, workflow: job.kind, mode: job.mode ?? null,
         model: model ?? "not known to the server", image_provider: provider ?? "chosen by the host", expected_questions: progress.expected_question_count, saved_questions: progress.saved_count, textbook: job.textbook ?? null, reviewed_questions: progress.reviewed_count,
         flagged_questions: progress.flagged_count, verified_references: refs, checks: Object.fromEntries(["explanation", "maths", "tables", "tags", "topic"].map((f) => [f, { passed: clean(f), of: total }])),
         image_enforcement: gate ? "ON" : enforced(job) ? "NOT_APPLICABLE" : "LEGACY_JOB_NOT_VERIFIED", image_coverage: categories, inventory_complete: gate?.inventory_complete ?? null,
-        pages_checked_by_eye_only: gate?.by_eye_only ?? [], regions_left_out: left.map(({ region, page, reason, reviewer }) => ({ region, page, reason, reviewer })), source_tables: tables.map((f) => f.id), corrections: job.repairs ?? [], human_decisions: people, pending_review: Object.entries(job.pending_review ?? {}).filter(([key]) => ledgers[key]?.explanation.length).map(([key, p]) => ({ key, question_id: p.id, why: p.why })), unresolved: errors.slice(0, 200), to_check: Object.values(ledgers).flatMap((l) => l.reasoning),
-        official_specification_verified: Boolean(job.syllabus_pdf && job.blueprint?.review?.official_source === "confirmed_by_reviewer"), backend_status: progress.status, quality_status: status, tests: progress.tests };
+        pages_checked_by_eye_only: gate?.by_eye_only ?? [], regions_left_out: left.map(({ region, page, reason, reviewer }) => ({ region, page, reason, reviewer })), source_tables: tables.map((f) => f.id), corrections: job.repairs ?? [], pairs_compared_for_meaning: compared, human_decisions: people, pending_review: Object.entries(job.pending_review ?? {}).filter(([key]) => ledgers[key]?.explanation.length).map(([key, p]) => ({ key, question_id: p.id, why: p.why })), unresolved: errors.slice(0, 200), to_check: Object.values(ledgers).flatMap((l) => l.reasoning),
+        official_specification_verified: Boolean(source && found && found === points.length), backend_status: progress.status, quality_status: status, tests: progress.tests };
     const text = [`# Quality report: job ${job.code}`, `RigorUp plugin ${version}. ${job.kind}${job.mode ? ` (${job.mode})` : ""}, ${progress.course_name ?? job.course_id}. Model: ${data.model}. Picture provider: ${data.image_provider}.`,
         `Questions: ${tick(progress.saved_count, progress.expected_question_count ?? "?")} saved, ${progress.reviewed_count} reviewed, ${progress.flagged_count} flagged.`,
         `Explanations in the template: ${tick(clean("explanation"), total)}. Maths renders: ${tick(clean("maths"), total)}. Tables: ${tick(clean("tables"), total)}. Tags: ${tick(clean("tags"), total)}. Micro-modules: ${tick(clean("topic"), total)}. Verified references: ${tick(refs, total)}.`,
@@ -108,6 +117,7 @@ export async function qualityReport(ctx, { job, progress, trees, version, provid
         ...(left.length ? [`Regions of the source left out: ${left.map((e) => `${e.region} ${e.reason}${e.reviewer ? ` (${e.reviewer})` : ""}`).join(", ")}.`] : []),
         ...(tables.length ? [`Source tables, covered by the job's table questions: ${tables.map((f) => `${f.id} (question ${f.question})`).join(", ")}.`] : []),
         ...(progress.focused_tests_not_planned?.length && plan ? [`Focused tests this job is too small for: ${progress.focused_tests_not_planned.join(", ")} (${job.plan.easy} easy, ${job.plan.medium} medium, ${job.plan.hard} hard questions planned).`] : []),
+        ...(compared ? [`Compared for meaning: ${compared} pairs of questions on the same point or answer, by the reviewing model.`] : []),
         ...(data.corrections.length ? ["", `Repaired by the server: ${data.corrections.length} places (${data.corrections.slice(0, 12).join("; ")}).`] : []),
         ...(people.length ? ["", "Decisions by people:", ...people.map((p) => `- ${p}`)] : []),
         ...(data.to_check.length ? ["", "Worth a look:", ...data.to_check.slice(0, 20).map((p) => `- ${p}`)] : []),

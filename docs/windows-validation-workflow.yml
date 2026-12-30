@@ -1,0 +1,22 @@
+# NOT ACTIVE. GitHub runs only files in .github/workflows. To use it, copy it there on a branch and push, which needs the
+# owner's approval. It runs the validation script on a clean Windows computer; Antigravity is not there, so the checks that
+# install with agy are left out and still have to be done on an intern's computer. It uses no secret and writes nothing.
+name: Windows validation
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node server/scripts/validate-install.js --without-agy --report report
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-validation
+          path: report

@@ -201,7 +201,7 @@ export async function review(call, saved, { wrong = [], checks = null } = {}) {
         if (!r.ok) throw new Error(r.text);
     }
     if (checks) return checks(review_code);
-    const r = await call("check_explanations", { review_code, checks: Array.from({ length: count }, (_, i) => ({ number: i + 1, explanation: "consistent", reference: "similar" })) });
+    const r = await call("check_explanations", { review_code, checks: Array.from({ length: count }, (_, i) => ({ number: i + 1, explanation: "consistent", reference: "similar", same_as: [] })) });
     if (!r.ok) throw new Error(r.text);
     return /"(qs-[0-9a-f]{6})"/.exec(saved.text)[1];
 }

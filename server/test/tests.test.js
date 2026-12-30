@@ -203,7 +203,7 @@ async function saveAndReview(client, args, { wrong = [] } = {}) {
         assert.ok(!checked.isError, text(checked));
     }
     // Stage 2: every explanation consistent and every question like its reference (each has one).
-    const checks = Array.from({ length: count }, (_, i) => ({ number: i + 1, explanation: "consistent", reference: "similar" }));
+    const checks = Array.from({ length: count }, (_, i) => ({ number: i + 1, explanation: "consistent", reference: "similar", same_as: [] }));
     const explained = await client.callTool({ name: "check_explanations", arguments: { review_code: rv, checks } });
     assert.ok(!explained.isError, text(explained));
     return code;
