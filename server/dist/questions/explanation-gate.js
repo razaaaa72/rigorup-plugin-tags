@@ -40,18 +40,18 @@ export async function assertExplanations(ctx, trees) {
         if (!jobs.has(found.code)) jobs.set(found.code, found);
         return jobs.get(found.code);
     };
-    const changed = new Set();
+    const changed = new Set(), marked = new Set();
     for (const tree of trees) {
         const job = await jobFor(tree.id), key = job && Object.entries(job.saved).find(([, q]) => q.id === tree.id)?.[0];
         if (!key) continue;
         const problems = bad.find((b) => b.tree.id === tree.id)?.problems;
-        if (problems) { job.pending_review = { ...job.pending_review, [key]: { id: tree.id, why: "explanation_format", problems: problems.slice(0, 5), at: new Date().toISOString() } }; changed.add(job); }
+        if (problems) { job.pending_review = { ...job.pending_review, [key]: { id: tree.id, why: "explanation_format", problems: problems.slice(0, 5), at: new Date().toISOString() } }; changed.add(job); marked.add(tree.id); }
         else if (job.pending_review?.[key]) { const { [key]: _, ...rest } = job.pending_review; job.pending_review = rest; changed.add(job); }
     }
     for (const job of changed) await saveJob(ctx.config.stateDir, job);
     if (!bad.length) return;
-    const questions = bad.map(({ tree, problems }) => ({ question_id: tree.id, title: tree.title ?? null, status: "PENDING_REVIEW", layout_only: layoutRepairs(tree).complete, problems: problems.slice(0, 5) }));
-    throw new ExplanationError(`Nothing made, not even a draft. ${bad.length} question${bad.length === 1 ? " has an explanation that fails" : "s have explanations that fail"} the required format. The saved questions were not changed; they are marked as pending review.\n` +
+    const questions = bad.map(({ tree, problems }) => ({ question_id: tree.id, title: tree.title ?? null, status: marked.has(tree.id) ? "PENDING_REVIEW" : "LISTED_ONLY", layout_only: layoutRepairs(tree).complete, problems: problems.slice(0, 5) }));
+    throw new ExplanationError(`Nothing made, not even a draft. ${bad.length} question${bad.length === 1 ? " has an explanation that fails" : "s have explanations that fail"} the required format. The saved questions were not changed. ${marked.size === bad.length ? "They are marked as pending review in their job." : marked.size ? `${marked.size} are marked as pending review in their job; the others belong to no job on this computer and are only listed here.` : "They belong to no job on this computer, so they are only listed here."}\n` +
         questions.slice(0, 40).map((q) => `- [${q.question_id}] ${q.problems[0]}${q.problems.length > 1 ? ` (and ${q.problems.length - 1} more)` : ""} ${q.layout_only ? "Only its layout is wrong: fix_question with repair_layout true." : "Its content must be written: fix_question with a new explanation."}`).join("\n") +
         "\nFor questions of this job, correct each one (get_question, fix_question), review it again, then call this tool again. For questions the reviewer did not ask to change, show the list and wait for their answer. If one cannot be corrected, leave it pending and say so.",
         { code: "EXPLANATION_FORMAT_FAILED", questions: questions.slice(0, 100), recoverable: true });

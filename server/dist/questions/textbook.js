@@ -123,17 +123,21 @@ export function searchPages(pages, title, terms = []) {
 }
 /** The numbered questions and worked examples that begin on a page: {i, kind, number}. */
 const START = /^(?:(worked\s+example|example|question|q|problem|exercise|activity)\s*\.?\s*)?(\d{1,3}(?:\.\d{1,3})*)\s*(?:[.):]\s*|\s+|(?=\([a-z])|$)(?=["'‘“]?\(?\p{L}|$)/iu;
+/** "1 5x + 3 = 18": an item of a maths exercise, with no words of its own. It counts only beside its neighbours in number. */
+const TERSE = /^(\d{1,3}(?:\.\d{1,3})*)\s*[.):]?\s+(?!.*\p{L}{4})(?=.*(?:[=+×÷√^<>−]|\d\s*\p{Ll}|\p{L}\s*[-/]))\S/u;
 const kindOf = (word) => (/example/i.test(word ?? "") ? "example" : /exercise|activity/i.test(word ?? "") ? "heading" : "question");
 const clean = (number) => String(number).split(".").map((n) => n.replace(/^0+(?=\d)/, "")).join(".");
 function starts(lines) {
     const out = [];
     for (const [i, raw] of lines.entries()) {
-        const line = bare(raw), m = START.exec(line);
+        const line = bare(raw), m = START.exec(line), item = TERSE.exec(line);
         // "7 MOMENTUM AND IMPULSE" is a heading or the head of a page, not question 7.
         if (m && (kindOf(m[1]) !== "question" || /\p{Ll}{2}/u.test(line) || !/\p{L}/u.test(line))) out.push({ i, kind: kindOf(m[1]), number: clean(m[2]) });
+        else if (item) out.push({ i, kind: "question", number: clean(item[1]), terse: true });
         else if (EXERCISE.test(line) && line.length <= 70) out.push({ i, kind: "heading", number: "" });
     }
-    return out;
+    const last = (s) => Number(s?.kind === "question" ? s.number.split(".").at(-1) : NaN);
+    return out.filter((s, at) => !s.terse || last(out[at + 1]) === last(s) + 1 || last(out[at - 1]) === last(s) - 1);
 }
 /** The printed text of the question or example a reference names, when the quote stands in exactly one of that name on the page. */
 export function printedQuestion(text, question, quote) {
@@ -144,7 +148,7 @@ export function printedQuestion(text, question, quote) {
         .filter((block) => words && ` ${comparable(block)} `.includes(` ${words} `));
     return blocks.length === 1 ? blocks[0] : null;
 }
-const associate = (text, question, quote) => Boolean(printedQuestion(text, question, quote)) || referenceAssociation(text, question, quote);
+const associate = (text, question, quote) => Boolean(printedQuestion(text, question, quote));
 const sectionsOf = (job) => job?.textbook?.sections ?? [];
 const sectionAt = (job, page) => sectionsOf(job).filter((s) => page >= s.from_page && page <= s.to_page);
 const pagesText = (job) => sectionsOf(job).map((s) => `${s.kind} "${s.title}" pages ${s.from_page}–${s.to_page}`).join("; ");
@@ -159,33 +163,42 @@ export function referenceOptions(job) {
     return { associate, refuse: ({ page }) => (sectionAt(job, page).length ? null : `page ${page} is outside the sections recorded for "${job.textbook.sub_module.title}" (${pagesText(job) || "none yet"}). Mirror a question or worked example of those pages, or record the section first with record_textbook_sections.`) };
 }
 const RUN = 12;
-/** Why a new question is only the printed one again: the same wording, or the same with other numbers. */
-export async function copiedFrom(row, ref) {
-    const text = await pageText(ref.pdf, ref.page).catch(() => "");
-    const block = printedQuestion(text, ref.question, ref.quote);
-    if (!block) return null;
+/** Every printed question and worked example of the job's examples and exercises: a copy is a copy whichever one is named. */
+async function printedBlocks(job) {
+    const texts = await Promise.all((figurePages(job) ?? []).map((page) => pageText(job.textbook.pdf, page).catch(() => "")));
+    return texts.flatMap((text) => {
+        const lines = text.split(/\r?\n/), all = starts(lines);
+        return all.flatMap((s, at) => (s.kind === "heading" ? [] : [lines.slice(s.i, all[at + 1]?.i ?? lines.length).join("\n")]));
+    });
+}
+/** Why a new question is only a printed one again: the same wording, or the same with other numbers. */
+export function copiedFrom(row, block) {
     const own = block.split(/\r?\n/), letter = (l, x) => new RegExp(`^\\W*${x}(?:[.)]\\s*|\\s+)\\S`).test(l);
     // "A ball …" opens a sentence; it is option A only when an option B follows.
     const option = own.findIndex((l, i) => i > 0 && letter(l, "A") && own.slice(i + 1).some((n) => letter(n, "B"))), stem = own.slice(0, option < 0 ? own.length : option).join(" ");
     // Numbers, units and formulas are left out: a question is not new because only they changed.
     const wording = (t) => String(t ?? "").replace(/\$[^$]*\$/g, " ").replace(/\d[\d.,]*\s*(?:[%°]|[a-zµΩ]{1,3}(?:\s*\/\s*[a-z]{1,3}|[²³])?(?![a-z]))?/gi, " ").replace(/^\s*(?:worked\s+)?example\b/i, " ");
-    if (contentSimilarity(wording(row.content), wording(stem)) >= 0.75)
+    // "Solve the equation" is no one's wording: so few words are a copy only with the same values.
+    const words = (t) => comparable(wording(t)).split(" ").filter((w) => w.length > 1).length, bareStem = stem.replace(/^\W*(?:(?:worked\s+)?example|question|q)?\s*[\d.]+[.):]?\s*/i, "");
+    const squeezed = (t) => String(t ?? "").replace(/[\s$\\{}]/g, "").toLowerCase();
+    if (words(stem) < 6 ? squeezed(bareStem).length > 3 && squeezed(row.content).includes(squeezed(bareStem)) : contentSimilarity(wording(row.content), wording(stem)) >= 0.75)
         return "it is the textbook's own question with little more than its numbers or a few words changed. Keep the concept, structure, difficulty and way of assessing, and write a new situation, wording and data.";
     const mine = comparable(row.content).split(" "), printed = ` ${comparable(block)} `;
     for (let i = 0; i + RUN <= mine.length; i++)
         if (printed.includes(` ${mine.slice(i, i + RUN).join(" ")} `)) return `it repeats ${RUN} or more words in a row from the textbook ("${mine.slice(i, i + RUN).join(" ")}"). Write it in new words.`;
     return null;
 }
-/** Why rows do not belong in a textbook job, before they are saved. refs: key -> {ref}. */
-export async function textbookProblems(job, rows, keys, refs) {
+/** Why rows do not belong in a textbook job, before they are saved. */
+export async function textbookProblems(job, rows, keys) {
     if (!job?.textbook) return [];
     const { sub_module } = job.textbook, out = [];
     if (!sectionsOf(job).length)
         throw new UserFacingError(`Nothing saved. Record the textbook's sections for "${sub_module.title}" first: search_textbook, read their pages with read_pdf, then record_textbook_sections.`);
+    const blocks = await printedBlocks(job);
     for (const [i, row] of rows.entries()) {
         if (String(row.sub_module_id ?? "").toLowerCase() !== sub_module.id.toLowerCase())
             out.push(`${keys[i]}: this job is only for the sub-module "${sub_module.title}" (sub_module_id ${sub_module.id}). Replace the question with one of that sub-module.`);
-        const ref = refs?.get(keys[i])?.ref, copied = ref ? await copiedFrom(row, ref) : null;
+        const copied = blocks.map((b) => copiedFrom(row, b)).find(Boolean);
         if (copied) out.push(`${keys[i]}: ${copied}`);
     }
     return out;
@@ -218,7 +231,9 @@ async function checkSection(source, pages, sub, section) {
     if (texts[0].trim() && !` ${comparable(texts[0])} `.includes(` ${comparable(title)} `)) return { problem: `${who}: its title is not printed on page ${from}. Give the heading as printed there.` };
     const lines = text.split(/\r?\n/), found = starts(lines);
     // A numbered line is a question when something is asked: a chapter's numbered heading asks nothing.
-    const asks = (s, i) => ASKS.test(lines.slice(s.i, found[i + 1]?.i ?? lines.length).join(" "));
+    // "Solve these equations." printed once above a list asks for every bare item of it.
+    const led = (i) => { while (found[i - 1]?.terse) i--; return found[i].terse && ASKS.test(lines.slice(Math.max(0, found[i].i - 6), found[i].i).join(" ")); };
+    const asks = (s, i) => ASKS.test(lines.slice(s.i, found[i + 1]?.i ?? lines.length).join(" ")) || led(i);
     const questions = found.filter((s, i) => (kind === "examples" ? s.kind === "example" : s.kind === "question" && asks(s, i))).length;
     if (kind === "exercises" && !questions) return { problem: `${who}: no numbered question was found on these pages.` };
     if (kind === "examples" && !/\bexamples?\b/i.test(text)) return { problem: `${who}: no worked example was found on these pages.` };

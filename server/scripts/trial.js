@@ -42,7 +42,7 @@ export function build(target, { live = false, from = ROOT } = {}) {
     const mcp = json(join(to, "mcp_config.json")), env = mcp.mcpServers.questions.env;
     delete env.RIGORUP_UPDATE_REPO; // a trial never says that an update is out
     delete env.RIGORUP_STATE_DIR;
-    Object.assign(env, { RIGORUP_PROFILE: "trial", RIGORUP_PRACTICE: live ? "0" : "1" });
+    Object.assign(env, { RIGORUP_PROFILE: live ? "trial-live" : "trial", RIGORUP_PRACTICE: live ? "0" : "1" });
     put(join(to, "mcp_config.json"), mcp);
     // The rule, the hook and the skills name the server of this plugin, not the usual one's.
     for (const file of ["server/dist/routing.js", "rules/rigorup.md"]) {
@@ -65,11 +65,14 @@ export function backup() {
 function agy(...args) {
     const windows = process.platform === "win32";
     // On Windows agy may be a .cmd file, which only the shell can start; every argument here is quoted for it.
-    const r = windows ? spawnSync(`agy ${args.map((a) => `"${a}"`).join(" ")}`, { encoding: "utf8", shell: true }) : spawnSync("agy", args, { encoding: "utf8" });
+    const r = windows ? spawnSync(`agy ${args.map((a) => `"${a}"`).join(" ")}`, { encoding: "utf8", shell: true, timeout: 120000 }) : spawnSync("agy", args, { encoding: "utf8", timeout: 120000 });
     if (r.error || r.status !== 0) throw new Stop(`agy ${args.slice(0, 2).join(" ")} failed: ${(r.stderr || r.stdout || r.error?.message || "").trim().slice(0, 400)}`);
     return r.stdout;
 }
 const installed = () => { const list = JSON.parse(agy("plugin", "list", "--json").trim() || "[]"); return Array.isArray(list) ? list : list.plugins ?? []; };
+const isOn = (p) => Boolean(p) && p.enabled !== false && p.status !== "disabled";
+/** Whether the usual plugin was on before the trial. */
+const before = () => join(homedir(), ".rigorup-backups", "before-trial.json");
 const find = (name) => installed().find((p) => p.name === name) ?? null;
 function assertClosed() {
     if (process.env.RIGORUP_TRIAL_ASSUME_CLOSED === "1") return; // the validation script works in a throwaway home
@@ -79,7 +82,7 @@ function assertClosed() {
     if (open) throw new Stop("Antigravity is open. Quit it completely, then run this again.");
 }
 export function status() {
-    const show = (name) => { const p = find(name); if (!p) return "not installed"; const version = existsSync(join(plugins(), name, "plugin.json")) ? json(join(plugins(), name, "plugin.json")).version : "?"; return `${version}, ${p.enabled === false || p.status === "disabled" ? "off" : "on"}`; };
+    const show = (name) => { const p = find(name); if (!p) return "not installed"; const version = existsSync(join(plugins(), name, "plugin.json")) ? json(join(plugins(), name, "plugin.json")).version : "?"; return `${version}, ${isOn(p) ? "on" : "off"}`; };
     const mcp = join(plugins(), TRIAL, "mcp_config.json");
     return { rigorup: show("rigorup"), [TRIAL]: show(TRIAL), mode: existsSync(mcp) ? (json(mcp).mcpServers.questions.env.RIGORUP_PRACTICE === "1" ? "practice" : "live") : null };
 }
@@ -89,18 +92,31 @@ export function start({ live = false } = {}) {
     const saved = backup(), stage = mkdtempSync(join(tmpdir(), "rigorup-trial-"));
     try {
         const made = build(join(stage, TRIAL), { live });
-        agy("plugin", "install", made.folder);
-        try { if (find("rigorup")) agy("plugin", "disable", "rigorup"); }
-        catch (error) { agy("plugin", "uninstall", TRIAL); throw error; } // never both switched on
+        mkdirSync(dirname(before()), { recursive: true, mode: 0o700 });
+        const on = isOn(find("rigorup"));
+        put(before(), { on });
+        // The usual plugin goes off first, so the two are never on together.
+        if (on) agy("plugin", "disable", "rigorup");
+        try { agy("plugin", "install", made.folder); }
+        catch (error) {
+            try { if (on) agy("plugin", "enable", "rigorup"); }
+            catch (second) { throw new Stop(`${error.message}\n${second.message}\nThe usual plugin is still off. Run: agy plugin enable rigorup`); }
+            throw error;
+        }
     }
-    finally { rmSync(stage, { recursive: true, force: true }); }
+    finally { try { rmSync(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch { /* a temporary folder */ } }
     return { backup: saved.folder, ...status() };
 }
 export function stop() {
     assertClosed();
-    if (find("rigorup")) agy("plugin", "enable", "rigorup");
-    if (find(TRIAL)) agy("plugin", "uninstall", TRIAL);
-    return { ...status(), trial_records: join(homedir(), ".rigorup-mcp-trial") };
+    if (find(TRIAL)) {
+        if (isOn(find(TRIAL))) agy("plugin", "disable", TRIAL);
+        try { agy("plugin", "uninstall", TRIAL); }
+        catch (error) { throw new Stop(`${error.message}\nThe trial is off but still installed, and the usual plugin was not switched on. Run stop again, or: agy plugin uninstall ${TRIAL}, then agy plugin enable rigorup`); }
+    }
+    const usual = find("rigorup");
+    if (usual && !isOn(usual) && (existsSync(before()) ? json(before()).on : true)) agy("plugin", "enable", "rigorup");
+    return { ...status(), trial_records: ["trial", "trial-live"].map((p) => join(homedir(), `.rigorup-mcp-${p}`)).filter(existsSync) };
 }
 // The same file may be named through a link or, on Windows, a short name.
 if (process.argv[1] && realpathSync.native(process.argv[1]) === realpathSync.native(fileURLToPath(import.meta.url))) {

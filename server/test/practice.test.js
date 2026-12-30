@@ -71,7 +71,7 @@ test("a profile has its own records, sign-in and approval key, and cannot use th
     assert.equal(usual.practice, false);
     assert.equal(trial.account, "production@api.example.test#trial");
     assert.equal(trial.stateDir, join(homedir(), ".rigorup-mcp-trial"));
-    assert.throws(() => loadConfig({ ...ENV, RIGORUP_PROFILE: "trial", RIGORUP_STATE_DIR: usual.stateDir }), /usual installation's state folder/);
+    assert.equal(loadConfig({ ...ENV, RIGORUP_PROFILE: "trial", RIGORUP_STATE_DIR: usual.stateDir }).stateDir, `${usual.stateDir}-trial`, "a folder set for the usual one is not shared");
     assert.throws(() => loadConfig({ ...ENV, RIGORUP_PRACTICE: "1" }), /needs RIGORUP_PROFILE/);
     assert.throws(() => loadConfig({ ...ENV, RIGORUP_PROFILE: "../x" }), /short word/);
     assert.throws(() => loadConfig({ ...ENV, RIGORUP_PROFILE: "trial", RIGORUP_PRACTICE: "yes" }), /must be "1" or "0"/);
@@ -87,5 +87,6 @@ test("the trial plugin has its own name and server, practises unless told otherw
     for (const f of ["rules/rigorup.md", "server/dist/routing.js"]) { assert.match(read(f), /rigorup-trial_questions/); assert.doesNotMatch(read(f), /\brigorup_questions\b/); }
     assert.throws(() => build(join(dir, "p")), /not empty/);
     build(join(dir, "live"), { live: true });
-    assert.equal(JSON.parse(readFileSync(join(dir, "live", "mcp_config.json"), "utf8")).mcpServers.questions.env.RIGORUP_PRACTICE, "0");
+    const live = JSON.parse(readFileSync(join(dir, "live", "mcp_config.json"), "utf8")).mcpServers.questions.env;
+    assert.deepEqual([live.RIGORUP_PROFILE, live.RIGORUP_PRACTICE], ["trial-live", "0"], "practice records never reach a live trial");
 });

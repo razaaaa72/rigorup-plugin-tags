@@ -59,6 +59,7 @@ const KINDS = {
     exclusion: { title: "A region of the source PDF", approve: "Yes, it is not a question's figure", pictures: ["Region"], means: "" },
     retry: { title: "A question refused several times", approve: "Yes, try again", pictures: [], means: "" },
     specification: { title: "The official specification of a course", approve: "Yes, this is the official specification", pictures: ["Page 1"], means: "Approving means you know this PDF is the exam board's own current specification for this course." },
+    as_printed: { title: "A copied question the review doubts", approve: "Yes, keep it as printed", pictures: [], means: "Approving means you compared it with the paper and accept it in the test although the review doubts it." },
     paid_image: { title: "A paid image request", approve: "Yes, send it once", pictures: ["Picture that would be sent"], means: "Approving sends this crop to the provider named below, once. It can cost money on that provider's account." },
 };
 function itemHtml(item, n, path, kept) {
@@ -119,6 +120,9 @@ export async function startApprovalPage(deps) {
             const note = (form.get(`n_${n}`) ?? "").trim();
             if (decision === "reject" && note.length < 3) return { error: "Write a short note for each No, so the assistant knows what to change." };
             if (decision === "approve" && !form.get("expert") && await handlers[item.kind].needsExpert?.(item)) return { error: "Photographs, micrographs, specimens and apparatus need someone qualified in the subject. Tick the box above your name if that is you, or choose Decide later." };
+            // No one approves a picture this page could not show.
+            const pictures = decision === "approve" && KINDS[item.kind].pictures.length ? await Promise.resolve(handlers[item.kind].pictures(item)).catch(() => []) : null;
+            if (pictures && KINDS[item.kind].pictures.some((_, i) => !pictures[i])) return { error: "A picture of one item could not be shown, so it cannot be approved. Choose Decide later and tell the assistant." };
             shown.push({ item, decision, note });
         }
         if (!shown.length) return { error: "Choose Approve or No for at least one item." };

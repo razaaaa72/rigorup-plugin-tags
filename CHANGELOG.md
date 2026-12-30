@@ -19,6 +19,14 @@ A photograph or micrograph in the source can no longer be skipped or answered wi
 - A paper whose cover shows another year or code than the one given is refused.
 - `retry_picture_request` makes a refused picture request ready again, with a wait after a rate limit.
 - `import_picture_candidate` accepts authentic licensed images with credit and licence.
+- No test is made, not even a draft, from a question whose explanation is outside the fixed format. This replaces the earlier rule that gave a draft.
+- Pictures, uncertain figures, paid requests and "this is the official specification" are approved only by a person who signs on a page of this computer (`request_human_approval`). What the AI says about approval counts for nothing.
+- Textbook jobs: one sub-module, its own chapter, examples and exercises (`create_textbook_questions`).
+- A question copied exactly from a paper that the review doubts enters a test only after a person signed that it stays as printed.
+- The second review stage compares each question with the job's similar ones (`same_as`); a repeat holds the tests.
+- Tables without outer pipes and KaTeX tables get the table tags. Characters such as ½ and HTML tables are refused; 2025/26 and km/h no longer are.
+- A trial plugin with its own name, sign-in and records can run beside the installed one, in practice mode without writing to Rigorup ([supervised trial](docs/supervised-trial.md)).
+- A script checks an installation on Windows or macOS ([Windows](docs/windows-validation.md)). Not yet run on Windows.
 - Jobs started in 0.14.0 and 0.15.0 continue under their own rules and are reported as not verified.
 - A picture can be compared, and a report made, while questions are being saved.
 

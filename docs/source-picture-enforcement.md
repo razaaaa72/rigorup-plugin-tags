@@ -20,7 +20,7 @@ Only for jobs started with 0.16.0 or later.
 | --- | --- | --- |
 | Find the figures | `start_job`, `scan_source_figures` | Scans every page of the exam questions PDF or paper and shows numbered crops |
 | Record each one | `record_source_figures` | Crops and measures it. A photograph recorded as a drawing waits for a person. No figure can be left out without a reason |
-| Settle a doubt | `review_source_figure` | Needs the person's name and note |
+| Settle a doubt | `review_source_figure` | Needs a person's signature on the approval page |
 | Make the picture | `draw_picture`, or `prepare_picture_request` / `import_picture_candidate` | A photograph, micrograph or specimen cannot be drawn, copied from the source, or imported as flat artwork |
 | Save | `save_questions`, `save_question_trees`, `fix_question` | The picture belongs to the right figure, question and part, was approved, and is the approved file |
 | Compare | `review_question_picture` | 17 checks after both pictures were shown. Holds only for that exact picture and question |
@@ -36,8 +36,8 @@ A refusal carries a code, for example:
 ## For interns
 
 - Paste the course, the topic and the PDFs as before. There is nothing new to type.
-- The AI may ask you to look at a crop and say what it is, or to have a subject expert approve a generated photograph.
-  Do not say yes for the expert.
+- A page opens when a picture or an uncertain figure needs a person. Compare, decide and sign with your RigorUp password.
+  A photograph of a specimen or a micrograph needs someone who knows the subject. Writing yes in chat approves nothing.
 - The AI also counts the picture questions of the PDF page by page. Without that count the job is not complete.
 - At the end you get a quality report. **The job is finished only when it says "Quality status: COMPLETED".** Anything
   else lists what is open.
@@ -77,10 +77,11 @@ After a rate limit, `retry_picture_request` says how long to wait and allows thr
 - Pages without a text layer (scans), pages that could not be read and pages after the 400th are not split into figures.
   They are settled by looking at them, and the report lists them as checked by eye only.
 - If the PDF is replaced by another file of the same name, its figures and picture count are recorded again.
-- An explanation outside the template is refused at save. A test of older questions with such an explanation can still be
-  made as a draft, as before; the quality status then is not COMPLETED.
+- An explanation outside the template is refused at save, and no test is made from a question that has one, older questions
+  and drafts included. `fix_question` with `repair_layout` puts right a fault that is only layout.
 - On Windows, give a PDF's path the same way each time: `C:\a.pdf` and `c:\a.pdf` are taken for two files. Not tested on Windows.
-- The server cannot prove that a person really approved something. It records who the AI says decided.
+- Approvals count only when a person signs them on the approval page with a RigorUp password. The server cannot check that
+  the person is the expert they say, and a program with full access to the computer could still attack the local key.
 - The comparison is the reviewing model's judgement. No code can certify scientific correctness.
 
 ## Upgrade and rollback

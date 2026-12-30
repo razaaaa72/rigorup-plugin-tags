@@ -1,5 +1,9 @@
 # Reference image workflow
 
+> **0.16.0:** a person approves on the approval page (`request_human_approval`) and signs with a RigorUp password. Where this
+> page says that an approval is recorded in chat or by `review_picture_candidate`, that call now only prepares the request.
+> See [the workflow for interns](image-workflow-for-interns.md).
+
 Released in 0.15.0. The sections below record how it was built and checked before the release.
 
 See [controlled runtime verification](controlled-runtime-verification.md) for the latest evidence and installation status. Historical findings below retain their original scope.

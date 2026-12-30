@@ -12,7 +12,7 @@ if (-not (Get-Command agy -ErrorAction SilentlyContinue)) {
   exit 1
 }
 $list = @((Join-Path $PSScriptRoot 'server\scripts\validate-install.js'), '--report', [Environment]::GetFolderPath('Desktop'))
-if ($Stable) { $list += @('--stable', $Stable) }
+if ($Stable) { $list += @('--stable', $Stable.TrimEnd('\')) }
 if ($Quick) { $list += '--quick' }
 & node @list
 $code = $LASTEXITCODE

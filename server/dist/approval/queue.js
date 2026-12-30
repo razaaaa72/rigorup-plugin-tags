@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileLock } from "../auth/lock.js";
+import { UserFacingError } from "../errors.js";
 import { digestOf } from "./signing.js";
 /**
  * What waits for a person. The AI can put items here and read them; only the approval page can decide them.
@@ -12,7 +13,8 @@ async function readAll(stateDir) {
     let text;
     try { text = await readFile(file(stateDir), "utf8"); }
     catch (error) { if (error.code === "ENOENT") return []; throw error; }
-    return JSON.parse(text).items ?? [];
+    try { return JSON.parse(text).items ?? []; }
+    catch { throw new UserFacingError(`The approval record ${file(stateDir)} is damaged. Keep a copy, move it away, then ask for the approvals again.`); }
 }
 const change = (stateDir, work) => fileLock(stateDir, "human-approvals.lock")(async () => {
     const items = await readAll(stateDir), out = await work(items);
@@ -24,7 +26,7 @@ const change = (stateDir, work) => fileLock(stateDir, "human-approvals.lock")(as
 });
 /** Asks a person. The same request stays as it is; a changed one replaces the old and waits again. */
 export const ask = (stateDir, { id, kind, job_code = null, snapshot }) => change(stateDir, (items) => {
-    const digest = digestOf({ kind, snapshot }), at = items.findIndex((i) => i.id === id);
+    const digest = digestOf({ id, kind, job_code, snapshot }), at = items.findIndex((i) => i.id === id);
     if (at >= 0 && items[at].digest === digest && items[at].status === "pending") return items[at];
     const item = { id, kind, job_code, snapshot, digest, status: "pending", decision: null, at: new Date().toISOString() };
     if (at < 0) items.push(item); else items[at] = item;
@@ -35,6 +37,12 @@ export const settle = (stateDir, id, digest, status, decision) => change(stateDi
     if (!item) return null;
     Object.assign(item, { status, decision, settled_at: new Date().toISOString() });
     return item;
+});
+/** Uses up an approval, once: false when it is no longer there to use. */
+export const consume = (stateDir, id, digest) => change(stateDir, (items) => {
+    const item = items.find((i) => i.id === id && i.digest === digest && i.status === "approved");
+    if (item) Object.assign(item, { status: "used", decision: { ...item.decision, used_at: new Date().toISOString() } });
+    return Boolean(item);
 });
 export async function itemsOf(stateDir, { job_code = null, status = null } = {}) {
     return (await readAll(stateDir)).filter((i) => (!job_code || i.job_code === job_code) && (!status || i.status === status));

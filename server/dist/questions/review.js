@@ -107,6 +107,12 @@ export const unclearAnswer = (answer) => typeof answer === "string" && /^(?:uncl
 const resultFlag = (result) => Boolean(result) && (typeof result === "string"
     ? result !== "agree"
     : Object.values(result.parts ?? {}).some(unclearAnswer));
+/** What a review holds against one question, in words. */
+export function flagReasons(review, n) {
+    const check = review.checks?.[n], result = review.results?.[n];
+    return [resultFlag(result) ? (typeof result === "string" ? `the blind answer: ${result}` : "a part could not be answered with certainty") : null, review.syllabus?.[n] === "out" ? "outside the course's syllabus" : null,
+        checkFlag(check) ? `the marking or explanation is in doubt${check.note ? ` (${check.note})` : ""}` : null].filter(Boolean).join("; ") || "it was flagged";
+}
 /**
  * Where a review stands: the numbers not yet answered (stage 1), the numbers answered whose explanation check is still
  * to come (stage 2; reviews made before 0.9.0 have none), and the numbers flagged (an answer that differs from the key,

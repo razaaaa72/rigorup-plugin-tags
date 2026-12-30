@@ -6,8 +6,9 @@ import { cropPdf } from "../pdf/reader.js";
 import { findJob, saveJob } from "../questions/jobs.js";
 import { figureCrop, findFigure, recordExclusion, sourcePdf } from "../pictures/figures.js";
 import { CandidateStore, needsExpert, hashBytes } from "../pictures/workflow.js";
-import { ask, findItem, itemsOf, settle } from "./queue.js";
+import { ask, consume, findItem, itemsOf } from "./queue.js";
 import { verified } from "./signing.js";
+import { keepAsPrinted } from "./flags.js";
 import { specificationHash } from "./specification.js";
 /** What a person's decision does, by kind. Each one checks again that what it was given for is still there. */
 export function approvalHandlers(ctx) {
@@ -61,6 +62,13 @@ export function approvalHandlers(ctx) {
                 await saveJob(stateDir, job);
             },
         },
+        as_printed: {
+            apply: async (item, signed) => {
+                const job = await findJob(stateDir, item.job_code);
+                await keepAsPrinted(job, signed);
+                await saveJob(stateDir, job);
+            },
+        },
         paid_image: {
             pictures: async (item) => {
                 const s = item.snapshot, png = s.image_path ? await readFile(s.image_path) : (await cropPdf(s.pdf, s.page, s.box)).png;
@@ -80,14 +88,12 @@ export async function spendPermission(ctx, { provider, model = null, pdf = null,
     const { stateDir } = ctx.config, source_sha256 = hashBytes(png), id = `paid:${provider}:${source_sha256.slice(0, 24)}`;
     const item = await findItem(stateDir, id), payload = item?.status === "approved" ? await verified(stateDir, item.decision?.signed, "paid_image") : null;
     const snapshot = { provider, model, source_sha256, pdf, page, box, image_path, max_inr, notes, asks: `Send this picture once to ${provider}${model ? ` (${model})` : ""} to make a similar one?${max_inr === null ? " The cost is not known to this plugin." : ` The assistant estimates it costs at most ${max_inr} INR; the provider decides the real cost.`}` };
-    if (payload?.decision === "approve" && payload.snapshot.source_sha256 === source_sha256 && payload.snapshot.provider === provider && payload.snapshot.model === model && (payload.snapshot.max_inr === null || max_inr <= payload.snapshot.max_inr)) {
-        await settle(stateDir, id, item.digest, "used", { ...item.decision, used_at: new Date().toISOString() });
+    if (payload?.decision === "approve" && payload.snapshot.source_sha256 === source_sha256 && payload.snapshot.provider === provider && payload.snapshot.model === model && (payload.snapshot.max_inr === null || (max_inr !== null && max_inr <= payload.snapshot.max_inr)) && await consume(stateDir, id, item.digest))
         return payload;
-    }
     await ask(stateDir, { id, kind: "paid_image", job_code, snapshot });
     throw new UserFacingError(`Nothing was sent. Sending a source picture to ${provider} needs a person's permission on the approval page. ${ASK_NEXT}`);
 }
-export function registerApprovalTools(server, runTool, version) {
+export function registerApprovalTools(server, runTool, version, whenIdle) {
     let page = null;
     server.registerTool("request_human_approval", {
         title: "Ask a person to decide",
@@ -112,7 +118,8 @@ export function registerApprovalTools(server, runTool, version) {
         if (!page?.isOpen()) {
             try { await ctx.approvalKeys.loadOrCreate(); }
             catch { throw new UserFacingError("This computer's password store could not be opened, so approvals cannot be signed. Unlock it (macOS Keychain, Windows Credential Manager) and try again. The decisions stay pending."); }
-            page = await ctx.startApproval({ handlers: approvalHandlers(ctx), version });
+            const handlers = Object.fromEntries(Object.entries(approvalHandlers(ctx)).map(([kind, h]) => [kind, { ...h, apply: (...a) => whenIdle(() => h.apply(...a)) }]));
+            page = await ctx.startApproval({ handlers, version });
             ctx.openBrowser?.(page.url);
         }
         const until = Date.now() + args.wait_seconds * 1000;

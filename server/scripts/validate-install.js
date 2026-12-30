@@ -10,7 +10,8 @@
  * build server: the checks that install with agy are reported as left out, never as passed.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, homedir, release, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +20,7 @@ const SERVER = resolve(dirname(fileURLToPath(import.meta.url)), ".."), ROOT = re
 const args = process.argv.slice(2), valueOf = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
 const windows = process.platform === "win32", version = JSON.parse(readFileSync(join(ROOT, "plugin.json"), "utf8")).version;
 const realPlugin = join(homedir(), ".gemini", "config", "plugins", "rigorup");
-const base = mkdtempSync(join(tmpdir(), "rigorup check ")), home = join(base, "home with spaces é");
+const base = realpathSync.native(mkdtempSync(join(tmpdir(), "rigorup check "))), home = join(base, "home with spaces é");
 mkdirSync(home, { recursive: true });
 const env = { ...process.env, HOME: home, USERPROFILE: home, RIGORUP_TRIAL_ASSUME_CLOSED: "1" };
 for (const name of ["RIGORUP_STATE_DIR", "RIGORUP_PROFILE", "RIGORUP_PRACTICE", "GEMINI_API_KEY"]) delete env[name];
@@ -34,10 +35,17 @@ async function check(name, work) {
     console.log(`${r.status.padEnd(8)}${name} (${r.seconds} s)${r.detail ? `\n        ${r.detail.split("\n").slice(0, 6).join("\n        ")}` : ""}`);
     return r.status === "PASS";
 }
+const inHome = (path) => { try { path = realpathSync.native(String(path)); } catch { /* not there */ } return String(path).toLowerCase().startsWith(home.toLowerCase()); };
+/** The files, sizes and times of the real plugin and its records, to compare at the end. */
+function realState() {
+    const seen = [realPlugin, join(homedir(), ".rigorup-mcp")].flatMap((dir) => (existsSync(dir) ? readdirSync(dir, { recursive: true }).filter((f) => !/node_modules/.test(f)).sort().map((f) => { const s = statSync(join(dir, f), { throwIfNoEntry: false }); return s?.isFile() ? `${dir}/${f} ${s.size} ${s.mtimeMs}` : ""; }) : [`${dir} absent`]));
+    return createHash("sha256").update(seen.join("\n")).digest("hex");
+}
+const realBefore = realState();
 const must = (ok, message) => { if (!ok) throw new Error(message); };
 function run(command, list, options = {}) {
     const shell = windows && command === "agy";
-    const r = shell ? spawnSync(`agy ${list.map((a) => `"${a}"`).join(" ")}`, { encoding: "utf8", env, shell: true, ...options }) : spawnSync(command, list, { encoding: "utf8", env, ...options });
+    const r = shell ? spawnSync(`agy ${list.map((a) => `"${a}"`).join(" ")}`, { encoding: "utf8", env, shell: true, timeout: 180000, ...options }) : spawnSync(command, list, { encoding: "utf8", env, timeout: 180000, ...options });
     if (r.error) throw r.error;
     return { code: r.status, out: `${r.stdout ?? ""}`, err: `${r.stderr ?? ""}` };
 }
@@ -46,9 +54,13 @@ const testHome = join(home, ".gemini", "config", "plugins");
 /** agy must work inside the throwaway home before anything is installed with it. */
 function assertSandboxed() {
     if (args.includes("--without-agy")) throw new Skip("left out with --without-agy");
-    const listed = run("agy", ["plugin", "list", "--json"]);
-    must(listed.code === 0, `agy plugin list failed: ${listed.err || listed.out}`);
-    if (JSON.parse(listed.out.trim() || "[]").some((p) => !String(p.path ?? "").startsWith(home))) throw new Skip("agy does not keep to the throwaway home on this computer, so nothing was installed. Check installing by hand with server/scripts/trial.js.");
+    // Listing shows only what is there: a marker plugin in the throwaway home proves that agy reads that home.
+    const marker = join(testHome, "rigorup-check-marker");
+    mkdirSync(marker, { recursive: true });
+    writeFileSync(join(marker, "plugin.json"), JSON.stringify({ name: "rigorup-check-marker", version: "1.0.0", description: "Shows which home agy uses" }));
+    const listed = plugins();
+    rmSync(marker, { recursive: true, force: true });
+    if (!listed.some((p) => p.name === "rigorup-check-marker") || listed.some((p) => !inHome(p.path) && p.name !== "rigorup-check-marker")) throw new Skip("agy does not keep to the throwaway home on this computer, so nothing was installed. Check installing by hand with server/scripts/trial.js.");
 }
 /** Runs test files, each in a process of its own, and gives the counts. */
 function tests(files, concurrency) {
@@ -57,9 +69,9 @@ function tests(files, concurrency) {
         let out = "";
         child.stdout.on("data", (d) => { out += d; }); child.stderr.on("data", (d) => { out += d; });
         child.on("error", fail);
-        child.on("close", () => {
+        child.on("close", (code) => {
             const count = (word) => Number(new RegExp(`^# ${word} (\\d+)`, "m").exec(out)?.[1] ?? NaN), failed = [...out.matchAll(/^\s*not ok \d+ - (.*)$/gm)].map((m) => m[1]);
-            if (!count("pass") || count("fail") !== 0) return fail(new Error(`${count("pass") || 0} passed, ${count("fail") || "?"} failed:\n${failed.slice(0, 12).join("\n") || out.slice(-800)}`));
+            if (code !== 0 || !count("pass") || count("fail") !== 0 || count("cancelled") !== 0) return fail(new Error(`${count("pass") || 0} passed, ${count("fail") || "?"} failed:\n${failed.slice(0, 12).join("\n") || out.slice(-800)}`));
             done(`${count("pass")} tests passed${count("skipped") ? `, ${count("skipped")} skipped` : ""}`);
         });
     });
@@ -98,13 +110,13 @@ await check("The package is complete, in a folder with spaces", () => {
     return r.out.trim();
 });
 const sandboxed = await check("agy keeps to the throwaway home", assertSandboxed);
-await check("Clean install", () => {
+const clean = await check("Clean install", () => {
     if (!sandboxed) throw new Skip("needs the check above");
     const r = run("agy", ["plugin", "install", copy]);
     must(r.code === 0, r.err || r.out);
     const p = plugins().find((x) => x.name === "rigorup");
     must(p?.version === version && p.enabled !== false, `installed: ${JSON.stringify({ version: p?.version, enabled: p?.enabled })}`);
-    must(String(p.path).startsWith(home), "installed outside the throwaway home");
+    must(inHome(p.path), "installed outside the throwaway home");
     return `rigorup ${p.version}, ${p.mcpServers?.length ?? 0} MCP server, ${p.skills?.length ?? 0} skills`;
 });
 await check("MCP startup, version and every expected tool", async () => {
@@ -112,11 +124,11 @@ await check("MCP startup, version and every expected tool", async () => {
     must(info.version === version, `the server says ${info.version}`);
     const missing = expected.filter((t) => !tools.includes(t)), extra = tools.filter((t) => !expected.includes(t));
     must(!missing.length && !extra.length, `missing: ${missing.join(", ") || "none"}; not expected: ${extra.join(", ") || "none"}`);
-    must(String(ready.state_folder ?? "").startsWith(home) && ready.practice_run === true, "the server did not use the throwaway home");
+    must(inHome(ready.state_folder ?? "") && ready.practice_run === true, "the server did not use the throwaway home");
     return `${info.name} ${info.version}, ${tools.length} tools, from ${folder}`;
 });
 await check("Upgrade from 0.15.0, with its records kept", () => {
-    if (!sandboxed) throw new Skip("needs agy in the throwaway home");
+    if (!clean) throw new Skip("needs the clean install above");
     if (!stable) throw new Skip("no 0.15.0 plugin here: pass --stable <folder>");
     const was = JSON.parse(readFileSync(join(stable, "plugin.json"), "utf8")).version;
     if (was === version) throw new Skip(`the installed plugin is already ${was}: pass --stable <folder of 0.15.0>`);
@@ -135,7 +147,7 @@ await check("Upgrade from 0.15.0, with its records kept", () => {
     return `${was} to ${version}`;
 });
 await check("Trial beside the installed plugin, backup and rollback", () => {
-    if (!sandboxed) throw new Skip("needs agy in the throwaway home");
+    if (!clean) throw new Skip("needs the clean install above");
     const trial = (...a) => { const r = run(process.execPath, [join(copy, "server", "scripts", "trial.js"), ...a]); must(r.code === 0, r.err || r.out); return JSON.parse(r.out); };
     const before = plugins().find((p) => p.name === "rigorup")?.version;
     if (!before) run("agy", ["plugin", "install", copy]);
@@ -177,6 +189,7 @@ const worker = async () => {
 };
 await Promise.all([worker(), worker()]);
 await check("Nothing outside the throwaway home was changed", () => {
+    must(realState() === realBefore, "the real plugin or its records changed while this ran. If Antigravity was open and working, close it and run this again");
     if (!existsSync(join(realPlugin, "plugin.json"))) return "no RigorUp plugin is installed here";
     return `the installed plugin is still ${JSON.parse(readFileSync(join(realPlugin, "plugin.json"), "utf8")).version}`;
 });

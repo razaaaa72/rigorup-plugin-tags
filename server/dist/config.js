@@ -50,10 +50,7 @@ export function loadConfig(env = process.env) {
     if (problems.length || !api || !supabase) {
         throw new ConfigError(`Rigorup MCP is not set up: ${problems.join("; ")}. Add these to the env block of the MCP config (see README).`);
     }
-    const home = homedir(), usual = join(home, ".rigorup-mcp");
-    const stateDir = resolve(env.RIGORUP_STATE_DIR?.trim() || (profile ? `${usual}-${profile}` : usual));
-    if (profile && stateDir === usual)
-        throw new ConfigError("Rigorup MCP is not set up: a profile must not use the usual installation's state folder.");
+    const stateDir = resolve(env.RIGORUP_STATE_DIR?.trim() || join(homedir(), ".rigorup-mcp")) + (profile ? `-${profile}` : "");
     return {
         apiUrl: api.origin + api.pathname.replace(/\/+$/, ""),
         apiHost: api.host,

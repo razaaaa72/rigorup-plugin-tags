@@ -116,6 +116,7 @@ export async function qualityReport(ctx, { job, progress, trees, version, provid
         ...(gate?.by_eye_only.length ? [`Pages ${gate.by_eye_only.join(", ")} are scans: their figures rest on what was seen, not on the server's own scan.`] : []),
         ...(left.length ? [`Regions of the source left out: ${left.map((e) => `${e.region} ${e.reason}${e.reviewer ? ` (${e.reviewer})` : ""}`).join(", ")}.`] : []),
         ...(tables.length ? [`Source tables, covered by the job's table questions: ${tables.map((f) => `${f.id} (question ${f.question})`).join(", ")}.`] : []),
+        ...(!progress.focused_tests_not_planned?.length && progress.focused_tests_unfilled?.length ? [`Focused tests not made, because the sub-module has too few questions of a level: ${progress.focused_tests_unfilled.join("; ")}.`] : []),
         ...(progress.focused_tests_not_planned?.length && plan ? [`Focused tests this job is too small for: ${progress.focused_tests_not_planned.join(", ")} (${job.plan.easy} easy, ${job.plan.medium} medium, ${job.plan.hard} hard questions planned).`] : []),
         ...(compared ? [`Compared for meaning: ${compared} pairs of questions on the same point or answer, by the reviewing model.`] : []),
         ...(data.corrections.length ? ["", `Repaired by the server: ${data.corrections.length} places (${data.corrections.slice(0, 12).join("; ")}).`] : []),

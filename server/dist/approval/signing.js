@@ -1,3 +1,4 @@
+import { UserFacingError } from "../errors.js";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 /**
  * A person's decision, signed on this computer after they signed in on the approval page. What the AI says about an
@@ -16,10 +17,10 @@ export async function sign(stateDir, payload) {
     if (!key) throw new Error("no approval key");
     return { payload, mac: macOf(key, payload) };
 }
-/** The signed payload when it is genuine and of this kind, otherwise null. */
+/** The signed payload when it is genuine and of this kind, otherwise null. Throws when the store cannot be read: a passing fault must not void a signature. */
 export async function verified(stateDir, signed, kind = null) {
     if (!signed?.payload || typeof signed.mac !== "string") return null;
-    const key = await Promise.resolve(keys.get(stateDir)?.load()).catch(() => null);
+    const key = await Promise.resolve(keys.get(stateDir)?.load()).catch(() => { throw new UserFacingError("This computer's password store could not be opened, so signed approvals cannot be checked. Unlock it (macOS Keychain, Windows Credential Manager) and try again. Nothing was changed."); });
     if (!key) return null;
     const a = Buffer.from(macOf(key, signed.payload)), b = Buffer.from(signed.mac);
     return a.length === b.length && timingSafeEqual(a, b) && (!kind || signed.payload.kind === kind) ? signed.payload : null;

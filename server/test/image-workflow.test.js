@@ -85,15 +85,20 @@ test('generation returns local previews without uploading and requires provider 
   assert.match(twice.text,/Nothing was sent/,'one permission is one request');
 }));
 
-test('a changed candidate cannot be uploaded after review', async()=>fixture(async({human,call,pdf,image,dir})=>{
+test('a changed candidate cannot be uploaded after review', async()=>fixture(async({human,call,pdf,image,dir,bytes})=>{
   const imported=data(await call('import_picture_candidate',{...reference(pdf),image_path:image}));
   const review=await call('review_picture_candidate',{candidate_id:imported.candidate_id,sha256:imported.sha256,
     assessed_features_preserved:true,
     labels_correct:true,scale_accurate:true,answer_consistent:true,question_text:'Compare the acorn cupules.',expected_answer:'The cupules differ in shape.',notes:'Reviewed.'});
   assert.equal(review.error,false,review.text);
-  writeFileSync(join(dir,'image-candidates',imported.candidate_id,'candidate.png'),'tampered');
+  const file=join(dir,'image-candidates',imported.candidate_id,'candidate.png'), upload=()=>call('upload_picture_candidate',{confirmed_upload:true,candidate_id:imported.candidate_id,sha256:imported.sha256});
+  writeFileSync(file,'tampered');
+  await assert.rejects(human.approve(call),/could not be shown, so it cannot be approved/);
+  assert.equal((await upload()).error,true);
+  writeFileSync(file,bytes);
   await human.approve(call);
-  assert.equal((await call('upload_picture_candidate',{confirmed_upload:true,candidate_id:imported.candidate_id,sha256:imported.sha256})).error,true);
+  writeFileSync(file,'tampered');
+  assert.equal((await upload()).error,true);
 }));
 
 test('classification routes microscopy and photographs away from SVG', async()=>fixture(async({call})=>{

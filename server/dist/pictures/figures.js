@@ -176,10 +176,21 @@ export const questionsOf = (f) => [f.question, ...(f.shared_with ?? [])].map(Str
 export function required(job, { tables = false, all = false } = {}) {
     // A chapter has more figures than a job has questions: there a figure is owed once a saved question mirrors its question.
     const mirrored = !job?.textbook || all ? null : Object.values(job.saved ?? {}).map((q) => q.reference).filter(Boolean);
-    const owed = (f) => !mirrored || mirrored.some((r) => questionsOf(f).includes(questionKey(r.question)) && Math.abs(f.page - r.page) <= 3);
+    const owed = (f) => !mirrored || mirrored.some((r) => belongs(f, r));
     // Said not to be needed, but no person has confirmed it yet: still owed.
     return figuresOf(job).filter((f) => owed(f) && (f.essential || f.status === "NEEDS_REVIEW") && (tables || f.category !== "TABLE"));
 }
+/** A textbook has "Example 3" beside question 3, and 2.1 beside 2.4: there the kind and the whole number are the name. */
+const textbookKey = (value) => {
+    const m = /^\W*(worked\s+example|example|question|q|problem)?\s*\.?\s*(\d{1,3}(?:\.\d{1,3})*)/i.exec(String(value ?? ""));
+    return m ? `${/example/i.test(m[1] ?? "") ? "example " : ""}${m[2].split(".").map((n) => n.replace(/^0+(?=\d)/, "")).join(".")}` : String(value ?? "").trim().toLowerCase();
+};
+const keyIn = (job, value) => (job?.textbook ? textbookKey(value) : questionKey(value));
+/** Whether a textbook figure belongs to the question a reference names. "3" for a figure of example 3, on its page, is meant for it. */
+const belongs = (f, ref) => {
+    const own = textbookKey(ref.question), names = questionsOf(f).map(textbookKey);
+    return Math.abs(f.page - ref.page) <= 3 && (names.includes(own) || (f.page === ref.page && own.startsWith("example ") && names.includes(own.slice(8))));
+};
 const questionKey = (value) => String(value ?? "").trim().replace(/^q(uestion)?\s*/i, "").replace(/^0+(?=\d)/, "").match(/^\d+/)?.[0] ?? String(value ?? "").trim().toLowerCase();
 export const partKey = (value) => String(value ?? "").toLowerCase().replace(/^\s*(?:q(?:uestion)?\s*)?\d*/, "").match(/[a-z]+/g)?.join(".") ?? "";
 /** One figure as the AI described it, checked against the pixels of its crop. */
@@ -208,10 +219,10 @@ export async function recordFigure(ctx, job, entry) {
     if (entry.confidence === "low") conflicts.push("the category was given with low confidence");
     if (!entry.essential) conflicts.push(`said not to be needed for its question${entry.not_essential_reason ? `: ${entry.not_essential_reason}` : ""}`);
     // The same figure with a corrected box keeps its id, so the first try is not left open beside it.
-    const kin = figuresOf(job).find((o) => o.page === page && o.question === questionKey(entry.question) && insideShare(o.box, box) >= 0.6 && insideShare(box, o.box) >= 0.6);
+    const kin = figuresOf(job).find((o) => o.page === page && o.question === keyIn(job, entry.question) && insideShare(o.box, box) >= 0.6 && insideShare(box, o.box) >= 0.6);
     const id = kin?.id ?? `f${page}-${hashBytes(Buffer.from(`${page}:${[box.left, box.top, box.right, box.bottom].map((v) => Math.round(v * 200)).join()}`)).slice(0, 6)}`;
-    const record = { id, pdf, pdf_sha256: job.figure_scan.pdf_sha256, page, box, question: questionKey(entry.question), part: partKey(entry.part) || null,
-        shared_with: [...new Set((entry.shared_with ?? []).map(questionKey))], declared_category: entry.category,
+    const record = { id, pdf, pdf_sha256: job.figure_scan.pdf_sha256, page, box, question: keyIn(job, entry.question), part: partKey(entry.part) || null,
+        shared_with: [...new Set((entry.shared_with ?? []).map((q) => keyIn(job, q)))], declared_category: entry.category,
         category: conflicts.length && drawable ? "UNKNOWN" : entry.category, description: entry.description,
         complexity: entry.complexity ?? null, required_features: entry.required_features ?? [], labels: entry.labels ?? [],
         leader_lines: entry.leader_lines ?? [], assessment_purpose: entry.assessment_purpose, essential: entry.essential,
@@ -338,9 +349,10 @@ export async function figureProblems(stateDir, job, tree, who, { reference = nul
         refuse(`it has a picture, but the source PDF's figures are not all recorded (${gaps.length} open, e.g. ${gapText(gaps[0])}). Call scan_source_figures and record_source_figures first.`, { code: "SOURCE_INVENTORY_INCOMPLETE", open: gaps.length });
         return out;
     }
-    const own = number ?? (reference ? questionKey(reference.question) : null);
+    const own = number ?? (reference ? keyIn(job, reference.question) : null);
+    const mine = (f) => (job.textbook && number === null && reference ? belongs(f, reference) : questionsOf(f).includes(own));
     const near = (f) => number !== null || !reference?.page || Math.abs(f.page - reference.page) <= 3;
-    const mirrored = own ? required(job, { all: true }).filter((f) => questionsOf(f).includes(own) && near(f)) : [];
+    const mirrored = own ? required(job, { all: true }).filter((f) => mine(f) && near(f)) : [];
     for (const { path, facts, figures } of mapped) {
         const common = figures.length ? questionsOf(figures[0]).filter((q) => figures.every((f) => questionsOf(f).includes(q))) : [];
         if (figures.length > 1 && !common.length) { refuse(`its picture stands for ${figures.map((f) => f.id).join(", ")}, which belong to different questions. Make one picture for each.`, { code: "SOURCE_FIGURE_MISMATCH", figureId: figures[0].id }); continue; }
@@ -367,7 +379,7 @@ export async function figureProblems(stateDir, job, tree, who, { reference = nul
             }
             else if (DETAILED.has(f.category) && facts.method === DRAW && !(facts.figures ?? []).includes(f.id))
                 refuse(`its drawing was not made for source figure ${f.id} (${f.category}), so its detail was never checked. Draw it with job_code and figure_ids.`, { code: "SOURCE_FIGURE_MISMATCH", figureId: f.id });
-            else if (own && (!questionsOf(f).includes(own) || !near(f)))
+            else if (own && (!mine(f) || !near(f)))
                 refuse(`its picture was made for source figure ${f.id} of question ${questionsOf(f).join(", ")} (page ${f.page}), but it mirrors question ${own}${reference?.page ? ` (page ${reference.page})` : ""}.`, { code: "SOURCE_FIGURE_MISMATCH", figureId: f.id });
             else if (number !== null && f.part && path && !(f.part === path || f.part.startsWith(`${path}.`) || path.startsWith(`${f.part}.`)))
                 refuse(`the picture of source figure ${f.id} belongs to part ${f.part}, but it is on part ${path}.`, { code: "WRONG_PART_ATTACHMENT", figureId: f.id, expectedPart: f.part, part: path });

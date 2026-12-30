@@ -15,6 +15,11 @@ with a drawing, no test is made while one is open, and each job ends with a qual
 spelling mistakes and without the word RigorUp. Flashcards, summaries and study help stay ordinary requests. See
 [automatic activation](docs/automatic-activation.md).
 
+**0.16.0** (release candidate) checks in the server that a photograph or micrograph gets a picture of its own kind, that
+every explanation has the fixed format before any test is made, and that approvals come from a person who signs on a page.
+It also makes questions for one sub-module from a textbook. See the [supervised trial](docs/supervised-trial.md),
+[pictures for interns](docs/image-workflow-for-interns.md) and [Windows check](docs/windows-validation.md).
+
 **0.15.0** carries a job through on its own: give it the course and the PDFs, and it stops only for what needs a
 person (a name that matches several courses, a missing PDF, an expert's approval of a generated photo, anything paid,
 publishing). It counts picture questions correctly in PDFs whose sections restart at 1, verifies references beside
@@ -376,7 +381,8 @@ For adapted photos, photomicrographs, specimen images or realistic apparatus, th
 the image generator of its own app (e.g. Antigravity) to make an original, visibly different image, or
 Google Gemini if you set it up and approve it. It preserves the relevant subject and
 assessed feature, and never substitutes a schematic for a photo. The AI must show and compare the
-source and generated previews. A subject expert must approve a generated image before it is uploaded.
+source and generated previews. A person must approve a generated image on the approval
+page, signing with a RigorUp password, before it is uploaded.
 
 To use Google, ask the assistant to **configure image generation** first. A local browser
 form accepts the Google Gemini API key and stores it in the operating system credential store. The
@@ -578,7 +584,8 @@ Safety checks:
 - A saved explanation that fails the required format stops every test, drafts included, for new and
   older questions alike. Nothing is deleted or changed: the answer names each question and marks it
   as pending review, `fix_question` corrects it, and it is reviewed again.
-- A question the review flagged, or one that was not reviewed, stops a test too.
+- A question the review flagged, or one that was not reviewed, stops a test too. A question copied exactly from a paper may stay
+  as printed when a person signs for it on the approval page (`request_human_approval`).
 - A comprehensive test with an AI-drafted mark scheme, or paper pages that could not be checked in
   code, is saved as a **draft** for a person to check and publish on the Teacher dashboard
   (course → Tests).

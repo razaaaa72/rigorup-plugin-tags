@@ -173,7 +173,7 @@ Every question must be inside the official syllabus of this exact course: the bo
 - Copied questions are copied exactly and never changed for the syllabus. If one tests content the course's current syllabus no longer lists (an older paper), copy it anyway and list it in your report so the reviewer does not publish it.`;
 /** What to do after a save that gives a review_code (review_questions, check_review_answers). */
 export const REVIEW_RULES = `## Review after saving
-A save that saves questions ends with a review_code. Run the review straight away, in this chat. Nothing is published until it is finished, and a test with a flag left is only a draft.
+A save that saves questions ends with a review_code. Run the review straight away, in this chat. No test is made until it is finished, and a question with a flag left stops its test.
 Multiple-choice questions, in two stages:
 1. Call review_questions with the review_code. It shows the saved questions as students will see them, with their pictures, but without answer keys or explanations, and with the options in a new order under new letters.
 2. Solve every question again from only what review_questions shows, as a careful student would. Do not look back at your own questions, explanations or answers. If a picture is unreadable, or two options or none could be right, answer "unclear" and say why in note. Also judge each question's syllabus: "in" when a student of this course can answer it with only its official syllabus content, "out" when it needs anything beyond it; for "out", say in note what is outside the syllabus.
@@ -185,9 +185,9 @@ Open-ended questions (with parts, or written answers), part by part:
 2. Then review_questions shows each part's mark scheme beside your blind answer and any reference. For every part send check_marking: "agree" when the scheme is right, creditworthy, adds up and would give your correct answer full marks with fair alternatives and partial credit; "disagree" or "unclear" with a note otherwise. When a reference is shown, also send reference "similar" or "not_similar" with a note for a mismatch. An unclear blind answer remains flagged.
 For every flagged question:
 - A new or adapted question you wrote: find what is wrong (the key, an option, the explanation, the mark scheme or the picture), fix it with get_question and fix_question, then review it again: a fix voids its earlier review, and fix_question says which review numbers to check again. Recalculate the answer and the mark scheme after every change. For a wrong graph or simple diagram, draw it again with draw_picture. For a wrong source photo, use the reference picture workflow and review the new candidate. Send fix_question the tree from get_question with the new link in images.
-- A question copied exactly from a paper: never change a copied question to match your answer, and never an official scheme. Compare it with the paper and its mark scheme; fix it only if it was copied wrongly, otherwise leave it and tell the reviewer.
+- A question copied exactly from a paper: never change a copied question to match your answer, and never an official scheme. Compare it with the paper and its mark scheme; fix it only if it was copied wrongly, otherwise leave it: create_tests asks a person.
 - Out of syllabus, a new question you wrote: replace it with a new question on a syllabus point of the same sub-module (get_question, then fix_question with the whole tree), then review it again. If you cannot, tell the reviewer to delete it.
-- Out of syllabus, a copied question: never change it; tell the reviewer not to publish it.
+- Out of syllabus, a copied question: never change it; a person decides (create_tests).
 In your report, give the review result: how many agree with the key or the mark scheme, how many are in the syllabus, every flagged question with its title and what you did about it, and anything you could not check.`;
 /** What to do after the review: the job's tests (create_tests). */
 export const TEST_RULES = `## Tests
@@ -213,7 +213,9 @@ function questionCount(value) {
     return Number.isFinite(count) && count > 0 ? count : 50;
 }
 /** The team's rules for writing new multiple-choice questions from exam questions and revision notes. */
-function mcqTeamRules(n) {
+/** What the working rules say about an exam questions PDF does not hold for a book. */
+const TEXTBOOK_WORKING_RULES = WORKING_RULES.split("\n").filter((l) => !l.startsWith("- Exam question PDFs restart")).join("\n");
+function mcqTeamRules(n, { book = false } = {}) {
     const pictures = featureCount(n);
     const tables = featureCount(n);
     const sequence = n === 50
@@ -258,8 +260,8 @@ ${sequence}
 
 ## Picture questions
 - At least ${pictures} of the ${n} questions ${pictures === 1 ? "is a picture question" : "are picture questions"} (the standard is 3 of every 50; if I ask for a different number, use mine). Spread them out.
-- Base each one on a picture question of the reference material, the exam questions PDF first. Redraw a graph, chart or simple diagram with draw_picture, keeping its assessed concept while changing values, labels or layout. For a source photograph, photomicrograph, specimen or realistic apparatus image, use the reference picture workflow. Preserve the relevant subject, scientific stage or phenomenon, assessed feature and useful composition, while creating an original, visibly different image. Never put the original source crop in an adapted question. Never replace a photo or micrograph with a schematic.
-- When the exam questions PDF has more picture questions than that, match the number of picture questions in the exam questions PDF: count them and give start_job exam_images. Every figure recorded for the job needs its own question with a picture of its own kind: an extra graph never stands in for a missing photograph. If one cannot be recreated accurately now, do not fake it or drop it: leave it open and say so in the report.
+- Base each one on a picture question of the reference material${book ? "" : ", the exam questions PDF first"}. Redraw a graph, chart or simple diagram with draw_picture, keeping its assessed concept while changing values, labels or layout. For a source photograph, photomicrograph, specimen or realistic apparatus image, use the reference picture workflow. Preserve the relevant subject, scientific stage or phenomenon, assessed feature and useful composition, while creating an original, visibly different image. Never put the original source crop in an adapted question. Never replace a photo or micrograph with a schematic.
+${book ? "- A figure of the book is owed only when one of the job's questions mirrors the exercise or example that has it." : `- When the exam questions PDF has more picture questions than that, match the number of picture questions in the exam questions PDF: count them and give start_job exam_images. Every figure recorded for the job needs its own question with a picture of its own kind: an extra graph never stands in for a missing photograph. If one cannot be recreated accurately now, do not fake it or drop it: leave it open and say so in the report.`}
 - Use draw_picture for supported graphs and simple diagrams. Use the reference picture workflow for source photos and photomicrographs. Never put the original source crop in an adapted question. Put the reviewed or drawn link in image_url.
 - Two forms:
   - One picture with text options (layout "single"), e.g. a graph the student reads or interprets.
@@ -409,13 +411,13 @@ Steps:
 10. Compare every picture with its source (review_question_picture), then call create_tests with all the set codes.
 11. Call quality_report and give me its text unchanged. Add the sections of the book you used, any whose relevance was not confirmed, and anything you could not verify.
 
-${WORKING_RULES}
+${TEXTBOOK_WORKING_RULES}
 
 ${SYLLABUS_RULES}
 
 ${textbookRules(n)}
 
-${mcqTeamRules(n)}
+${mcqTeamRules(n, { book: true })}
 
 ${QUESTION_RULES}
 

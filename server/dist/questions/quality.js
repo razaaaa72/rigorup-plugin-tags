@@ -242,7 +242,7 @@ export function literalNewlineProblems(text, where) {
 function mathStyleProblems(whole, where) {
     const out = [];
     // Words and units inside \text{...} are not maths: "km/h" there is no fraction.
-    const expression = whole.replace(/\\(?:text|textrm|textit|textbf|mathrm)\s*\{[^{}]*\}/g, "\\text{}");
+    const expression = whole.replace(/\\(?:text|textrm|textit|textbf|mathrm)\s*\{([^{}]*)\}/g, (all, inner) => (/[_^]|\d\s*[\/*×]\s*\d/.test(inner) ? all : "\\text{}"));
     if (/[A-Za-z0-9})][\^_]\s*(?!\{)(?:[A-Za-z0-9]|\\[A-Za-z]+)/.test(expression))
         out.push(`${where}: put every exponent and subscript in curly braces, for example $x^{2}$ or $H_{2}O$.`);
     if (/[A-Za-z0-9})]\s*\/\s*(?:[A-Za-z0-9({\\])/.test(expression))
@@ -342,8 +342,12 @@ export function mathsProblems(text, where) {
         /\b\d+(?:\.\d+)?\s*\\?%/,
         /\b(?:H\d+O|H2O|CO2|O2|N2|Cl2|NaCl)\b/i,
     ];
-    // "2025/26" is a year and "24/7" a phrase, not a fraction.
-    const words = outsideMath.replace(/(?<![\d/])((?:19|20)\d\d)\/(\d{4}|\d\d)(?![\d/])/g, (all, from, to) => (Number(to) % 100 === (Number(from) + 1) % 100 ? " " : all)).replace(/(?<![\d/])24\/7(?![\d/])/g, " ");
+    // "2025/26" is a year and "24/7" a phrase, not a fraction. Nor are decades, spans of years or pages, or "In 1945 a…" maths.
+    const words = outsideMath.replace(/(?<![\d/])((?:19|20)\d\d)\/(\d{4}|\d\d)(?![\d/])/g, (all, from, to) => (Number(to) % 100 === (Number(from) + 1) % 100 ? " " : all)).replace(/(?<![\d/])(?:24\/7|50\/50)(?![\d/])/g, " ")
+        .replace(/(?<![\d/])((?:19|20)\d\d)\/(\d)(?![\d/])/g, (all, from, to) => (Number(to) === (Number(from) + 1) % 10 ? " " : all)).replace(/\bthe 9\/11\b|\b9\/11(?= (?:attack|terror|hijack))/gi, " ")
+        .replace(/\b(?:1\d|20)\d0s\b/g, " ").replace(/\b(1\d{3}|20\d\d)-(\d{4}|\d\d)\b/g, (all, from, to) => (Number(to.length === 4 ? to : from.slice(0, 2) + to) > Number(from) ? " " : all))
+        .replace(/\b(pages?|pp\.?|lines?|paragraphs?|questions?|chapters?|figures?|years?|ages?|aged|verses?|steps?|articles?)\s+\d+\s?-\s?\d+\b/gi, "$1 ")
+        .replace(/(?<=\b\d+) (?:a(?= \p{Ll}{2,})|A(?=[ -]levels?\b))/gu, " ");
     if (/[\u00BC-\u00BE\u2150-\u215E]/.test(words))
         out.push(`${where}: write a fraction as $\\frac{1}{2}$, not with a single character such as ½.`);
     if (rawMathPatterns.some((re) => re.test(words)))
@@ -506,9 +510,11 @@ const SIMILAR = 0.5;
  */
 export function comparisonsFor(saved, key, limit = 4) {
     const entries = Object.entries(saved ?? {}).filter(([, q]) => q.fp), at = entries.findIndex(([k]) => k === key);
-    if (at < 1) return [];
+    if (at < 0) return [];
+    // A question changed after it was saved is compared with the later ones too.
+    const others = entries[at][1].changed ? entries.filter((_, i) => i !== at) : entries.slice(0, at);
     const me = entries[at][1].fp, words = wordsOf(me.content);
-    return entries.slice(0, at).map(([k, { fp }]) => ({ key: k, content: fp.content, answer: fp.answer,
+    return others.map(([k, { fp }]) => ({ key: k, content: fp.content, answer: fp.answer,
         score: (me.point && pointOf(fp.point) === pointOf(me.point) ? 2 : 0) + (me.answer && fp.answer === me.answer ? 2 : 0) + similarity(words, wordsOf(fp.content)) * 3 }))
         .filter((c) => c.score >= 1).sort((a, b) => b.score - a.score).slice(0, limit);
 }

@@ -5,6 +5,7 @@ import { withArgumentHints } from "./arguments.js";
 import { envLine } from "./config.js";
 import { fileLock } from "./auth/lock.js";
 import { SignedOutError, UserFacingError } from "./errors.js";
+import { acceptedAsPrinted, askAsPrinted } from "./approval/flags.js";
 import { matchProblems, referenceOptions, registerTextbookTools, textbookProblems, textbookStart } from "./questions/textbook.js";
 import { createQuestionsPrompt, createTextbookPrompt, diagnosticPrompt, fixQuestionPrompt, importExamPrompt, MCP_ROUTING_INSTRUCTIONS, QUESTION_RULES, REVIEW_RULES, SYLLABUS_RULES, TEST_RULES } from "./guidance.js";
 import { cropPdf, MAX_PAGES_TEXT_ONLY, MAX_PAGES_WITH_IMAGES, readPdf } from "./pdf/reader.js";
@@ -583,6 +584,7 @@ async function refreshJob(ctx, job) {
             if (fp.text !== saved.fp.text) {
                 if (job.flags?.[key]) delete job.flags[key];
                 saved.verified = false;
+                saved.changed = true;
                 if (saved.diagnostic) saved.diagnostic.verified = false;
                 if (job.kind === "paper") saved.scheme_verified = false;
             }
@@ -831,8 +833,10 @@ async function recordComparisons(stateDir, found) {
         const job = await jobOfQuestion(stateDir, id), key = keyOfQuestion(job, id);
         if (!key) continue;
         job.compared = { ...job.compared, [key]: { with: comparisonsOf(job, id).map((c) => c.key), same_as } };
-        if (same_as.length && !job.flags?.[key]?.decision) {
-            job.flags = { ...job.flags, [key]: { kind: "same_idea", with: same_as[0] } };
+        // An earlier "distinct" stands only for the questions a reader had named when it was made.
+        const settled = job.flags?.[key];
+        if (same_as.length && !(settled?.decision && settled.kind === "same_idea" && same_as.every((k) => (settled.same_as ?? [settled.with]).includes(k)))) {
+            job.flags = { ...job.flags, [key]: { kind: "same_idea", with: same_as[0], same_as } };
             lines.push(`- ${key} tests the same thing as ${same_as.join(", ")}: change one with fix_question, or settle it with resolve_quality_flag.`);
         }
         await saveJob(stateDir, job);
@@ -922,16 +926,17 @@ async function jobProgress(ctx, code) {
         const state = reviewState(review);
         for (const [i, id] of review.ids.entries()) {
             if (!ids.includes(id) || !owned.has(id) || review.versions?.[i + 1] !== questionVersion(byId.get(id))) continue;
-            if (state.flagged.includes(i + 1)) flagged.add(id);
+            if (state.flagged.includes(i + 1) && !await acceptedAsPrinted(ctx.config.stateDir, job, keyOfQuestion(job, id), review.versions[i + 1], review, i + 1)) flagged.add(id);
             else if (!state.missing.includes(i + 1)) covered.add(id);
         }
     }
     const subModules = new Set(sets.flatMap((s) => s.sub_modules ?? []));
     const titles = new Map((course.modules ?? []).flatMap((m) => (m.sub_modules ?? []).map((sub) => [sub.id, sub.title?.trim()])));
     // A job of fewer questions than a Focused test holds was never going to fill it: the quality report says so, and does not wait for it.
+    const allSaved = Boolean(job.plan) && saved.length >= job.plan.count;
     const fits = (spec) => job.kind !== "new_mcqs" || !job.plan || ["easy", "medium", "hard"].every((level) => job.plan[level] >= spec[level]);
     const tooSmall = FOCUSED_TESTS.filter((spec) => !fits(spec)).map((spec) => spec.level);
-    const focusSpecs = new Map(), focusIssues = [], owedIssues = [];
+    const focusSpecs = new Map(), focusIssues = [], owedIssues = [], unfilled = [];
     for (const sub of subModules) {
         const title = titles.get(sub);
         const own = trees.filter((t) => t.sub_module_id === sub);
@@ -941,7 +946,9 @@ async function jobProgress(ctx, code) {
             const selection = chooseFocused(spec, own);
             if (selection.problem) {
                 focusIssues.push(`${name}: ${selection.problem}.`);
-                if (fits(spec)) owedIssues.push(name);
+                // With every planned question saved, no more will come: a sub-module's test its questions cannot fill is reported, not awaited.
+                if (job.kind === "new_mcqs" && allSaved) unfilled.push(name);
+                else if (fits(spec)) owedIssues.push(name);
             }
             else focusSpecs.set(name, { sub, spec });
         }
@@ -1009,7 +1016,7 @@ async function jobProgress(ctx, code) {
     const status = !ids.length || missing.includes("verify_tests_in_dashboard") ? "BLOCKED" : missing.includes("finish_reviews") ? "REVIEW_PENDING"
         : missing.length ? "PARTIALLY_COMPLETED" : "COMPLETED";
     const ledgers = Object.fromEntries(Object.entries(job.saved ?? {}).filter(([, q]) => byId.has(q.id)).map(([key, q]) => [key, questionLedger(byId.get(q.id), key, q)]));
-    const owedTests = tooSmall.length && subModules.size && titles.get([...subModules][0]) ? subModules.size * (FOCUSED_TESTS.length - tooSmall.length) : null;
+    const owedTests = job.kind === "new_mcqs" && allSaved && unfilled.length ? focusSpecs.size : tooSmall.length && subModules.size && titles.get([...subModules][0]) ? subModules.size * (FOCUSED_TESTS.length - tooSmall.length) : null;
     const owed = owedTests === null ? missing : missing.filter((m) => !(m === "resolve_focused_eligibility" && !owedIssues.length) && !(m === "create_tests" && actual.length >= owedTests));
     const quality = qualityStatus({ job, gate, ledgers, flags, progress: { missing_operations: owed, saved_count: owned.size } });
     return {
@@ -1023,7 +1030,7 @@ async function jobProgress(ctx, code) {
         uncertain_question_keys: Object.keys(job.uncertain ?? {}),
         reviewed_count: covered.size, flagged_count: flagged.size, expected_test_count: expected,
         actual_test_count: actual.length, tests: actual, classification_repairs: repairs,
-        focused_tests_not_planned: tooSmall, quality_operations: owed,
+        focused_tests_not_planned: tooSmall, focused_tests_unfilled: unfilled, quality_operations: owed,
         focused_eligibility_issues: job.kind === "new_mcqs" ? focusIssues : [],
         missing_operations: missing, next_action: missing[0] ?? "none",
         next_action_detail: ({
@@ -1047,7 +1054,23 @@ async function jobProgress(ctx, code) {
 export function createServer(getContext, updates) {
     const server = withArgumentHints(new McpServer({ name: "rigorup", version: VERSION }, { instructions: MCP_ROUTING_INSTRUCTIONS }));
     /** Every tool reply; the first one after a newer release is found also carries the update notice. */
-    const runTool = (work) => run(getContext, work, () => updates?.takeNotice() ?? null);
+    // A person may sign while a save runs: the decision is written when no tool holds the job, or that save would be refused.
+    // shortcut: holds within this process only; another chat's process still gets "changed in another session" and retries.
+    const active = new Set();
+    let deciding = Promise.resolve();
+    const unlocked = (work) => run(getContext, work, () => updates?.takeNotice() ?? null);
+    const runTool = async (work) => {
+        await deciding;
+        const call = unlocked(work);
+        active.add(call);
+        try { return await call; }
+        finally { active.delete(call); }
+    };
+    const whenIdle = (work) => {
+        const turn = deciding.then(() => Promise.allSettled([...active])).then(work);
+        deciding = turn.catch(() => { });
+        return turn;
+    };
     const testTool = (work) => runTool((ctx) => fileLock(ctx.config.stateDir, "test-creation.lock")(() => work(ctx)));
     const structuredTool = (work) => async () => {
         let data;
@@ -1061,7 +1084,7 @@ export function createServer(getContext, updates) {
     registerPictureRequests(server, runTool);
     registerFigureTools(server, runTool);
     registerTextbookTools(server, runTool);
-    registerApprovalTools(server, runTool, VERSION);
+    registerApprovalTools(server, unlocked, VERSION, whenIdle);
     registerLedgerTools(server, runTool, jobProgress, VERSION);
     let activeLogin = null;
     let activeGeminiSetup = null;
@@ -1355,9 +1378,14 @@ export function createServer(getContext, updates) {
             newReference = { ...checked.ref, verified: checked.verified, ...(job.textbook ? { aspects: true } : {}) };
         }
         if (job?.textbook) {
-            const strays = await textbookProblems(job, [proposed], ["question"], new Map([["question", { ref: newReference ?? Object.values(job.saved).find((q) => String(q.id).toLowerCase() === id)?.reference }]]));
+            const strays = await textbookProblems(job, [proposed], ["question"]);
             if (strays.length) throw new UserFacingError(`Not saved. ${strays.join(" ")}`);
         }
+        // Changed words may repeat another question of the job, as new ones may.
+        const others = job && job.kind !== "paper" && jobKey ? Object.entries(job.saved).filter(([k, q]) => k !== jobKey && q.fp).map(([, q]) => q.fp) : [];
+        const asRow = { ...proposed, syllabus_point: job?.saved[jobKey]?.fp?.point }, reworded = job?.saved[jobKey]?.fp && fingerprint(asRow, jobKey).text !== job.saved[jobKey].fp.text;
+        const repeats = reworded ? duplicateProblems([asRow], () => jobKey, others) : [];
+        if (repeats.length) throw new UserFacingError(`Not saved. ${repeats.join(" ")}`);
         const invalidPictures=pictureProblems(proposed,ctx.config.supabaseUrl,'tree');
         if(invalidPictures.length) throw new UserFacingError('Not saved. Fix these pictures first:\n'+invalidPictures.join('\n'));
         const approvals=await approvalProblems(ctx.config.stateDir,proposed,current,{key:job ? Object.entries(job.saved).find(([, q]) => String(q.id).toLowerCase() === id)?.[0] : null,job_code:job?.code ?? null});
@@ -1406,6 +1434,12 @@ export function createServer(getContext, updates) {
                     }
                 }
                 await refreshJob(ctx, job);
+                const twin = reworded && enforced(job) ? similarQuestions([asRow], () => jobKey, others)[0] : null;
+                if (twin) {
+                    job.flags = { ...job.flags, [jobKey]: { kind: "similar", with: twin.with } };
+                    await saveJob(ctx.config.stateDir, job);
+                    out.push("", `It now looks like ${twin.with}. Change it, or settle it with resolve_quality_flag.`);
+                }
                 if (entry && job.kind !== "diagnostic" && !(job.kind === "paper" && job.mode === "exact"))
                     referenceLine = entry.reference_verified
                         ? "Its reference was checked in the PDF again and still counts. The repeated review judges whether the changed question mirrors it."
@@ -2008,7 +2042,7 @@ export function createServer(getContext, updates) {
             if (problems.length)
                 throw new UserFacingError(`Nothing saved. Fix these references first: each one is a real question of the job's reference PDFs, as printed there.\n${problems.slice(0, 60).join("\n")}`);
         }
-        const strays = await textbookProblems(job, rows, keys, refs);
+        const strays = await textbookProblems(job, rows, keys);
         if (strays.length) {
             await recordRefusal(ctx, job, keys, strays);
             throw new UserFacingError(`Nothing saved. Fix these first (textbook job):\n${strays.slice(0, 60).map((p) => `- ${p}`).join("\n")}`);
@@ -3002,7 +3036,7 @@ export function createServer(getContext, updates) {
         }
         // The review must be finished: every question answered (and, for open-ended questions, every part).
         const unanswered = [];
-        const flagged = [];
+        const flagged = [], printed = [];
         const covered = new Set();
         for (const set of sets) {
             for (const code of reviewCodesOf(set)) {
@@ -3011,20 +3045,31 @@ export function createServer(getContext, updates) {
                 const state = reviewState(review);
                 if (state.missing.length)
                     unanswered.push(`${code} (Review ${state.missing.join(", ")})`);
-                flagged.push(...state.flagged.map((n) => `Review ${n} of ${code}`));
                 for (const [i, id] of review.ids.entries()) {
                     const tree = await ctx.api.getQuestion(id);
                     if (!tree || review.versions?.[i + 1] !== questionVersion(tree)) {
                         unanswered.push(`${code} (Review ${i + 1} changed or has no saved version)`);
                         continue;
                     }
-                    if (!state.missing.includes(i + 1) && !state.flagged.includes(i + 1)) covered.add(id);
+                    if (state.flagged.includes(i + 1)) {
+                        const job = paperJobs[0], key = job ? keyOfQuestion(job, id) : null, version = review.versions[i + 1];
+                        if (!key || !await acceptedAsPrinted(ctx.config.stateDir, job, key, version, review, i + 1)) {
+                            flagged.push(`Review ${i + 1} of ${code}`);
+                            if (key && job.mode === "exact") printed.push({ key, tree, version, review, n: i + 1 });
+                            continue;
+                        }
+                    }
+                    if (!state.missing.includes(i + 1)) covered.add(id);
                 }
             }
         }
         if (unanswered.length)
             throw new UserFacingError(`Nothing made. Finish the review first: no answer, explanation check or marking check yet for ${unanswered.join("; ")}. Then call create_tests again.`);
         const uncovered = sets.flatMap((s) => s.ids).filter((id) => !covered.has(id));
+        if (flagged.length && printed.length === flagged.length) {
+            await askAsPrinted(ctx.config.stateDir, paperJobs[0], printed);
+            throw new UserFacingError(`Nothing made. The review doubts ${flagged.length === 1 ? "a copied question" : "copied questions"}: ${printed.map((p) => p.key).join(", ")}. Correct only what was copied wrongly (fix_question). If they stand as in the paper, a person decides whether they stay in the test: call request_human_approval, then create_tests again.`);
+        }
         if (flagged.length)
             throw new UserFacingError(`Nothing made. The review flagged ${flagged.join(", ")}. Fix those questions (fix_question), review them again, then call create_tests again.`);
         if (uncovered.length)
