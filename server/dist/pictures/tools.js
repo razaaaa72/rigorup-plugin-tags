@@ -4,7 +4,8 @@ import { z } from "zod";
 import { cropPdf } from "../pdf/reader.js";
 import { pdfKey } from "../questions/sources.js";
 import { figureJob } from "./figure-tools.js";
-import { assertMethod, drawnError, drawnForPhoto, findFigure, figuresAt, referenceKind, requireFigure, sourcePdf } from "./figures.js";
+import { findJob } from "../questions/jobs.js";
+import { enforced, assertMethod, drawnError, drawnForPhoto, findFigure, figuresAt, referenceKind, requireFigure, sourcePdf } from "./figures.js";
 import { UserFacingError } from "../errors.js";
 import { CandidateStore, REFERENCE_KINDS, classifyReference, referenceProvenance, pngImage,
     updateRecord, containsPicture, rasterEvidence, reviewMismatch, reviewedTreeHash, reviewedChoice, namesKey, bareAnswer } from "./workflow.js";
@@ -19,6 +20,8 @@ const reference = {path:z.string().min(1).max(2000),page:z.number().int().min(1)
 /** The recorded figures of the job that a crop shows, each one allowed to be made this way. Its recorded kind wins over the one sent. */
 export async function linkFigures(ctx,args,method) {
     if(!args.job_code) return {};
+    const own=await findJob(ctx.config.stateDir,args.job_code);
+    if(!enforced(own) || !sourcePdf(own)) return {job_id:own.code};
     const job=await figureJob(ctx,args.job_code);
     const at=pdfKey(args.path)===sourcePdf(job) ? figuresAt(job,args.page,args.box) : [];
     const figures=args.figure_id ? [requireFigure(job,args.figure_id)] : at;

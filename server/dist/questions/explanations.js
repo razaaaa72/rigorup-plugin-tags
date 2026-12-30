@@ -20,7 +20,7 @@ export function parseExplanation(text) {
     const src = String(text ?? "").replace(/\r\n/g, "\n");
     const marks = [];
     for (const [field, name] of HEADS) {
-        const all = [...src.matchAll(new RegExp(`(?:^|\\n)${MARK}${name}${MARK}:${MARK}`, "gi"))];
+        const all = [...src.matchAll(new RegExp(`(?:^|\\n)${MARK}${name}${MARK}:[*_ \\t]*(?:\\n[ \\t]*)*`, "gi"))];
         if (all.length !== 1) return null;
         marks.push({ field, at: all[0].index, end: all[0].index + all[0][0].length });
     }

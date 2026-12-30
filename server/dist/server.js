@@ -723,7 +723,8 @@ async function figureStart(ctx, job) {
 async function coverProblems(pdf, [, year, , code]) {
     const cover = await pageText(pdf, 1).catch(() => "");
     const codes = [...new Set([...cover.matchAll(/\b(\d{4}\/\d{2})\b/g)].map((m) => m[1]))];
-    const years = [...new Set([...cover.matchAll(/\b(20\d{2})\b/g)].map((m) => m[1]))];
+    const dated = cover.replace(/(?:©|\(c\)|\bcopyright\b)[^\n]{0,60}?\b20\d{2}\b/gi, " "); // the year of the copyright line is not the sitting's
+    const years = [...new Set([...dated.matchAll(/\b(20\d{2})\b/g)].map((m) => m[1]))];
     return { problems: [...(codes.length && !codes.includes(code) ? [`the cover prints ${codes.join(", ")}, not ${code}`] : []), ...(years.length && !years.includes(year) ? [`the cover prints ${years.join(", ")}, not ${year}`] : [])],
         verified: { code: codes.includes(code), year: years.includes(year) } };
 }
@@ -940,7 +941,7 @@ async function jobProgress(ctx, code) {
     if (gate && !gate.complete) missing.splice(missing.findIndex((m) => m.startsWith("create_")) < 0 ? missing.length : missing.findIndex((m) => m.startsWith("create_")), 0, "resolve_source_pictures");
     const status = !ids.length || missing.includes("verify_tests_in_dashboard") ? "BLOCKED" : missing.includes("finish_reviews") ? "REVIEW_PENDING"
         : missing.length ? "PARTIALLY_COMPLETED" : "COMPLETED";
-    const ledgers = Object.fromEntries(Object.entries(job.saved ?? {}).filter(([, q]) => byId.has(q.id)).map(([key, q]) => [key, questionLedger(byId.get(q.id), key)]));
+    const ledgers = Object.fromEntries(Object.entries(job.saved ?? {}).filter(([, q]) => byId.has(q.id)).map(([key, q]) => [key, questionLedger(byId.get(q.id), key, q)]));
     const quality = qualityStatus({ job, gate, ledgers, flags, progress: { missing_operations: missing, saved_count: owned.size } });
     return {
         status, quality_status: quality, questions_flagged_as_alike: flags.map((f) => `${f.key} and ${f.with}`),
@@ -1991,7 +1992,7 @@ export function createServer(getContext, updates) {
                         voided.push(...(await voidReviews(ctx.config.stateDir, s.id)));
                     if (job.attempts?.[key]) delete job.attempts[key];
                     if (job.flags?.[key]) delete job.flags[key];
-                    job.saved[key] = { id: s.id, ...(enforced(job) && sourcePdf(job) ? { figures: [...new Set((await mappedFigures(ctx.config.stateDir, job, row)).flatMap((m) => m.figures.map((f) => f.id)))] } : {}), difficulty: row.difficulty ?? null, image: hasPicture(row), table: hasTable(row), verified: verified(key), reference_verified: verified(key), reference: refs.get(key)?.ref ?? null, fp,
+                    job.saved[key] = { id: s.id, ...(enforced(job) && sourcePdf(job) ? { figures: [...new Set((await mappedFigures(ctx.config.stateDir, job, row)).flatMap((m) => m.figures.map((f) => f.id)))] } : {}), difficulty: row.difficulty ?? null, image: hasPicture(row), table: hasTable(row), ...(passageTables.has(String(row.passage_key ?? "")) ? { passage_table: true } : {}), verified: verified(key), reference_verified: verified(key), reference: refs.get(key)?.ref ?? null, fp,
                         ...(paperJob ? { scheme_verified: schemeTextVerified(row, key, schemePages) } : {}),
                         ...(diagnostic ? { diagnostic: diagnosticEvidenceByKey.get(key), sub_module_id: row.sub_module_id } : {}) };
                 }
@@ -2088,6 +2089,7 @@ export function createServer(getContext, updates) {
         const tags = paperTags(paper);
         if (job && JSON.stringify(tags.slice(0, 4)) !== JSON.stringify(job.paper.slice(0, 4)))
             throw new UserFacingError(`Nothing saved. These paper details (${tags.slice(0, 4).join(" ")}) are not job ${job.code}'s paper (${job.paper.slice(0, 4).join(" ")}).`);
+        const passageNote = (passage) => passage && hasTable({ content: passage.content }) ? { passage_table: true } : {};
         const adapted = job?.mode === "adapted";
         const numbers = job ? job.inventory.questions.map((q) => q.number) : [];
         const registered = await registeredIds(ctx, job.code);
@@ -2149,7 +2151,9 @@ export function createServer(getContext, updates) {
             items.push({ item, i, key, ref });
         }
         if (before.length || wrongPictures.length) {
-            const label = (line) => line.replace(/^- (?:Question )?/, "");
+            // Some checks name a question by its title: the tries are counted by its number on the paper.
+            const titled = payload.questions.map(({ tree, key }, i) => [name(tree, i), questionNumber(key)]).filter(([, key]) => key).sort((a, b) => b[0].length - a[0].length);
+            const label = (line) => { const text = line.replace(/^- /, ""), own = titled.find(([title]) => text.startsWith(title)); return own ? `${own[1]}${text.slice(own[0].length)}` : text.replace(/^Question /, ""); };
             await recordRefusal(ctx, job, items.map((q) => q.key), [...before.map(label), ...wrongPictures.filter((w) => w.data.code !== "SOURCE_INVENTORY_INCOMPLETE").map((w) => label(w.text))]);
         }
         refuseFigures(wrongPictures);
@@ -2231,7 +2235,7 @@ export function createServer(getContext, updates) {
                 if (matches.length === 1) {
                     const id = matches[0].id;
                     delete job.uncertain[key];
-                    job.saved[key] = { id, title: unsure.title, reference_verified: ref?.verified === true, reference: ref, scheme_verified: schemeTextVerified(item.tree, key, schemePages) };
+                    job.saved[key] = { id, ...passageNote(unsure.passage), title: unsure.title, reference_verified: ref?.verified === true, reference: ref, scheme_verified: schemeTextVerified(item.tree, key, schemePages) };
                     savedTrees.push({ id, question: item.tree });
                     if (reviewable(item.tree)) { mcqIds.push(id); mcqRefs.push(ref); }
                     else { writtenIds.push(id); writtenRefs.push(ref); }
@@ -2266,7 +2270,7 @@ export function createServer(getContext, updates) {
                         }
                         savedTrees.push({ id: outcome.id, question: item.tree });
                         if (job && key)
-                            job.saved[key] = { id: outcome.id, title: item.tree.title, reference_verified: ref?.verified === true, reference: ref, scheme_verified: schemeTextVerified(item.tree, key, schemePages) };
+                            job.saved[key] = { id: outcome.id, ...passageNote(item.passage), title: item.tree.title, reference_verified: ref?.verified === true, reference: ref, scheme_verified: schemeTextVerified(item.tree, key, schemePages) };
                         delete job.uncertain[key];
                         if (job.attempts?.[key]) delete job.attempts[key];
                     }

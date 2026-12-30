@@ -9,6 +9,11 @@ function blocks(text) {
     }
     return out;
 }
+/** Does this $ open maths? Not a price: the closing $ follows no space and stands before no digit. */
+function opensMaths(line, i) {
+    const end = line.indexOf("$", i + 1);
+    return end > i + 1 && !/\s/.test(line[i + 1]) && !/\s/.test(line[end - 1]) && !/\d/.test(line[end + 1] ?? "");
+}
 /** The cells of a row. A pipe inside $...$ or after a backslash is text. */
 export function cells(line) {
     const out = [""];
@@ -16,7 +21,7 @@ export function cells(line) {
     for (let i = 0; i < line.length; i++) {
         const c = line[i];
         if (c === "\\" && i + 1 < line.length) { out[out.length - 1] += c + line[++i]; continue; }
-        if (c === "$" && (maths || line.indexOf("$", i + 1) > 0)) maths = !maths;
+        if (c === "$") maths = maths ? false : opensMaths(line, i);
         if (c === "|" && !maths) out.push(""); else out[out.length - 1] += c;
     }
     if (!out[0].trim()) out.shift();
@@ -28,7 +33,8 @@ const RULE = /^:?-+:?$/;
 export function tableProblems(text, where) {
     const out = [];
     for (const rows of blocks(text)) {
-        if (rows.length < 2 && !/\|.*\|/.test(rows[0].slice(1))) continue; // a sentence that starts with |x|
+        // |a| = 5 and |b| = 3 is a sentence, on one line or several: a table's row is | text | text |.
+        if (!RULE.test(cells(rows[1] ?? "x")[0] ?? "") && !rows.every((r) => /^\|\s.*\s\|$/.test(r))) continue;
         const [head, rule, ...body] = rows.map(cells);
         if (!rule || !rule.length || !rule.every((c) => RULE.test(c))) {
             out.push(`${where}: a table has no | --- | line under its heading row, so it shows as text.`);

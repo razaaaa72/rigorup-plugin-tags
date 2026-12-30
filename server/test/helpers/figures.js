@@ -106,6 +106,7 @@ export function world() {
             getTrees: async (ids) => ids.map((q) => stored.get(q)).filter(Boolean).map((q) => structuredClone(q)),
             getQuestionRows: async (ids) => ids.filter((q) => stored.has(q)).map((q) => ({ id: q, course_id: COURSE, paragraph_id: null })),
             editParts: async (q, request) => { for (const { id: _, ...p } of request.parts) Object.assign(stored.get(q), p); return { ok: true, warnings: [] }; },
+            saveTree: async (request) => { const q = id("tree", stored.size); stored.set(q, { id: q, ...request.tree, course_id: COURSE, updated_at: "2026-12-30T10:00:00Z" }); return { ok: true, id: q, warnings: [] }; },
             updateTree: async (request) => { stored.set(request.tree.id, { ...stored.get(request.tree.id), ...request.tree }); return { ok: true, warnings: [] }; },
             getCourseForTests: async () => ({ id: COURSE, subject: "Physics", marking_schema: null, marking_schema_id: null, course_structure: { modules: TREE } }),
             listTests: async () => inserts.map((t, i) => ({ id: `test-${i + 1}`, description: t.description, status: t.status })),

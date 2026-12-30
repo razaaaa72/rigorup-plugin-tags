@@ -2,26 +2,25 @@ import { z } from "zod";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { UserFacingError } from "../errors.js";
 import { cropPdf } from "../pdf/reader.js";
-import { findJob, saveJob } from "../questions/jobs.js";
+import { findJob, noteComparison, saveJob } from "../questions/jobs.js";
 import { findSource } from "../questions/sources.js";
 import { pixelEvidence } from "../pdf/figures.js";
 import { pictureBytes } from "./approval.js";
 import { pngImage } from "./workflow.js";
-import { ALWAYS_CHECKED, allowedMethods, CATEGORIES, COMPARISON_CHECKS, enforced, figureCrop, figuresOf, gapText, inventoryGaps, isExact,
-    jobScan, looksPhotographic, mappedFigures, recordExclusion, recordFigure, required, requireFigure, sourcePdf } from "./figures.js";
+import { ALWAYS_CHECKED, CATEGORIES, COMPARISON_CHECKS, allowedMethods, enforced, figureCrop, figuresOf, gapText, inventoryGaps, isExact, jobScan, keepCrop, looksPhotographic, mappedFigures, questionsOf, recordExclusion, recordFigure, requireFigure, required, reviewKey, sourcePdf } from "./figures.js";
 
 const jobCode = z.string().regex(/^jb-[0-9a-f]{6}$/i).describe("The job_code start_job gave.");
 const box = z.object({ left: z.number().min(0).max(1), top: z.number().min(0).max(1), right: z.number().min(0).max(1), bottom: z.number().min(0).max(1) });
 const SHEET = 12;
 const reply = (text, data, images = []) => ({ text: `${text}\n${JSON.stringify(data)}`, structuredContent: data, images: images.map((png) => ({ data: png, mimeType: "image/png" })) });
 /** The job, held to the figure rules, with its source PDF scanned. */
-export async function figureJob(ctx, code) {
+export async function figureJob(ctx, code, options) {
     const job = await findJob(ctx.config.stateDir, code);
     if (!sourcePdf(job)) throw new UserFacingError("This job has no source PDF with figures to record (diagnostic tests are text only).");
     if (!enforced(job)) throw new UserFacingError(`Job ${job.code} was started with an earlier release and goes on under its rules. Its source figures were never recorded, so its pictures are reported as not verified.`);
     const source = await findSource(ctx.config.stateDir, sourcePdf(job));
     if (!source) throw new UserFacingError("The source PDF was not read on this computer, or changed since. Read every page with read_pdf first.");
-    await jobScan(ctx.config.stateDir, job, source.page_count);
+    await jobScan(ctx.config.stateDir, job, source.page_count, options);
     return job;
 }
 async function contactSheet(items) {
@@ -47,7 +46,7 @@ export function registerFigureTools(server, runTool) {
         description: "Finds the figures of the job's exam questions PDF or paper in the page itself and shows them numbered, up to 12 per call (send next_from for more). Record each one with record_source_figures.",
         inputSchema: { job_code: jobCode, from: z.number().int().min(0).default(0) }, annotations: { readOnlyHint: false, destructiveHint: false },
     }, (args) => runTool(async (ctx) => {
-        const job = await figureJob(ctx, args.job_code);
+        const job = await figureJob(ctx, args.job_code, { retry: args.from === 0 });
         await saveJob(ctx.config.stateDir, job);
         const all = job.figure_scan.pages.flatMap((p) => p.regions.map((r) => ({ ...r, page: p.page })));
         const shown = [];
@@ -78,6 +77,8 @@ export function registerFigureTools(server, runTool) {
                 labels: z.array(z.string().min(1).max(80)).max(60).optional().describe("Every printed label."),
                 leader_lines: z.array(z.string().min(1).max(200)).max(60).optional().describe('What each leader line ends on, e.g. "A: nucleus".'),
                 assessment_purpose: z.string().min(5).max(500).describe("What the student must do with it."),
+                multi_panel: z.boolean().default(false).describe("true only when the box holds several panels of one figure of one question."),
+                corrects_question: z.boolean().optional().describe("true: the question number recorded before was wrong."),
                 essential: z.boolean().default(true).describe("false only when the question can be answered in full without it."),
                 not_essential_reason: z.string().max(300).optional(),
             })).max(100).default([]),
@@ -92,15 +93,27 @@ export function registerFigureTools(server, runTool) {
     }, (args) => runTool(async (ctx) => {
         const job = await figureJob(ctx, args.job_code);
         const before = job.figures ?? { version: 1, items: [], excluded: [], pages_without_figures: [] };
-        const made = [];
-        for (const entry of args.figures) made.push((await recordFigure(ctx, job, entry)).record);
+        const made = [], crops = new Map();
+        for (const entry of args.figures) {
+            const { record, png } = await recordFigure(ctx, job, entry);
+            const twin = made.find((f) => f.id === record.id);
+            if (twin && twin.declared_category !== record.declared_category) throw new UserFacingError(`Figure ${record.id} is in this call twice, as ${twin.declared_category} and as ${record.declared_category}. Nothing was recorded.`);
+            // One figure listed once for each question that uses it.
+            if (twin) twin.shared_with = [...new Set([...questionsOf(twin), ...questionsOf(record)])].filter((q) => q !== twin.question);
+            else { made.push(record); crops.set(record.id, png); }
+        }
         // The same crop recorded again corrects the record; a person's decision about it stays when nothing changed.
         const items = [...before.items];
         for (const f of made) {
             const at = items.findIndex((o) => o.id === f.id);
             const old = items[at];
+            const lost = old ? questionsOf(old).filter((q) => !questionsOf(f).includes(q)) : [];
+            if (lost.length && !args.figures.some((e) => e.corrects_question))
+                throw new UserFacingError(`Figure ${f.id} is recorded for question ${lost.join(", ")}. If both questions use it, send the other in shared_with. If the first number was wrong, send corrects_question true. Nothing was recorded.`);
             if (old && old.declared_category === f.declared_category && old.crop_sha256 === f.crop_sha256 && old.essential === f.essential)
                 Object.assign(f, { category: old.category, status: old.status, review: old.review, waived: old.waived });
+            else if (old && old.status === "NEEDS_REVIEW" && !old.review)
+                Object.assign(f, { category: "UNKNOWN", status: "NEEDS_REVIEW", conflicts: [...new Set([...old.conflicts, ...f.conflicts, `recorded before as ${old.declared_category}, now as ${f.declared_category}`])] });
             else if (old?.review) throw new UserFacingError(`Figure ${f.id} was settled by ${old.review.reviewer}: it changes only with review_source_figure.`);
             if (at < 0) items.push(f); else items[at] = f;
         }
@@ -114,6 +127,7 @@ export function registerFigureTools(server, runTool) {
         job.figures = { ...job.figures, excluded, pages_without_figures: [...new Set([...before.pages_without_figures, ...args.pages_without_figures])].sort((a, b) => a - b) };
         if (job.kind === "new_mcqs")
             job.plan.images = Math.min(job.plan.count, Math.max(job.plan.images, new Set(required(job).map((f) => `${f.page}:${f.question}`)).size));
+        for (const f of made) await keepCrop(ctx, job, f, crops.get(f.id));
         await saveJob(ctx.config.stateDir, job);
         const data = { ...summary(job), recorded: made.map((f) => ({ id: f.id, page: f.page, question: f.question, category: f.category, status: f.status, allowed_methods: allowedMethods(f.category, { exact: isExact(job) }) })) };
         return reply(data.inventory_status === "COMPLETE" ? "Every detected figure is accounted for." : data.inventory_status === "NEEDS_REVIEW" ? "Some figures wait for a person: show them the crops and record the decision with review_source_figure." : "The inventory is not complete yet.", data);
@@ -145,7 +159,7 @@ export function registerFigureTools(server, runTool) {
     server.registerTool("review_question_picture", {
         title: "Compare a question's picture with its source",
         description: "Compares a saved question's picture with the source figure it was made for. Call it without checks to see the source, the picture, the question, the options and the answer; look at both pictures, then call it with checks (pass, fail or not_applicable for each) and a note. The verdict holds for exactly this picture and this version of the question.",
-        inputSchema: { job_code: jobCode, key: z.string().max(100).describe("The question's key in the job."), figure_id: z.string().max(20).optional(),
+        inputSchema: { job_code: jobCode, key: z.string().max(100).describe("The question's key in the job."), figure_id: z.string().max(20).optional(), image_sha256: z.string().max(64).optional().describe("Only to choose among several pictures of the question."),
             checks: z.object(Object.fromEntries(COMPARISON_CHECKS.map((c) => [c, z.enum(["pass", "fail", "not_applicable"])]))).optional(), note: z.string().max(1500).optional() },
         annotations: { destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
@@ -155,15 +169,18 @@ export function registerFigureTools(server, runTool) {
         const tree = await ctx.api.getQuestion(saved.id);
         if (!tree) throw new UserFacingError(`${args.key} could not be opened.`);
         const pairs = (await mappedFigures(ctx.config.stateDir, job, tree)).flatMap((m) => m.figures.map((figure) => ({ figure, facts: m.facts })));
-        const pair = args.figure_id ? pairs.find((p) => p.figure.id === args.figure_id) : pairs[0];
+        const wanted = pairs.filter((p) => (!args.figure_id || p.figure.id === args.figure_id) && (!args.image_sha256 || p.facts.sha256 === args.image_sha256));
+        const done = (p) => { const r = job.picture_reviews?.[reviewKey(p.figure.id, args.key, p.facts.sha256)]; return r?.passed && r.question_version === questionVersion(tree); };
+        // With checks: the picture shown last. Without: the first one still to be compared.
+        const shown = (p) => job.picture_last_view === reviewKey(p.figure.id, args.key, p.facts.sha256);
+        const pair = (args.checks ? wanted.find(shown) : null) ?? wanted.find((p) => !done(p)) ?? wanted[0];
         if (!pair) throw new UserFacingError(`${args.key} has no picture made for ${args.figure_id ?? "a source figure"}.`);
         const png = await pictureBytes(ctx.config.stateDir, pair.facts);
         if (!png) throw new UserFacingError("The uploaded picture's stored bytes are missing or changed, so it cannot be compared. Make the picture again.");
-        const version = questionVersion(tree), id = `${pair.figure.id}:${args.key}`;
+        const version = questionVersion(tree), id = reviewKey(pair.figure.id, args.key, pair.facts.sha256);
         const { figure } = pair;
         if (!args.checks) {
-            job.picture_views = { ...job.picture_views, [id]: { image_sha256: pair.facts.sha256, question_version: version } };
-            await saveJob(ctx.config.stateDir, job);
+            await noteComparison(ctx.config.stateDir, job.code, { picture_last_view: id, picture_views: { [id]: { image_sha256: pair.facts.sha256, question_version: version } } });
             const data = { key: args.key, figure_id: figure.id, category: figure.category, method: pair.facts.method, image_sha256: pair.facts.sha256, assessment_purpose: figure.assessment_purpose,
                 required_features: figure.required_features, labels: figure.labels, leader_lines: figure.leader_lines, question: { content: tree.content, answer_options: tree.answer_options, correct_answers: tree.correct_answers, parts: tree.parts },
                 checks: COMPARISON_CHECKS, never_not_applicable: ALWAYS_CHECKED };
@@ -176,8 +193,7 @@ export function registerFigureTools(server, runTool) {
         if (skipped.length) throw new UserFacingError(`These checks always apply: ${skipped.join(", ")}.`);
         if ((args.note ?? "").trim().length < 20) throw new UserFacingError("Send a note saying what you compared, in at least 20 characters.");
         const failed = COMPARISON_CHECKS.filter((c) => args.checks[c] === "fail");
-        job.picture_reviews = { ...job.picture_reviews, [id]: { figure_id: figure.id, key: args.key, image_sha256: pair.facts.sha256, question_version: version, checks: args.checks, passed: !failed.length, failed, note: args.note.trim(), at: new Date().toISOString() } };
-        await saveJob(ctx.config.stateDir, job);
+        await noteComparison(ctx.config.stateDir, job.code, { picture_reviews: { [id]: { figure_id: figure.id, key: args.key, image_sha256: pair.facts.sha256, question_version: version, checks: args.checks, passed: !failed.length, failed, note: args.note.trim(), at: new Date().toISOString() } } });
         return reply(failed.length ? `Recorded: the picture does not match its source (${failed.join(", ")}). Correct the picture or the question, then compare again.` : "Recorded: the picture matches its source.", { key: args.key, figure_id: figure.id, passed: !failed.length, failed });
     }));
 }

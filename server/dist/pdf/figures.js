@@ -77,11 +77,24 @@ export async function pageFigures(path, number) {
             const w = r.x1 - r.x0, h = r.y1 - r.y0;
             if (w < MIN_WIDTH * width || h < MIN_HEIGHT * height) return [];
             if (onlyRules(ink, width, r)) return [];
-            return [{ left: round(r.x0 / width), top: round(r.y0 / height), right: round(r.x1 / width), bottom: round(r.y1 / height) }];
+            return [{ left: round(r.x0 / width), top: round(r.y0 / height), right: round(r.x1 / width), bottom: round(r.y1 / height), print: print(data, width, r) }];
         });
         return { page: number, regions, has_text: items.some((i) => String(i.str ?? "").trim()) };
     });
 }
+/** The mean brightness of a region's 12 by 12 parts: two copies of one logo have the same print, two photographs do not. */
+function print(data, width, r) {
+    const n = 12, out = [];
+    for (let a = 0; a < n; a++)
+        for (let b = 0; b < n; b++) {
+            let sum = 0, count = 0;
+            for (let y = Math.floor(r.y0 + (r.y1 - r.y0) * a / n); y < r.y0 + (r.y1 - r.y0) * (a + 1) / n && y < r.y1; y++)
+                for (let x = Math.floor(r.x0 + (r.x1 - r.x0) * b / n); x < r.x0 + (r.x1 - r.x0) * (b + 1) / n && x < r.x1; x++) { const i = 4 * (y * width + x); sum += 0.3 * data[i] + 0.59 * data[i + 1] + 0.11 * data[i + 2]; count++; }
+            out.push(Math.round(sum / Math.max(1, count)));
+        }
+    return out;
+}
+const samePrint = (a, b) => a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length < 5;
 /** Boxes inside or overlapping one another are one region. */
 function merge(list) {
     const out = [...list];
@@ -122,18 +135,19 @@ export const overlap = (a, b) => area({ left: Math.max(a.left, b.left), top: Mat
 export const insideShare = (inner, outer) => (area(inner) ? overlap(inner, outer) / area(inner) : 0);
 /** Intersection over union: 1 for the same box. */
 export const sameness = (a, b) => { const both = overlap(a, b); return both / (area(a) + area(b) - both || 1); };
-/** Logos, headers and page frames: the same box on most pages (and on at least three). */
+/** Logos, headers and page frames: the same picture in the same place on most pages (and on at least three). */
 export function withoutDecoration(pages) {
     const repeated = (box) => {
-        const count = pages.filter((p) => p.regions.some((r) => sameness(r, box) > 0.85)).length;
+        const count = pages.filter((p) => p.regions.some((r) => sameness(r, box) > 0.85 && samePrint(r.print, box.print))).length;
         return count >= 3 && count > pages.length / 2;
     };
-    return pages.map((p) => ({ ...p, regions: p.regions.filter((r) => !repeated(r)), decoration: p.regions.filter(repeated).length }));
+    return pages.map((p) => ({ ...p, regions: p.regions.filter((r) => !repeated(r)), decoration: p.regions.filter(repeated) }));
 }
 /**
  * Measures of a crop's pixels. A photograph or micrograph fills its area with fine, irregular grey or colour changes;
  * a drawing, however shaded, is mostly flat areas and sharp lines. Measured, never guessed from a name:
  * - textured: share of small blocks with weak irregular variation (neither flat nor a sharp line)
+ * - soft: share of blocks whose brightness changes gently, without any line: blur, shadow, an out-of-focus photograph
  * - tones: how many of 32 brightness levels are used by more than a trace of the picture
  * - flat: share of blocks that are one plain tone.
  */
@@ -150,7 +164,7 @@ export async function pixelEvidence(bytes) {
         bins[Math.min(31, Math.floor(lum[i] / 8))]++;
     }
     const size = 8;
-    let blocks = 0, flat = 0, textured = 0, sharp = 0, drawnBlocks = 0;
+    let blocks = 0, flat = 0, soft = 0, textured = 0, sharp = 0, drawnBlocks = 0;
     for (let y = 0; y + size <= h; y += size)
         for (let x = 0; x + size <= w; x += size) {
             blocks++;
@@ -166,11 +180,21 @@ export async function pixelEvidence(bytes) {
             if (sd < 1.5) flat++;
             else {
                 drawnBlocks++;
+                if (!big && max - min < 60) soft++;
                 if (small / steps > 0.45 && big / steps < 0.12) textured++;
                 else sharp++;
             }
         }
+    // Lines right across, and how much of the height they fill together.
+    let rules = 0, full = 0, before = false;
+    for (let y = 0; y < h; y++) {
+        let run = 0, best = 0;
+        for (let x = 0; x < w; x++) { run = lum[y * w + x] < 246 ? run + 1 : 0; best = Math.max(best, run); }
+        const across = best >= w * 0.8;
+        if (across) { full++; if (!before) rules++; }
+        before = across;
+    }
     const tones = [...bins].filter((n) => n > lum.length * 0.004).length;
     const share = (n) => round(n / Math.max(1, blocks));
-    return { textured: share(textured), flat: share(flat), sharp: share(sharp), tones };
+    return { textured: share(textured), soft: share(soft), flat: share(flat), sharp: share(sharp), tones, rules, panel: full / h >= 0.6 };
 }

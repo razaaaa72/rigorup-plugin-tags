@@ -140,6 +140,16 @@ export async function topicJobsFor(stateDir, { courseId, examPdf }) {
         .filter((j) => j.kind === "new_mcqs" && j.course_id === courseId && j.exam_image_count?.pdf === examPdf && Object.keys(j.saved ?? {}).length && continues(j.plugin_version))
         .reverse();
 }
+const COMPARISONS = ["picture_last_view", "picture_views", "picture_reviews"];
+/** Adds to the picture comparisons of a job, and to nothing else. It leaves the revision alone, so a comparison made while questions are being saved neither fails nor makes that save fail; saveJob keeps what is written here. */
+export async function noteComparison(stateDir, code, change) {
+    return fileLock(stateDir, "jobs.lock")(async () => {
+        const jobs = await readAll(stateDir), job = jobs.find((j) => j.code === code);
+        if (!job) throw new UserFacingError(`No job ${code} on this computer.`);
+        for (const [field, value] of Object.entries(change)) job[field] = typeof value === "string" ? value : { ...job[field], ...value };
+        await writeAll(stateDir, jobs);
+    });
+}
 /** Writes the job back (a newer copy of the same code replaces the older). */
 export async function saveJob(stateDir, job) {
     if (!continues(job.plugin_version))
@@ -149,7 +159,7 @@ export async function saveJob(stateDir, job) {
         const at = jobs.findIndex((j) => j.code === job.code);
         if (at < 0 || (jobs[at].revision ?? 0) !== (job.revision ?? 0))
             throw new UserFacingError("This job changed in another session. Check job_status before retrying; do not resend under new keys.");
-        const updated = { ...job, plugin_version: JOB_VERSION, started_version: job.started_version ?? job.plugin_version, revision: (job.revision ?? 0) + 1 };
+        const updated = { ...job, ...Object.fromEntries(COMPARISONS.filter((f) => jobs[at][f] !== undefined).map((f) => [f, jobs[at][f]])), plugin_version: JOB_VERSION, started_version: job.started_version ?? job.plugin_version, revision: (job.revision ?? 0) + 1 };
         jobs[at] = updated;
         await writeAll(stateDir, jobs);
         Object.assign(job, { revision: updated.revision, plugin_version: updated.plugin_version, started_version: updated.started_version });

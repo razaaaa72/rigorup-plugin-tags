@@ -16,19 +16,18 @@ import { treeTableProblems } from "./tables.js";
 export async function imageGate(ctx, job, trees) {
     if (!enforced(job) || !sourcePdf(job)) return null;
     const { stateDir } = ctx.config;
-    if (!job.figure_scan) {
-        const source = await findSource(stateDir, sourcePdf(job));
-        try { if (source) await jobScan(stateDir, job, source.page_count); }
-        catch { /* reported as not scanned */ }
-    }
+    // Also when it was scanned before: the PDF may be another file by now.
+    try { const source = await findSource(stateDir, sourcePdf(job)); if (source) await jobScan(stateDir, job, source.page_count); }
+    catch { /* reported as not scanned, or kept as it was scanned */ }
     return figureCoverage(stateDir, job, trees, questionVersion);
 }
 export const openFlags = (job) => Object.entries(job.flags ?? {}).filter(([key, f]) => job.saved?.[key] && !f.decision).map(([key, f]) => ({ key, with: f.with }));
 export const stuckKeys = (job) => Object.entries(job.attempts ?? {}).filter(([, a]) => a.count >= MAX_REPAIRS()).map(([key]) => key);
 /** The checks of one stored question, made again now. */
-export function questionLedger(tree, key) {
+export function questionLedger(tree, key, saved = {}) {
     const tags = tree.tags_jsonb ?? [];
-    const wanted = visualTags(tree), extra = ["table", "tablebasedquestion", "image", "imagebasedquestion"].filter((t) => tags.includes(t) && !wanted.includes(t));
+    // Loaded questions come without their passage, so the save noted whether it has a table.
+    const wanted = [...new Set([...visualTags(tree), ...(saved.passage_table ? ["table", "tablebasedquestion"] : [])])], extra = ["table", "tablebasedquestion", "image", "imagebasedquestion"].filter((t) => tags.includes(t) && !wanted.includes(t));
     return { version: questionVersion(tree), explanation: treeExplanationProblems(tree, key), maths: treeMathsProblems(tree, key), tables: treeTableProblems(tree, key),
         tags: [...(wanted.every((t) => tags.includes(t)) ? [] : [`${key}: misses the tags ${wanted.filter((t) => !tags.includes(t)).join(", ")}.`]),
             ...(extra.length ? [`${key}: has the tags ${extra.join(", ")} without a picture or table that needs them.`] : []),
@@ -42,7 +41,7 @@ export async function assertReady(ctx, job, trees) {
         throw new FigureError(`Nothing made. The source pictures of job ${job.code} are not all covered:\n${gateLines(gate).slice(0, 40).map((l) => `- ${l}`).join("\n")}`,
             { code: "IMAGE_COVERAGE_INCOMPLETE", job_code: job.code, inventory_complete: gate.inventory_complete, unresolved: gate.unresolved.slice(0, 40), conflicts: gate.conflicts, recoverable: true });
     if (!enforced(job)) return;
-    const invalid = Object.entries(job.saved).flatMap(([key, q]) => { const t = trees.get(q.id); if (!t) return []; const l = questionLedger(t, key); return [...l.maths, ...l.tables]; });
+    const invalid = Object.entries(job.saved).flatMap(([key, q]) => { const t = trees.get(q.id); if (!t) return []; const l = questionLedger(t, key, q); return [...l.maths, ...l.tables]; });
     if (invalid.length) throw new UserFacingError(`Nothing made. Saved questions have maths or tables that will not show:\n${invalid.slice(0, 40).map((l) => `- ${l}`).join("\n")}`);
 }
 export const gateLines = (gate) => [...gate.gaps.map(gapText), ...gate.conflicts,
@@ -52,14 +51,16 @@ const IMAGE_STATES = [["PENDING_PROVIDER", ["PROVIDER_PENDING"]], ["PENDING_APPR
 /** One state for the job, the most pressing first. */
 export function qualityStatus({ job, progress, gate, ledgers, flags }) {
     const missing = new Set(progress.missing_operations);
-    if (stuckKeys(job).length || gate?.conflicts.length || missing.has("verify_tests_in_dashboard") || missing.has("verify_saved_questions")) return "BLOCKED";
+    if (stuckKeys(job).some((key) => job.saved?.[key] || missing.has("save_questions")) || gate?.conflicts.length || missing.has("verify_tests_in_dashboard") || missing.has("verify_saved_questions")) return "BLOCKED";
     if (gate && !gate.complete) {
         const open = IMAGE_STATES.find(([, states]) => gate.unresolved.some((f) => states.includes(f.state)));
         if (gate.gaps.length && progress.saved_count === 0) return "IN_PROGRESS";
         return gate.gaps.length ? "PENDING_IMAGE_REVIEW" : open?.[0] ?? "PENDING_IMAGE_REVIEW";
     }
-    if (Object.values(job.attempts ?? {}).some((a) => a.count)) return "REPAIRING";
+    const open = Object.entries(job.attempts ?? {}).some(([key, a]) => a.count && (job.saved?.[key] || missing.has("save_questions")));
+    if (open) return "REPAIRING";
     if (missing.has("save_questions") || missing.has("record_inventory") || !progress.saved_count) return "IN_PROGRESS";
+    if (enforced(job) && job.exam_image_count?.needs_review) return "PENDING_IMAGE_REVIEW";
     if (missing.has("finish_reviews") || flags.length || missing.has("check_diagnostic_blueprint")) return "PENDING_ACADEMIC_REVIEW";
     const invalid = Object.values(ledgers).some((l) => l.explanation.length || l.maths.length || l.tables.length || l.tags.length || l.topic.length);
     if (invalid) return "REPAIRING";
@@ -70,7 +71,7 @@ const tick = (n, of) => `${n} of ${of}`;
 export async function qualityReport(ctx, { job, progress, trees, version, provider = null, model = null }) {
     const gate = await imageGate(ctx, job, trees);
     const stored = Object.entries(job.saved ?? {}).filter(([, q]) => trees.has(q.id));
-    const ledgers = Object.fromEntries(stored.map(([key, q]) => [key, questionLedger(trees.get(q.id), key)]));
+    const ledgers = Object.fromEntries(stored.map(([key, q]) => [key, questionLedger(trees.get(q.id), key, q)]));
     const flags = openFlags(job), total = stored.length, clean = (field) => Object.values(ledgers).filter((l) => !l[field].length).length;
     const status = qualityStatus({ job, progress, gate, ledgers, flags });
     const categories = [...new Set((gate?.figures ?? []).map((f) => f.category))].sort().map((category) => {
@@ -80,7 +81,8 @@ export async function qualityReport(ctx, { job, progress, trees, version, provid
     });
     const refs = stored.filter(([, q]) => q.reference_verified).length;
     const plan = job.kind === "new_mcqs" ? jobState(job) : null;
-    const errors = [...(plan?.missing ?? []), ...(gate ? gateLines(gate) : []), ...Object.values(ledgers).flatMap((l) => [...l.explanation, ...l.maths, ...l.tables, ...l.tags, ...l.topic]),
+    const left = job.figures?.excluded ?? [], tables = figuresOf(job).filter((f) => f.category === "TABLE");
+    const errors = [...(enforced(job) && job.exam_image_count?.needs_review ? ["the exam PDF's picture questions were not counted page by page (record_exam_image_count)"] : []), ...(plan?.missing ?? []), ...(gate ? gateLines(gate) : []), ...Object.values(ledgers).flatMap((l) => [...l.explanation, ...l.maths, ...l.tables, ...l.tags, ...l.topic]),
         ...flags.map((f) => `${f.key}: may repeat ${f.with}.`), ...stuckKeys(job).map((k) => `${k}: refused ${job.attempts[k].count} times; last: ${job.attempts[k].last[0] ?? "see the save"}`)];
     const people = figuresOf(job).flatMap((f) => [f.review, f.waived].filter(Boolean).map((r) => `${f.id}: ${r.decision} by ${r.reviewer}`));
     const official = job.syllabus_pdf ? `a specification PDF was supplied (${job.syllabus_pdf}); see the diagnostic blueprint for what was matched` : "NO: no official specification was supplied, so nothing here was checked against one";
@@ -88,10 +90,8 @@ export async function qualityReport(ctx, { job, progress, trees, version, provid
         model: model ?? "not known to the server", image_provider: provider ?? "chosen by the host", expected_questions: progress.expected_question_count, saved_questions: progress.saved_count, reviewed_questions: progress.reviewed_count,
         flagged_questions: progress.flagged_count, verified_references: refs, checks: Object.fromEntries(["explanation", "maths", "tables", "tags", "topic"].map((f) => [f, { passed: clean(f), of: total }])),
         image_enforcement: gate ? "ON" : enforced(job) ? "NOT_APPLICABLE" : "LEGACY_JOB_NOT_VERIFIED", image_coverage: categories, inventory_complete: gate?.inventory_complete ?? null,
-        pages_checked_by_eye_only: gate?.by_eye_only ?? [], corrections: job.repairs ?? [], human_decisions: people, unresolved: errors.slice(0, 200), to_check: Object.values(ledgers).flatMap((l) => l.reasoning),
+        pages_checked_by_eye_only: gate?.by_eye_only ?? [], regions_left_out: left.map(({ region, page, reason, reviewer }) => ({ region, page, reason, reviewer })), source_tables: tables.map((f) => f.id), corrections: job.repairs ?? [], human_decisions: people, unresolved: errors.slice(0, 200), to_check: Object.values(ledgers).flatMap((l) => l.reasoning),
         official_specification_verified: Boolean(job.syllabus_pdf && job.blueprint?.review?.official_source === "confirmed_by_reviewer"), backend_status: progress.status, quality_status: status, tests: progress.tests };
-    job.ledger = { at: new Date().toISOString(), quality_status: status, questions: ledgers };
-    await saveJob(ctx.config.stateDir, job);
     const text = [`# Quality report: job ${job.code}`, `RigorUp plugin ${version}. ${job.kind}${job.mode ? ` (${job.mode})` : ""}, ${progress.course_name ?? job.course_id}. Model: ${data.model}. Picture provider: ${data.image_provider}.`,
         `Questions: ${tick(progress.saved_count, progress.expected_question_count ?? "?")} saved, ${progress.reviewed_count} reviewed, ${progress.flagged_count} flagged.`,
         `Explanations in the template: ${tick(clean("explanation"), total)}. Maths renders: ${tick(clean("maths"), total)}. Tables: ${tick(clean("tables"), total)}. Tags: ${tick(clean("tags"), total)}. Micro-modules: ${tick(clean("topic"), total)}. Verified references: ${tick(refs, total)}.`,
@@ -100,6 +100,8 @@ export async function qualityReport(ctx, { job, progress, trees, version, provid
             ...(categories.length ? categories.map((c) => `| ${c.category} | ${c.required} | ${c.generated} | ${c.approved} | ${c.waived} | ${c.pending} |`) : ["| none needed | 0 | 0 | 0 | 0 | 0 |"])]
             : enforced(job) ? [] : ["", `This job was started with ${job.started_version ?? job.plugin_version}, before source pictures were recorded. Its pictures are NOT verified against their sources.`]),
         ...(gate?.by_eye_only.length ? [`Pages ${gate.by_eye_only.join(", ")} are scans: their figures rest on what was seen, not on the server's own scan.`] : []),
+        ...(left.length ? [`Regions of the source left out: ${left.map((e) => `${e.region} ${e.reason}${e.reviewer ? ` (${e.reviewer})` : ""}`).join(", ")}.`] : []),
+        ...(tables.length ? [`Source tables, covered by the job's table questions: ${tables.map((f) => `${f.id} (question ${f.question})`).join(", ")}.`] : []),
         ...(data.corrections.length ? ["", `Repaired by the server: ${data.corrections.length} places (${data.corrections.slice(0, 12).join("; ")}).`] : []),
         ...(people.length ? ["", "Decisions by people:", ...people.map((p) => `- ${p}`)] : []),
         ...(data.to_check.length ? ["", "Worth a look:", ...data.to_check.slice(0, 20).map((p) => `- ${p}`)] : []),

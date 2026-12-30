@@ -121,9 +121,13 @@ export function explanationProblems(row, who) {
     }
     if (/why (the )?other options/i.test(explanation) || body.some((line) => /^option [a-z]\b.*\b(is|are) (incorrect|wrong)\b/i.test(line) || WRONG_OPTION.test(line)))
         out.push(`${who}: the explanation discusses the wrong options; remove that (the standard has no "Why other options are incorrect").`);
+    let inTerms = false;
     for (const line of lines) {
+        const heading = HEADINGS.find((h) => h.re.test(line));
+        if (heading || STEP.test(line)) inTerms = heading?.name === "Key terms:";
         const extra = EXTRA_SECTION.exec(line);
-        if (extra)
+        // A term being defined, or a sentence with a colon, is not a section.
+        if (extra && (!inTerms || !line.slice(extra[0].length).trim()) && (!/^why /i.test(line) || !line.slice(extra[0].length).trim()))
             out.push(`${who}: the explanation has a section the template does not have ("${extra[1].trim()}"); move what is needed into the template's sections and remove it.`);
     }
     const parts = sections(body);

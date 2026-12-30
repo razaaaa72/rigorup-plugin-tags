@@ -15,6 +15,8 @@ test("50 questions, 14 pictures: drawings for the photographs fail, compatible a
     const { ids, recorded } = await recordAll(call, code, CATEGORIES);
     assert.equal(recorded.data.inventory_status, "COMPLETE", recorded.text);
     assert.equal(recorded.data.needed, 14);
+    const counted = await call("record_exam_image_count", { job_code: code, note: "Looked at every page.", pages: Array.from({ length: source.pages }, (_, i) => ({ page: i + 1, questions: i < 14 ? [i + 1] : [] })) });
+    assert.ok(counted.ok, counted.text);
     const q = (n, extra = {}) => { const base = mcq(n, { difficulty: level(n), reference: source.ref(n), ...extra }); return n >= 20 && n <= 22 ? { ...base, content: base.content + table(n) } : base; };
 
     // ── The failure: fifteen drawings, no photograph or micrograph.

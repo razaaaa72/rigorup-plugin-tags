@@ -23,5 +23,6 @@ test("the plugin bundles a working KaTeX renderer without a runtime npm install"
     assert.ok(existsSync(bundlePath), "missing bundled KaTeX renderer");
     const katex = createRequire(import.meta.url)(bundlePath);
     assert.equal(katex.version, "0.18.3");
+    assert.equal(createRequire(import.meta.url)(join(serverRoot, "dist", "vendor", "katex-frontend.cjs")).version, "0.16.22");
     assert.match(katex.renderToString("\\frac{1}{2}"), /class="katex"/);
 });

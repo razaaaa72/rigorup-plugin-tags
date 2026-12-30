@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { UserFacingError } from "../errors.js";
 import { cropPdf } from "../pdf/reader.js";
 import { insideShare, overlap, pageFigures, pixelEvidence, withoutDecoration } from "../pdf/figures.js";
-import { classifyReference, hashBytes, perceptualSimilarity } from "./workflow.js";
+import { classifyReference, hashBytes, perceptualSimilarity, rasterEvidence } from "./workflow.js";
+import { pageText } from "../questions/sources.js";
 import { pictureBytes, pictureFacts, treePictures } from "./approval.js";
 /**
  * The pictures of a job's source PDF, one record each, and what the job made of every one of them.
@@ -13,7 +14,7 @@ import { pictureBytes, pictureFacts, treePictures } from "./approval.js";
  * the allowed way is read from the server's own receipt of the upload, never from what a save claims, so a photograph
  * cannot be answered with a drawing, dropped, or balanced by another graph.
  */
-export const FIGURE_VERSION = 1;
+export const FIGURE_VERSION = 2;
 export const CATEGORIES = ["PHOTO", "REALISTIC_OBJECT", "REALISTIC_APPARATUS", "BIOLOGICAL_SPECIMEN", "PHOTOMICROGRAPH",
     "ELECTRON_MICROGRAPH", "HISTOLOGY", "DETAILED_SCIENTIFIC_ILLUSTRATION", "SIMPLE_SCIENTIFIC_DIAGRAM", "ANATOMICAL_DIAGRAM",
     "CHEMICAL_STRUCTURE", "CHEMICAL_APPARATUS_DIAGRAM", "CIRCUIT_DIAGRAM", "MATHEMATICAL_DIAGRAM", "GEOMETRIC_DIAGRAM",
@@ -61,7 +62,8 @@ export const sourcePdf = (job) => job?.kind === "paper" ? job.paper_pdf : job?.k
 export const isExact = (job) => job?.kind === "paper" && job.mode === "exact";
 export const TEXTURE_LIMIT = 0.1;
 /** Fine irregular tones over a real share of what is drawn: a photograph, a micrograph or a richly shaded picture. */
-export const looksPhotographic = (e) => e.tones >= 12 && e.textured / Math.max(0.001, e.textured + e.sharp) >= TEXTURE_LIMIT;
+export const SOFT_LIMIT = 0.3;
+export const looksPhotographic = (e) => e.tones >= 12 && (e.textured / Math.max(0.001, e.textured + e.sharp) >= TEXTURE_LIMIT || (e.soft ?? 0) / Math.max(0.001, e.textured + e.sharp) >= SOFT_LIMIT);
 const MAX_SCAN_PAGES = 400;
 /** Every page of the PDF scanned once, in order, one page in memory at a time. The result is kept by file content. */
 export async function scanPdf(stateDir, path, pageCount) {
@@ -75,18 +77,34 @@ export async function scanPdf(stateDir, path, pageCount) {
         try { pages.push(await pageFigures(path, n)); }
         catch { failed.push(n); }
     }
+    const kept_pages = withoutDecoration(pages);
+    // A photograph is never taken for decoration, even one printed again on most pages.
+    for (const p of kept_pages)
+        for (const box of p.decoration)
+            if (looksPhotographic(await pixelEvidence((await cropPdf(path, p.page, box)).png))) p.regions.push(box);
+    const plain = ({ print: _, ...box }) => box;
     const scan = { version: FIGURE_VERSION, pdf_sha256: sha, page_count: pageCount, failed,
-        pages: withoutDecoration(pages).map((p) => ({ page: p.page, has_text: p.has_text, decoration: p.decoration,
-            regions: p.has_text ? p.regions.map((box, i) => ({ id: `p${p.page}-${i + 1}`, box })) : [] })) };
+        pages: kept_pages.map((p) => ({ page: p.page, has_text: p.has_text, decoration: p.decoration.filter((b) => !p.regions.includes(b)).map(plain),
+            regions: p.has_text ? p.regions.map((box, i) => ({ id: `p${p.page}-${i + 1}`, box: plain(box) })) : [] })) };
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    await writeFile(file, JSON.stringify(scan), { mode: 0o600 });
+    // A page that failed may be read next time, so such a scan is not kept for other jobs.
+    if (!failed.some((n) => n <= MAX_SCAN_PAGES)) await writeFile(file, JSON.stringify(scan), { mode: 0o600 });
     return scan;
 }
 /** The job's scan, made now when it has none. */
-export async function jobScan(stateDir, job, pageCount) {
-    if (job.figure_scan) return job.figure_scan;
-    job.figure_scan = await scanPdf(stateDir, sourcePdf(job), pageCount);
-    return job.figure_scan;
+export async function jobScan(stateDir, job, pageCount, { retry = false } = {}) {
+    const old = job.figure_scan;
+    const same = old && hashBytes(await readFile(sourcePdf(job))) === old.pdf_sha256;
+    if (same && !(retry && old.failed.some((n) => n <= MAX_SCAN_PAGES))) return old;
+    const scan = await scanPdf(stateDir, sourcePdf(job), pageCount);
+    if (old && !same) {
+        // Another file under the same name: what was recorded and counted was about the old one.
+        job.replaced_figures = [...(job.replaced_figures ?? []), { pdf_sha256: old.pdf_sha256, at: new Date().toISOString(), figures: job.figures ?? null }];
+        delete job.figures;
+        if (job.exam_image_count) { job.exam_image_count = { ...job.exam_image_count, needs_review: true }; delete job.exam_image_count.counted; }
+    }
+    job.figure_scan = scan;
+    return scan;
 }
 export const figuresOf = (job) => job?.figures?.items ?? [];
 const excludedOf = (job) => job?.figures?.excluded ?? [];
@@ -99,14 +117,14 @@ export function requireFigure(job, id) {
 }
 /** The recorded figures a crop box shows. */
 export const figuresAt = (job, page, box) => figuresOf(job).filter((f) => f.page === page && (insideShare(f.box, box) >= 0.5 || insideShare(box, f.box) >= 0.5));
-const accounts = (box, entries) => entries.reduce((sum, e) => sum + (overlap(box, e.box)), 0) / ((box.right - box.left) * (box.bottom - box.top)) >= 0.5;
+const accounts = (box, entries) => entries.reduce((sum, e) => sum + (overlap(box, e.box)), 0) / ((box.right - box.left) * (box.bottom - box.top)) >= 0.8;
 /** What of the source PDF is not accounted for yet. Empty means the inventory is complete as far as code can see. */
 export function inventoryGaps(job) {
     const scan = job.figure_scan;
     if (!scan) return [{ kind: "not_scanned" }];
     const entries = [...figuresOf(job), ...excludedOf(job)];
-    const out = scan.failed.map((page) => ({ kind: "unreadable_page", page }));
     const seenByEye = new Set(job.figures?.pages_without_figures ?? []);
+    const out = scan.failed.filter((page) => !seenByEye.has(page) && !entries.some((e) => e.page === page)).map((page) => ({ kind: "unreadable_page", page }));
     for (const p of scan.pages) {
         const own = entries.filter((e) => e.page === p.page);
         if (!p.has_text && !own.length && !seenByEye.has(p.page)) out.push({ kind: "scanned_page", page: p.page });
@@ -121,14 +139,15 @@ export function inventoryGaps(job) {
     }
     return out;
 }
-export const gapText = (g) => ({ not_scanned: "the source PDF was not scanned for figures", unreadable_page: `page ${g.page} could not be scanned for figures`,
+export const gapText = (g) => ({ not_scanned: "the source PDF was not scanned for figures", unreadable_page: `page ${g.page} could not be scanned: look at it, then list its figures or put it in pages_without_figures`,
     scanned_page: `page ${g.page} is a scan without text: list its figures, or put it in pages_without_figures after looking at it`,
     region: `page ${g.page}: region ${g.region} is not recorded as a figure or explained`,
     counted_question: `question ${g.question} (page ${g.page}) was counted as a picture question, but no needed figure is recorded for it` })[g.kind];
 export const questionsOf = (f) => [f.question, ...(f.shared_with ?? [])].map(String);
 /** The figures the job must make a picture for. Tables are made as tables and have their own count in the plan. */
 export function required(job, { tables = false } = {}) {
-    return figuresOf(job).filter((f) => f.essential && (tables || f.category !== "TABLE"));
+    // Said not to be needed, but no person has confirmed it yet: still owed.
+    return figuresOf(job).filter((f) => (f.essential || f.status === "NEEDS_REVIEW") && (tables || f.category !== "TABLE"));
 }
 const questionKey = (value) => String(value ?? "").trim().replace(/^q(uestion)?\s*/i, "").replace(/^0+(?=\d)/, "").match(/^\d+/)?.[0] ?? String(value ?? "").trim().toLowerCase();
 export const partKey = (value) => String(value ?? "").toLowerCase().replace(/^\s*(?:q(?:uestion)?\s*)?\d*/, "").match(/[a-z]+/g)?.join(".") ?? "";
@@ -141,8 +160,8 @@ export async function recordFigure(ctx, job, entry) {
     if (!page || !box) throw new UserFacingError("Give each figure its region from scan_source_figures, or its page and box.");
     if (page > job.figure_scan.page_count) throw new UserFacingError(`Page ${page} does not exist in the source PDF.`);
     const inside = (job.figure_scan.pages.find((p) => p.page === page)?.regions ?? []).filter((r) => insideShare(r.box, box) >= 0.8);
-    if (inside.length > 1 && (box.right - box.left) * (box.bottom - box.top) > 0.5)
-        throw new UserFacingError(`The box on page ${page} covers ${inside.length} separate figures (${inside.map((r) => r.id).join(", ")}): record one box for each figure.`);
+    if (inside.length > 1 && !entry.multi_panel)
+        throw new UserFacingError(`The box on page ${page} covers ${inside.length} separate figures (${inside.map((r) => r.id).join(", ")}): record one box for each figure. Only when they are panels of one figure of one question, send multi_panel true.`);
     const crop = await cropPdf(pdf, page, box);
     const evidence = await pixelEvidence(crop.png);
     const photographic = looksPhotographic(evidence);
@@ -151,13 +170,14 @@ export async function recordFigure(ctx, job, entry) {
     const conflicts = [];
     if (drawable && photographic) conflicts.push(`recorded as ${entry.category}, but its pixels have the fine irregular tones of a photograph or micrograph`);
     if (drawable && ["photograph", "micrograph", "biological_specimen", "laboratory_apparatus"].includes(described)) conflicts.push(`recorded as ${entry.category}, but described as a ${described.replace("_", " ")}`);
+    if (inside.length > 1 && photographic) conflicts.push(`${inside.length} separate pictures recorded as panels of one figure`);
+    if (entry.category === "TABLE" && !ruledBox(evidence)) conflicts.push("recorded as a TABLE, but it has no ruled rows");
     if (UNSETTLED.has(entry.category)) conflicts.push(`the category is ${entry.category}`);
     if (entry.confidence === "low") conflicts.push("the category was given with low confidence");
-    if (!entry.essential && photographic) conflicts.push("a photographic figure marked as not needed for its question");
-    const id = `f${page}-${hashBytes(Buffer.from(`${page}:${[box.left, box.top, box.right, box.bottom].map((v) => Math.round(v * 200)).join()}`)).slice(0, 6)}`;
-    const dir = join(ctx.config.stateDir, "source-figures", job.code);
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    await writeFile(join(dir, `${id}.png`), crop.png, { mode: 0o600 });
+    if (!entry.essential) conflicts.push(`said not to be needed for its question${entry.not_essential_reason ? `: ${entry.not_essential_reason}` : ""}`);
+    // The same figure with a corrected box keeps its id, so the first try is not left open beside it.
+    const kin = figuresOf(job).find((o) => o.page === page && o.question === questionKey(entry.question) && insideShare(o.box, box) >= 0.6 && insideShare(box, o.box) >= 0.6);
+    const id = kin?.id ?? `f${page}-${hashBytes(Buffer.from(`${page}:${[box.left, box.top, box.right, box.bottom].map((v) => Math.round(v * 200)).join()}`)).slice(0, 6)}`;
     const record = { id, pdf, pdf_sha256: job.figure_scan.pdf_sha256, page, box, question: questionKey(entry.question), part: partKey(entry.part) || null,
         shared_with: [...new Set((entry.shared_with ?? []).map(questionKey))], declared_category: entry.category,
         category: conflicts.length && drawable ? "UNKNOWN" : entry.category, description: entry.description,
@@ -169,22 +189,36 @@ export async function recordFigure(ctx, job, entry) {
     if (!record.question) throw new UserFacingError(`The figure on page ${page} needs the number of the question that uses it.`);
     return { record, png: crop.png, preview: crop.preview };
 }
+const QUESTION_LINE = /^\s*(?:q(?:uestion)?\s*)?\d{1,3}(?:[.)]\s*|\s+)\S/im;
+/** Ruled rows or a filled panel, as tables, answer grids and tip boxes have; a graph has one axis across. */
+const ruledBox = (e) => e.rules >= 2 || e.panel;
 /** A detected region that is not a question's figure. A photograph is never explained away without a person. */
 export async function recordExclusion(ctx, job, entry) {
     const region = job.figure_scan.pages.flatMap((p) => p.regions.map((r) => ({ ...r, page: p.page }))).find((r) => r.id === entry.region);
     if (!region) throw new UserFacingError(`Region ${entry.region} was not found by scan_source_figures.`);
     const crop = await cropPdf(sourcePdf(job), region.page, region.box);
-    const photographic = looksPhotographic(await pixelEvidence(crop.png));
+    const evidence = await pixelEvidence(crop.png), photographic = looksPhotographic(evidence);
     const area = (region.box.right - region.box.left) * (region.box.bottom - region.box.top);
-    let settled = !photographic || area < 0.03;
+    // On a page of questions, a picture of some size is not decoration on the AI's word, and a box is ruled or filled.
+    const asked = QUESTION_LINE.test(await pageText(sourcePdf(job), region.page).catch(() => "1 unread page"));
+    const doubtful = photographic ? "looks like a photograph or micrograph" : !asked || area < 0.02 ? null
+        : ["logo_or_watermark", "decoration"].includes(entry.reason) ? "is on a page of questions and is not repeated like a logo"
+            : ["answer_space", "text_or_formula_box"].includes(entry.reason) && !ruledBox(evidence) ? "has no ruled lines or filled box" : null;
+    let settled = !doubtful;
     if (!settled && entry.repeat_of) {
         const figure = requireFigure(job, entry.repeat_of);
         settled = (await perceptualSimilarity(await figureCrop(ctx, job, figure), crop.png)).score >= 0.9;
     }
     if (!settled && !entry.reviewer?.trim())
-        throw new FigureError(`Region ${entry.region} looks like a photograph or micrograph, so it is not left out on your word. Record it as a figure. If a person has looked at it and says it is not a question's figure, send reviewer with their name.`,
+        throw new FigureError(`Region ${entry.region} ${doubtful}, so it is not left out on your word. Record it as a figure. If a person has looked at it and says it is not a question's figure, send reviewer with their name.`,
             { code: "SOURCE_FIGURE_REVIEW_REQUIRED", region: entry.region, page: region.page, recoverable: true });
     return { region: entry.region, page: region.page, box: region.box, reason: entry.reason, note: entry.note ?? null, photographic, repeat_of: entry.repeat_of ?? null, reviewer: entry.reviewer?.trim() || null };
+}
+/** Keeps a recorded figure's crop. Only after the record is accepted: a refused one must not replace the crop in use. */
+export async function keepCrop(ctx, job, figure, png) {
+    const dir = join(ctx.config.stateDir, "source-figures", job.code);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await writeFile(join(dir, `${figure.id}.png`), png, { mode: 0o600 });
 }
 /** The stored crop of a figure, checked against its recorded hash. */
 export async function figureCrop(ctx, job, figure) {
@@ -200,7 +234,7 @@ export function assertMethod(job, figure, method) {
 }
 /** A photograph's picture must itself look like one: a schematic saved as an image file is still a drawing. */
 export async function drawnForPhoto(figure, png) {
-    return REALISTIC.has(figure.category) && figure.photographic && !looksPhotographic(await pixelEvidence(png));
+    return REALISTIC.has(figure.category) && !looksPhotographic(await pixelEvidence(png)) && !(await rasterEvidence(png)).continuous_tone;
 }
 export const drawnError = (figure) => new FigureError(
     `The picture for source figure ${figure.id} (${figure.category}) is flat artwork: it has none of the tones of a photograph or micrograph. A drawing saved as an image file is still a drawing. Make a realistic picture from the reference crop, or import an authentic licensed one.`,
@@ -271,6 +305,9 @@ export async function figureProblems(stateDir, job, tree, who, { reference = nul
     const near = (f) => number !== null || !reference?.page || Math.abs(f.page - reference.page) <= 3;
     const mirrored = own ? required(job).filter((f) => questionsOf(f).includes(own) && near(f)) : [];
     for (const { path, facts, figures } of mapped) {
+        const common = figures.length ? questionsOf(figures[0]).filter((q) => figures.every((f) => questionsOf(f).includes(q))) : [];
+        if (figures.length > 1 && !common.length) { refuse(`its picture stands for ${figures.map((f) => f.id).join(", ")}, which belong to different questions. Make one picture for each.`, { code: "SOURCE_FIGURE_MISMATCH", figureId: figures[0].id }); continue; }
+        if (figures.length && !own) { refuse(`its picture was made for source figure ${figures[0].id}, so it needs the reference of the question it mirrors (question ${questionsOf(figures[0]).join(", ")}).`, { code: "REFERENCE_REQUIRED", figureId: figures[0].id }); continue; }
         if (!facts) continue; // refused by the approval check, which names the link
         if (facts.job && facts.job !== job.code) { refuse(`its picture was made for job ${facts.job}. Make this job's own picture.`, { code: "PICTURE_OF_ANOTHER_JOB" }); continue; }
         if (!figures.length) {
@@ -307,6 +344,7 @@ export function refuseFigures(problems, head = "Nothing saved.") {
     const data = { ...problems[0].data, problems: problems.map((p) => p.data).slice(0, 40) };
     throw new FigureError(`${head} Fix these pictures first:\n${problems.slice(0, 40).map((p) => `- ${p.text}`).join("\n")}`, data);
 }
+export const reviewKey = (figure, key, sha256) => `${figure}:${key}:${String(sha256).slice(0, 16)}`;
 export const COMPARISON_CHECKS = ["category_match", "scientifically_correct", "structures_present", "complexity_adequate", "relative_positions",
     "labels_correct", "leader_lines_correct", "arrows_correct", "units_and_scale", "image_quality", "readable", "question_consistent",
     "answer_consistent", "answer_not_disclosed", "same_skill_assessed", "no_artefacts", "original"];
@@ -340,18 +378,19 @@ export async function figureCoverage(stateDir, job, trees, version) {
             continue;
         }
         if (exact) { figures.push({ ...base, state: "VERIFIED", reason: null }); continue; }
-        const waiting = valid.filter((u) => { const r = job.picture_reviews?.[`${f.id}:${u.key}`]; return !(r?.passed && r.image_sha256 === u.facts.sha256 && r.question_version === version(u.tree)); });
-        const failed = waiting.find((u) => { const r = job.picture_reviews?.[`${f.id}:${u.key}`]; return r && !r.passed && r.image_sha256 === u.facts.sha256; });
+        const waiting = valid.filter((u) => { const r = job.picture_reviews?.[reviewKey(f.id, u.key, u.facts.sha256)]; return !(r?.passed && r.image_sha256 === u.facts.sha256 && r.question_version === version(u.tree)); });
+        const failed = waiting.find((u) => { const r = job.picture_reviews?.[reviewKey(f.id, u.key, u.facts.sha256)]; return r && !r.passed && r.image_sha256 === u.facts.sha256; });
         figures.push(waiting.length ? { ...base, state: failed ? "COMPARISON_FAILED" : "COMPARISON_PENDING", generated: true,
             reason: failed ? `the comparison with the source failed for ${failed.key}` : `compare it with the source (review_question_picture): ${waiting.map((u) => u.key).join(", ")}` }
             : { ...base, state: "VERIFIED", generated: true, reason: null });
     }
     const gaps = inventoryGaps(job);
-    const conflicts = job.kind === "new_mcqs" && figures.length > job.plan.count ? [`the source has ${figures.length} figures to cover and the job only ${job.plan.count} questions`] : [];
+    const questions = new Set(required(job).filter((f) => !f.waived).map((f) => `${f.page}:${f.question}`)).size;
+    const conflicts = job.kind === "new_mcqs" && questions > job.plan.count ? [`the source has figures of ${questions} questions to cover and the job only ${job.plan.count} questions`] : [];
     const unresolved = figures.filter((f) => !["VERIFIED", "WAIVED"].includes(f.state));
     return { enforced: true, inventory_complete: !gaps.length, gaps, conflicts, figures, unresolved,
         waived: figures.filter((f) => f.state === "WAIVED"), complete: !gaps.length && !unresolved.length && !conflicts.length,
-        by_eye_only: (job.figure_scan?.pages ?? []).filter((p) => !p.has_text).map((p) => p.page) };
+        by_eye_only: [...(job.figure_scan?.pages ?? []).filter((p) => !p.has_text).map((p) => p.page), ...(job.figure_scan?.failed ?? [])].sort((a, b) => a - b) };
 }
 /** Candidates and requests under way for a job, with where each one stands. */
 async function pictureRequestsOf(stateDir, code) {

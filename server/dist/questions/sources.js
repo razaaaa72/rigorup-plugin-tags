@@ -215,7 +215,10 @@ async function continuedFrom(pdf, source, page, text, ref) {
     const wanted = questionNumber(label[1]);
     const lines = text.split(/\r?\n/);
     const next = numberedLines(lines, true).find((s) => !s.list);
-    let block = lines.slice(0, next?.i ?? lines.length);
+    // A question may open with a number or a symbol ("5 0.25 mol of…"): any line that starts with the number after the
+    // wanted one, or with 1 (a new section), ends it too.
+    const after = lines.findIndex((l) => { const n = /^\s*(\d{1,3})(?!\d|[.,]\d|\s*[%°×+=/-])/.exec(l)?.[1]; return n !== undefined && [String(Number(wanted) + 1), "1"].includes(String(Number(n))); });
+    let block = lines.slice(0, Math.min(next?.i ?? lines.length, after < 0 ? lines.length : after));
     if (!` ${comparable(block.join(" "))} `.includes(` ${comparable(ref.quote)} `)) return null;
     for (let from = page - 1; from >= 1; from--) {
         if (!source.pages.includes(from)) return null;
