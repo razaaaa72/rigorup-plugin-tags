@@ -4,7 +4,7 @@ import { z } from "zod";
 import { cropPdf } from "../pdf/reader.js";
 import { pdfKey } from "../questions/sources.js";
 import { figureJob } from "./figure-tools.js";
-import { assertMethod, figuresAt, referenceKind, requireFigure, sourcePdf } from "./figures.js";
+import { assertMethod, drawnError, drawnForPhoto, findFigure, figuresAt, referenceKind, requireFigure, sourcePdf } from "./figures.js";
 import { UserFacingError } from "../errors.js";
 import { CandidateStore, REFERENCE_KINDS, classifyReference, referenceProvenance, pngImage,
     updateRecord, containsPicture, rasterEvidence, reviewMismatch, reviewedTreeHash, reviewedChoice, namesKey, bareAnswer } from "./workflow.js";
@@ -37,6 +37,10 @@ const preview = (record,dir,source,generated) => result({
 },[source,generated]);
 
 async function saveCandidate(ctx,args,source,image,provider,linked) {
+    if(linked?.figures?.length) {
+        const job=await figureJob(ctx,args.job_code), {png}=await pngImage(image);
+        for(const id of linked.figures) if(await drawnForPhoto(findFigure(job,id),png)) throw drawnError(findFigure(job,id));
+    }
     const {reference_kind=args.reference_kind,...link}=linked ?? {};
     const provenance={...await referenceProvenance({...args,path:pdfKey(args.path),reference_kind},source,provider),...link,
         ...(provider==="authentic" ? {authentic:{credit:args.credit.trim(),licence:args.licence.trim()}} : {synthetic:true})};

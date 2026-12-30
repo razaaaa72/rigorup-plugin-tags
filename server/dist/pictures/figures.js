@@ -4,7 +4,7 @@ import { UserFacingError } from "../errors.js";
 import { cropPdf } from "../pdf/reader.js";
 import { insideShare, overlap, pageFigures, pixelEvidence, withoutDecoration } from "../pdf/figures.js";
 import { classifyReference, hashBytes, perceptualSimilarity } from "./workflow.js";
-import { pictureFacts, treePictures } from "./approval.js";
+import { pictureBytes, pictureFacts, treePictures } from "./approval.js";
 /**
  * The pictures of a job's source PDF, one record each, and what the job made of every one of them.
  *
@@ -198,6 +198,13 @@ export function assertMethod(job, figure, method) {
     if (figure.status === "NEEDS_REVIEW" || !allowedMethods(figure.category, { exact, reviewed: Boolean(figure.review) }).includes(method))
         throw typeMismatch(figure, method, exact);
 }
+/** A photograph's picture must itself look like one: a schematic saved as an image file is still a drawing. */
+export async function drawnForPhoto(figure, png) {
+    return REALISTIC.has(figure.category) && figure.photographic && !looksPhotographic(await pixelEvidence(png));
+}
+export const drawnError = (figure) => new FigureError(
+    `The picture for source figure ${figure.id} (${figure.category}) is flat artwork: it has none of the tones of a photograph or micrograph. A drawing saved as an image file is still a drawing. Make a realistic picture from the reference crop, or import an authentic licensed one.`,
+    { code: "IMAGE_TYPE_MISMATCH", figureId: figure.id, sourceType: figure.category, requestedMethod: "IMPORTED_DRAWING", allowedMethods: allowedMethods(figure.category), recoverable: true });
 /** A detailed illustration may be drawn only with its detail: the labels and a fair share of the source's linework. */
 export async function assertDetail(ctx, job, figure, png, labelCount) {
     if (!DETAILED.has(figure.category)) return;
@@ -280,6 +287,12 @@ export async function figureProblems(stateDir, job, tree, who, { reference = nul
             }
             else if (REALISTIC.has(f.category) && facts.candidate_id && !facts.expert)
                 refuse(`the picture of source figure ${f.id} (${f.category}) was not approved by a subject expert.`, { code: "EXPERT_REVIEW_REQUIRED", figureId: f.id });
+            else if (facts.candidate_id && facts.sha256 && await drawnForPhoto(f, await pictureBytes(stateDir, facts) ?? Buffer.alloc(0)).catch(() => true)) {
+                const e = drawnError(f);
+                refuse(e.message.split("\n")[0], e.structuredContent);
+            }
+            else if (DETAILED.has(f.category) && facts.method === DRAW && !(facts.figures ?? []).includes(f.id))
+                refuse(`its drawing was not made for source figure ${f.id} (${f.category}), so its detail was never checked. Draw it with job_code and figure_ids.`, { code: "SOURCE_FIGURE_MISMATCH", figureId: f.id });
             else if (own && (!questionsOf(f).includes(own) || !near(f)))
                 refuse(`its picture was made for source figure ${f.id} of question ${questionsOf(f).join(", ")} (page ${f.page}), but it mirrors question ${own}${reference?.page ? ` (page ${reference.page})` : ""}.`, { code: "SOURCE_FIGURE_MISMATCH", figureId: f.id });
             else if (number !== null && f.part && path && !(f.part === path || f.part.startsWith(`${path}.`) || path.startsWith(`${f.part}.`)))

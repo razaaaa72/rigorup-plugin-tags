@@ -162,7 +162,13 @@ export function registerPictureRequests(server,runTool){
         if(!isAbsolute(args.image_path)) return fail('Use an absolute local image path.');
         const info=await stat(args.image_path);
         if(!info.isFile() || info.size>30*1024*1024) return fail('Invalid image file.');
-        return preview(ctx,await req(ctx).finish(args.request_id,await readFile(args.image_path),'host_assisted'));
+        const image=await readFile(args.image_path), {record}=await req(ctx).load(args.request_id);
+        if(record.figures?.length) {
+            const {figureJob}=await import('./figure-tools.js'), {drawnError,drawnForPhoto,findFigure}=await import('./figures.js');
+            const job=await figureJob(ctx,record.job_id), {png}=await pngImage(image);
+            for(const id of record.figures) { const f=findFigure(job,id); if(f && await drawnForPhoto(f,png)) throw drawnError(f); }
+        }
+        return preview(ctx,await req(ctx).finish(args.request_id,image,'host_assisted'));
     }));
     server.registerTool('generate_prepared_google_picture',{
         description:'Make one Google image request after explicit approval of the model, source hash and estimated cost. The estimate cannot enforce a billing ceiling. No automatic retries.',

@@ -53,12 +53,12 @@ const IMAGE_STATES = [["PENDING_PROVIDER", ["PROVIDER_PENDING"]], ["PENDING_APPR
 export function qualityStatus({ job, progress, gate, ledgers, flags }) {
     const missing = new Set(progress.missing_operations);
     if (stuckKeys(job).length || gate?.conflicts.length || missing.has("verify_tests_in_dashboard") || missing.has("verify_saved_questions")) return "BLOCKED";
-    if (Object.values(job.attempts ?? {}).some((a) => a.count)) return "REPAIRING";
     if (gate && !gate.complete) {
         const open = IMAGE_STATES.find(([, states]) => gate.unresolved.some((f) => states.includes(f.state)));
         if (gate.gaps.length && progress.saved_count === 0) return "IN_PROGRESS";
         return gate.gaps.length ? "PENDING_IMAGE_REVIEW" : open?.[0] ?? "PENDING_IMAGE_REVIEW";
     }
+    if (Object.values(job.attempts ?? {}).some((a) => a.count)) return "REPAIRING";
     if (missing.has("save_questions") || missing.has("record_inventory") || !progress.saved_count) return "IN_PROGRESS";
     if (missing.has("finish_reviews") || flags.length || missing.has("check_diagnostic_blueprint")) return "PENDING_ACADEMIC_REVIEW";
     const invalid = Object.values(ledgers).some((l) => l.explanation.length || l.maths.length || l.tables.length || l.tags.length || l.topic.length);

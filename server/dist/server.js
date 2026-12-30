@@ -1267,10 +1267,10 @@ export function createServer(getContext, updates) {
         if(invalidPictures.length) throw new UserFacingError('Not saved. Fix these pictures first:\n'+invalidPictures.join('\n'));
         const approvals=await approvalProblems(ctx.config.stateDir,proposed,current);
         if(approvals.length) throw new UserFacingError('Not saved. '+approvals.join(' '));
-        if (job && args.tree && enforced(job)) {
+        if (job && enforced(job)) {
             const entry = Object.entries(job.saved).find(([, q]) => String(q.id).toLowerCase() === id);
             const beforeFix = new Set((await figureProblems(ctx.config.stateDir, job, current, "question", { reference: entry?.[1].reference, number: job.kind === "paper" ? entry?.[0] : null })).map((p) => JSON.stringify(p.data)));
-            const wrong = await figureProblems(ctx.config.stateDir, job, args.tree, "question", { reference: newReference ?? entry?.[1].reference, number: job.kind === "paper" ? entry?.[0] : null });
+            const wrong = await figureProblems(ctx.config.stateDir, job, proposed, "question", { reference: newReference ?? entry?.[1].reference, number: job.kind === "paper" ? entry?.[0] : null });
             refuseFigures(wrong.filter((p) => !beforeFix.has(JSON.stringify(p.data)) || p.data.code === "IMAGE_TYPE_MISMATCH"), "Not saved.");
         }
         let outcome;
