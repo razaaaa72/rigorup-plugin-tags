@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { classifyReference } from "../dist/pictures/workflow.js";
 import { resolveCourse } from "../dist/server.js";
-import { open, world } from "./helpers/figures.js";
+import { findJob } from "../dist/questions/jobs.js";
+import { open, recordAll, sourceWith, startJob, world } from "./helpers/figures.js";
 import { person } from "./helpers/person.js";
 import { waiting } from "./helpers/waiting.js";
 
@@ -39,4 +40,12 @@ test("a word about microscopes does not make a table a micrograph", () => {
     for (const text of ["Table with columns for light microscope magnification", "Stage micrometer scale above a graticule"])
         assert.notEqual(classifyReference(text).kind, "micrograph");
     for (const text of ["Cells seen under a light microscope", "Electron micrograph of a leaf"]) assert.equal(classifyReference(text).kind, "micrograph");
+});
+
+test("a figure whose kind is not settled does not raise the number of picture questions", async () => {
+    const { ctx } = world(), { call } = await open(ctx), source = sourceWith(["GRAPH", "GRAPH"], 10);
+    const { code } = await startJob(call, source, { count: 10, easy: 10, medium: 0, hard: 0, images: 1 });
+    const { recorded } = await recordAll(call, code, ["GRAPH", "UNKNOWN"]);
+    assert.ok(recorded.ok, recorded.text);
+    assert.equal((await findJob(ctx.config.stateDir, code)).plan.images, 1);
 });

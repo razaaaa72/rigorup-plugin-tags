@@ -9,7 +9,7 @@ import { pictureBytes } from "./approval.js";
 import { pngImage } from "./workflow.js";
 import { ask } from "../approval/queue.js";
 import { ASK_NEXT } from "../approval/tools.js";
-import { ALWAYS_CHECKED, CATEGORIES, COMPARISON_CHECKS, allowedMethods, enforced, figureCrop, figuresOf, gapText, inventoryGaps, isExact, jobScan, keepCrop, looksPhotographic, mappedFigures, questionsOf, recordExclusion, recordFigure, requireFigure, required, reviewKey, sourcePdf } from "./figures.js";
+import { ALWAYS_CHECKED, UNSETTLED, CATEGORIES, COMPARISON_CHECKS, allowedMethods, enforced, figureCrop, figuresOf, gapText, inventoryGaps, isExact, jobScan, keepCrop, looksPhotographic, mappedFigures, questionsOf, recordExclusion, recordFigure, requireFigure, required, reviewKey, sourcePdf } from "./figures.js";
 
 const jobCode = z.string().regex(/^jb-[0-9a-f]{6}$/i).describe("The job_code start_job gave.");
 const box = z.object({ left: z.number().min(0).max(1), top: z.number().min(0).max(1), right: z.number().min(0).max(1), bottom: z.number().min(0).max(1) });
@@ -130,7 +130,7 @@ export function registerFigureTools(server, runTool) {
         }
         job.figures = { ...job.figures, excluded, pages_without_figures: [...new Set([...before.pages_without_figures, ...args.pages_without_figures])].sort((a, b) => a - b) };
         if (job.kind === "new_mcqs" && !job.textbook)
-            job.plan.images = Math.min(job.plan.count, Math.max(job.plan.images, new Set(required(job).map((f) => `${f.page}:${f.question}`)).size));
+            job.plan.images = Math.min(job.plan.count, Math.max(job.plan.images, new Set(required(job).filter((f) => !UNSETTLED.has(f.category)).map((f) => `${f.page}:${f.question}`)).size));
         for (const f of made) await keepCrop(ctx, job, f, crops.get(f.id));
         await saveJob(ctx.config.stateDir, job);
         for (const e of asked) await ask(ctx.config.stateDir, { id: `exclusion:${job.code}:${e.region}`, kind: "exclusion", job_code: job.code, snapshot: e });

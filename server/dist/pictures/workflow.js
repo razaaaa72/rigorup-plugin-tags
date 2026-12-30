@@ -181,7 +181,7 @@ export class CandidateStore {
     }
     /** Checks what the AI prepared for the person who will look at this candidate. It approves nothing. */
     async prepareReview(id, sha256, review) {
-        const {record} = await this.load(id,sha256);
+        const {record,dir} = await this.load(id,sha256);
         if (!review.question_text?.trim() || !review.expected_answer?.trim())
             throw new UserFacingError("Record the question and expected answer reviewed with this image.");
         if (!review.assessed_features_preserved || !review.labels_correct ||
@@ -189,6 +189,8 @@ export class CandidateStore {
             throw new UserFacingError("Compare the candidate with its source first: only a picture whose assessed features, labels, scale and question/answer agree, with notes, goes to a person.");
         if (record.regions?.suspicious && !review.originality_checked)
             throw new UserFacingError("Possible duplicated details: check the picture's originality first and say so with originality_checked.");
+        // Sent back with corrected wording: it waits for a person again, and no other picture is asked for.
+        if (record.rejected) await updateRecord(dir,{...record,rejected:null});
         return record;
     }
     /** Stores a person's signed approval of exactly these bytes. */

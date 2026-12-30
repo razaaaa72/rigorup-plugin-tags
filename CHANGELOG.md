@@ -21,6 +21,10 @@ A photograph or micrograph in the source can no longer be skipped or answered wi
 - `import_picture_candidate` accepts authentic licensed images with credit and licence.
 - No test is made, not even a draft, from a question whose explanation is outside the fixed format. This replaces the earlier rule that gave a draft.
 - Pictures, uncertain figures, paid requests and "this is the official specification" are approved only by a person who signs on a page of this computer (`request_human_approval`). What the AI says about approval counts for nothing.
+- When several courses match, the reviewer picks one on the approval page. The terminal command is gone. A full name that only one non-archived course has needs no choice.
+- A computer-generated micrograph is labelled on the approval page, and its question must say that it is computer-generated.
+- The approval page does not open again by itself for decisions the reviewer left for later.
+- A table or scale that only mentions a microscope is no longer taken for a micrograph. A practice run makes no paid image request.
 - Textbook jobs: one sub-module, its own chapter, examples and exercises (`create_textbook_questions`).
 - A question copied exactly from a paper that the review doubts enters a test only after a person signed that it stays as printed.
 - The second review stage compares each question with the job's similar ones (`same_as`); a repeat holds the tests.

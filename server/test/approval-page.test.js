@@ -68,6 +68,9 @@ test("a picture a person turns down goes back to be made again, with the reason"
     assert.equal(status.data.items[0].note, "The mitochondria have no cristae.");
     const report = await w.call("quality_report", { job_code: w.code });
     assert.match(report.text, /did not approve candidate .*no cristae/);
+    // The same picture with corrected wording waits again: nothing says to make another one.
+    await w.prepare({ ...w.q, content: `${w.q.content} Choose one.` });
+    assert.doesNotMatch((await w.call("quality_report", { job_code: w.code })).text, /Make another one/);
 });
 
 test("one page decides several items at once, and shows the pictures, the question and the answer", async () => {

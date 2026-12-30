@@ -22,7 +22,7 @@ export const CATEGORIES = ["PHOTO", "REALISTIC_OBJECT", "REALISTIC_APPARATUS", "
     "GRAPH", "CHART", "MAP", "TABLE", "MIXED_FIGURE", "OTHER", "UNKNOWN"];
 const REALISTIC = new Set(CATEGORIES.slice(0, 7));
 const DETAILED = new Set(["DETAILED_SCIENTIFIC_ILLUSTRATION", "ANATOMICAL_DIAGRAM"]);
-const UNSETTLED = new Set(["MIXED_FIGURE", "OTHER", "UNKNOWN"]);
+export const UNSETTLED = new Set(["MIXED_FIGURE", "OTHER", "UNKNOWN"]);
 const AUTHENTIC = "APPROVED_AUTHENTIC_IMAGE", REFERENCE = "REFERENCE_GUIDED_GENERATION", DRAW = "DRAW_PICTURE";
 /** How a picture of this category may be made for a new question. */
 export function allowedMethods(category, { exact = false, reviewed = false } = {}) {
@@ -245,9 +245,7 @@ export async function recordExclusion(ctx, job, entry, signed = null) {
     const area = (region.box.right - region.box.left) * (region.box.bottom - region.box.top);
     // On a page of questions, a picture of some size is not decoration on the AI's word, and a box is ruled or filled.
     const asked = QUESTION_LINE.test(await pageText(sourcePdf(job), region.page).catch(() => "1 unread page"));
-    // A strip this small and flat (about 3 cm by 1 cm) is a printed logo, whose soft edges only look photographic.
-    const strip = entry.reason === "logo_or_watermark" && area < 0.008 && (region.box.right - region.box.left) >= 2 * (region.box.bottom - region.box.top);
-    const doubtful = strip ? null : photographic ? "looks like a photograph or micrograph" : !asked || area < 0.02 ? null
+    const doubtful = photographic ? "looks like a photograph or micrograph" : !asked || area < 0.02 ? null
         : ["logo_or_watermark", "decoration"].includes(entry.reason) ? "is on a page of questions and is not repeated like a logo"
             : ["answer_space", "text_or_formula_box"].includes(entry.reason) && !ruledBox(evidence) ? "has no ruled lines or filled box" : null;
     let settled = !doubtful;
