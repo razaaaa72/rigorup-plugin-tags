@@ -23,6 +23,7 @@ A photograph or micrograph in the source can no longer be skipped or answered wi
 - Pictures, uncertain figures, paid requests and "this is the official specification" are approved only by a person who signs on a page of this computer (`request_human_approval`). What the AI says about approval counts for nothing.
 - When several courses match, the reviewer picks one on the approval page. The terminal command is gone. A full name that only one non-archived course has needs no choice.
 - A computer-generated photograph, specimen, apparatus or micrograph is labelled on the approval page, and its question must say that it is computer-generated.
+- After an interruption between a save and its review, `job_status` and `quality_report` name the review codes that are still open, so a new chat can finish them.
 - A maths error quotes the words it is about, and "2D" and "3D" are no maths.
 - A logo or other region that waits for a person's decision no longer stops drafts with pictures from being saved. The tests still wait for the decision.
 - A footer printed over the last question of a page no longer hides that question's number, and a job with fewer verified references than planned is reported as partially completed, not completed.

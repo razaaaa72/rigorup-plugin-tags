@@ -921,9 +921,11 @@ async function jobProgress(ctx, code) {
     const owned = new Set(rows.filter((r) => r.course_id === job.course_id && byId.has(r.id)).map((r) => r.id));
     const covered = new Set(), flagged = new Set();
     const reviewCodes = new Set(sets.flatMap((s) => reviewCodesOf(s)));
+    const reviewed = [];
     for (const rc of reviewCodes) {
         const review = await findReview(ctx.config.stateDir, rc).catch(() => null);
         if (!review || review.course_id !== job.course_id) continue;
+        reviewed.push(review);
         const state = reviewState(review);
         for (const [i, id] of review.ids.entries()) {
             if (!ids.includes(id) || !owned.has(id) || review.versions?.[i + 1] !== questionVersion(byId.get(id))) continue;
@@ -931,6 +933,8 @@ async function jobProgress(ctx, code) {
             else if (!state.missing.includes(i + 1)) covered.add(id);
         }
     }
+    // A new chat has only these codes to go on: the save that gave one may have been the last thing the old chat did.
+    const openReviews = reviewed.filter((r) => r.ids.some((id) => owned.has(id) && (flagged.has(id) || !covered.has(id)))).map((r) => r.code);
     const subModules = new Set(sets.flatMap((s) => s.sub_modules ?? []));
     const titles = new Map((course.modules ?? []).flatMap((m) => (m.sub_modules ?? []).map((sub) => [sub.id, sub.title?.trim()])));
     // A job of fewer questions than a Focused test holds was never going to fill it: the quality report says so, and does not wait for it.
@@ -1029,7 +1033,7 @@ async function jobProgress(ctx, code) {
         workflow: job.kind, mode: job.mode ?? null, textbook: job.textbook ? { sub_module: job.textbook.sub_module, sections: job.textbook.sections } : null, paper: job.paper ?? null, expected_question_count: expectedQuestions,
         saved_count: owned.size, locally_recorded_count: ids.length, question_set_codes: sets.map((s) => s.code),
         uncertain_question_keys: Object.keys(job.uncertain ?? {}),
-        reviewed_count: covered.size, flagged_count: flagged.size, expected_test_count: expected,
+        reviewed_count: covered.size, open_review_codes: openReviews, flagged_count: flagged.size, expected_test_count: expected,
         actual_test_count: actual.length, tests: actual, classification_repairs: repairs,
         focused_tests_not_planned: tooSmall, focused_tests_unfilled: unfilled, quality_operations: owed,
         focused_eligibility_issues: job.kind === "new_mcqs" ? focusIssues : [],
@@ -1040,7 +1044,7 @@ async function jobProgress(ctx, code) {
             verify_saved_questions: "Check missing or inaccessible question IDs in the course.",
             reconcile_saved_questions: "Retry the original save with the same keys so the server can register the saved questions.",
             verify_uncertain_questions: "Retry the original tree content to reconcile it. If absent, check Teacher before setting confirm_absent_keys.",
-            finish_reviews: "Complete or correct the current reviews for every saved question.",
+            finish_reviews: `Complete or correct the current reviews for every saved question${openReviews.length ? `: call review_questions with ${openReviews.map((c) => `review_code "${c}"`).join(", then ")}` : ""}.`,
             check_diagnostic_blueprint: "Review the current diagnostic syllabus coverage.",
             recover_paper_job: "Call recover_paper_job to repair verified local classifications.",
             verify_tests_in_dashboard: "Check the course Tests tab for existing or changed tests before retrying.",

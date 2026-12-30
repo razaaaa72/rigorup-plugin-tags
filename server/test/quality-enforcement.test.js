@@ -258,6 +258,16 @@ test("42: after a restart the figures, reviews and questions are still there and
     assert.equal(report.data.image_coverage[0].approved, 1);
     assert.equal(report.data.saved_questions, 2);
 });
+
+test("a chat that stopped between a save and its review leaves the review code to the next chat", async () => {
+    const j = await job(["GRAPH"]);
+    const link = linkOf(await draw(j.call, j.code, 1, j.ids));
+    const code = /review_code "(rv-\w+)"/.exec((await save(j.call, j.code, [j.q(1, { image_url: link }), j.q(2)])).text)[1];
+    const later = await open(j.ctx);
+    const state = (await later.call("job_status", { job_code: j.code })).text, report = (await later.call("quality_report", { job_code: j.code })).text;
+    assert.ok(state.includes(`"open_review_codes":["${code}"]`), state);
+    assert.ok(report.includes(`review not finished: call review_questions with review_code ${code}`), report);
+});
 test("43: a job started with an earlier release keeps its data and its rules, and is not called verified", async () => {
     const j = await job(["PHOTO"]);
     const old = await findJob(j.ctx.config.stateDir, j.code);
