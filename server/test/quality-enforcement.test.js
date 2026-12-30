@@ -14,6 +14,7 @@ import { explanationProblems, mathsProblems, reasoningFlags, similarQuestions } 
 import { repairQuestion } from "../dist/questions/repair.js";
 import { tableProblems, treeTableProblems } from "../dist/questions/tables.js";
 import { generatedTags } from "../dist/questions/tags.js";
+import { qualityStatus } from "../dist/questions/ledger.js";
 import { checkReference, pdfKey, recordRead } from "../dist/questions/sources.js";
 import { findJob, saveJob } from "../dist/questions/jobs.js";
 
@@ -141,6 +142,17 @@ test("a question printed in a few words can be quoted whole, and only whole", as
     assert.equal((await check("2", "Why are resources finite?")).verified, true);
     for (const [question, quote] of [["2", "Why are resources"], ["1", "Why are resources finite?"], ["1", "in the two pictures?"]])
         assert.match((await check(question, quote)).problem, /at least 6 words/);
+});
+test("a footer printed over the last question does not hide its number", async () => {
+    const w = world(), pdf = writePdf("stamped.pdf", [["2 Are there enough of these resources in the world today?", "Uncorrected proof, not for resale or circulation in any form. 2019", "\r3 Draw up a list of measures that your government might take."]]);
+    await recordRead(w.ctx.config.stateDir, pdf, 1, [{ number: 1, text: "text" }]);
+    const got = await checkReference(w.ctx.config.stateDir, { pdf, page: 1, question: "3", quote: "Draw up a list of measures that your government might take" }, [pdfKey(pdf)]);
+    assert.equal(got.verified, true, JSON.stringify(got));
+});
+test("a job with too few verified references is not called complete", () => {
+    const saved = { q1: { id: "a", verified: true }, q2: { id: "b" } };
+    const at = (references) => qualityStatus({ job: { started_version: "0.16.0", kind: "new_mcqs", plan: { references }, saved }, progress: { missing_operations: [], saved_count: 2 }, gate: null, ledgers: {}, flags: [] });
+    assert.deepEqual([at(1), at(2)], ["COMPLETED", "PARTIALLY_COMPLETED"]);
 });
 test("35: a paper started with details its cover contradicts is refused", async () => {
     const w = world(), { call } = await open(w.ctx);

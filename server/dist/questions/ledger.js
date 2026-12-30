@@ -2,7 +2,7 @@ import { z } from "zod";
 import { UserFacingError } from "../errors.js";
 import { textbookLine } from "./textbook.js";
 import { enforced, figureCoverage, FigureError, figuresOf, gapText, jobScan, sourcePdf } from "../pictures/figures.js";
-import { findJob, jobState, saveJob } from "./jobs.js";
+import { findJob, jobState, jobTotals, saveJob } from "./jobs.js";
 import { visualTags } from "./papers.js";
 import { reasoningFlags, treeExplanationProblems, treeMathsProblems } from "./quality.js";
 import { MAX_REPAIRS } from "./repair.js";
@@ -71,6 +71,8 @@ export function qualityStatus({ job, progress, gate, ledgers, flags }) {
     const invalid = Object.values(ledgers).some((l) => l.explanation.length || l.maths.length || l.tables.length || l.tags.length || l.topic.length);
     if (invalid) return "REPAIRING";
     if (missing.size) return "VALIDATING";
+    // Fewer questions mirror the source than the plan asks for: never called complete.
+    if (enforced(job) && job.kind === "new_mcqs" && jobTotals(job.saved).references < job.plan.references) return "PARTIALLY_COMPLETED";
     return gate?.waived.length || !enforced(job) ? "PARTIALLY_COMPLETED" : "COMPLETED";
 }
 const tick = (n, of) => `${n} of ${of}`;

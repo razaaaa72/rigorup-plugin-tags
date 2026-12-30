@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 const escape = (s) => String(s).replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
 
-/** PDF bytes for pages of text lines; an empty page has no text layer, like a scan. */
+/** PDF bytes for pages of text lines; one that starts with \r is printed over the line before; an empty page has no text layer, like a scan. */
 export function pdfBytes(pages) {
     const objects = [];
     const add = (body) => {
@@ -18,7 +18,7 @@ export function pdfBytes(pages) {
     const kids = [];
     for (const lines of pages) {
         const ops = lines.length
-            ? ["BT", "/F1 11 Tf", "14 TL", "50 780 Td", ...lines.map((l, i) => `${i ? "T* " : ""}(${escape(l)}) Tj`), "ET"].join("\n")
+            ? ["BT", "/F1 11 Tf", "14 TL", "50 780 Td", ...lines.map((l, i) => `${!i ? "" : l.startsWith("\r") ? "0 -1 Td " : "T* "}(${escape(l.replace("\r", ""))}) Tj`), "ET"].join("\n")
             : "";
         const content = add(`<< /Length ${Buffer.byteLength(ops)} >>\nstream\n${ops}\nendstream`);
         kids.push(add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${content} 0 R >>`));

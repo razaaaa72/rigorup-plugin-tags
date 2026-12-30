@@ -110,8 +110,10 @@ async function pageText(page) {
     for (const item of items) {
         const x = item.transform[4] ?? 0;
         const y = item.transform[5] ?? 0;
-        const line = lines.find((l) => Math.abs(l.y - y) <= 2.5);
         const part = { x, end: x + item.width, str: item.str };
+        // Text printed across other text is a line of its own (a footer stamped over the last question).
+        const across = (p) => p.str !== part.str && Math.min(p.end, part.end) - Math.max(p.x, x) > 40;
+        const line = lines.find((l) => Math.abs(l.y - y) <= 2.5 && !l.parts.some(across));
         if (line)
             line.parts.push(part);
         else

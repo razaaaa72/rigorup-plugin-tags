@@ -23,6 +23,7 @@ A photograph or micrograph in the source can no longer be skipped or answered wi
 - Pictures, uncertain figures, paid requests and "this is the official specification" are approved only by a person who signs on a page of this computer (`request_human_approval`). What the AI says about approval counts for nothing.
 - When several courses match, the reviewer picks one on the approval page. The terminal command is gone. A full name that only one non-archived course has needs no choice.
 - A computer-generated photograph, specimen, apparatus or micrograph is labelled on the approval page, and its question must say that it is computer-generated.
+- A footer printed over the last question of a page no longer hides that question's number, and a job with fewer verified references than planned is reported as partially completed, not completed.
 - A reference question printed in fewer than six words can be quoted whole, a reference that does not fit can be taken away (fix_question with reference null), and a badly formed reference says what is expected.
 - In a textbook, a printed heading can be left out of the figure list without a person's decision, and a written exercise can be mirrored: options in place of a written answer are no difference by themselves.
 - In a textbook, a figure is owed only for a question of its own exercise, not for the same number in the next one.
