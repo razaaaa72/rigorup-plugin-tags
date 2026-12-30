@@ -228,7 +228,7 @@ test("a literal \\n is refused in every text, while LaTeX commands such as \\nu,
 test("a lone $ that opens maths and never closes is refused; money and closed maths are not", async () => {
     const { mathsProblems } = await import("../dist/questions/quality.js");
     assert.match(mathsProblems("Find $x^2 when x = 3.", "q1 content").join(), /q1 content: a \$ is not closed/);
-    for (const ok of ["It costs $5 and $10.", "It costs \\$5.", "Find $x^{2}$ when $x = 3$.", "$240$ apples", "Price: $3.50"])
+    for (const ok of ["It costs $5 and $10.", "It costs \\$5.", "Find $x^{2}$ when $x = 3$.", "$240$ apples", "Price: $3.50", "The bar is $3.6\\text{ cm}$ long."])
         assert.deepEqual(mathsProblems(ok, "q1"), [], ok);
 });
 

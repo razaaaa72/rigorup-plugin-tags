@@ -156,6 +156,14 @@ test("a full picture question goes from candidate to verified with one person's 
     assert.equal((await listCandidates(new CandidateStore(w.dir))).length, 1);
 });
 
+test("a question a save would refuse is not put before a person", async () => {
+    const w = await waiting();
+    const refused = await w.prepare({ ...w.q, content: `${w.q.content} Find $x^{2} when x is 3.` });
+    assert.match(refused.text, /Nothing was sent for approval.*not closed/s);
+    assert.equal((await itemsOf(w.dir, { status: "pending" })).length, 0);
+    assert.ok((await w.prepare({ ...w.q, content: `${w.q.content} The bar is $3.6\\text{ cm}$ long.` })).ok);
+});
+
 test("the page of one job never shows or signs what waits for another", async () => {
     const w = await waiting();
     await w.prepare();

@@ -2,6 +2,7 @@ import { open, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { cropPdf } from "../pdf/reader.js";
+import { rowMathsProblems } from "../questions/quality.js";
 import { pdfKey } from "../questions/sources.js";
 import { figureJob } from "./figure-tools.js";
 import { findJob } from "../questions/jobs.js";
@@ -156,6 +157,9 @@ export function registerImageTools(server,runTool) {
                 throw new UserFacingError('Provide the reviewed question, and every child question if it has parts, with their answers or marking schemes.');
             if(choice && !namesKey(choice,review.expected_answer))
                 throw new UserFacingError('expected_answer is not the correct option of reviewed_question. Check the answer key first.');
+            // The signature holds for this exact text: what a save would refuse must be put right before a person signs.
+            const broken=choice ? rowMathsProblems(reviewed_question,'reviewed_question') : [];
+            if(broken.length) throw new UserFacingError(`Nothing was sent for approval. Correct the question first: ${broken.join(' ')}`);
             if(choice) review.reviewed_choice=choice;
             else review.reviewed_tree_sha256=reviewedTreeHash(reviewed_question);
         } else if(bareAnswer(review.expected_answer))

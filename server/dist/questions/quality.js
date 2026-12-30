@@ -297,8 +297,8 @@ export function mathsProblems(text, where) {
             if (/\d/.test(text[i + 1] ?? "")) {
                 const possibleEnd = closingDollar(text, i + 1);
                 const possibleExpression = possibleEnd?.closed === undefined ? "" : text.slice(i + 1, possibleEnd.closed);
-                // Do not pair a price with a later, unrelated math span across ordinary prose.
-                if (possibleExpression && /(?:\s+[\p{L}]{2,}\b|[.!?]\s+[\p{L}])/u.test(possibleExpression)) {
+                // Do not pair a price with a later, unrelated math span across ordinary prose. A unit in \text{ cm} is no prose.
+                if (possibleExpression && /(?:\s+[\p{L}]{2,}\b|[.!?]\s+[\p{L}])/u.test(possibleExpression.replace(/\\(?:text|textrm|textit|textbf|mathrm)\s*\{[^{}]*\}/g, ""))) {
                     outsideMath += c;
                     continue;
                 }
