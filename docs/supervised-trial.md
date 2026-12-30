@@ -36,7 +36,7 @@ records are in `<backup>/records`; copy them back only if `~/.rigorup-mcp` is da
 ### Trial from the command line
 
 `agy -p` refuses tools that write unless they are allowed. Allow them for one run only, with `--settings <file>`, and never in the
-saved settings: allow `mcp(rigorup-trial_questions/<tool>)` for each tool the case needs and `generate_image`; deny
+saved settings: allow `mcp(rigorup-trial_questions/<tool>)` for each tool the case needs. Antigravity has no rule for its own `generate_image`: it always runs, and such an entry is ignored. Deny
 `configure_image_generation`, `generate_prepared_google_picture`, `generate_similar_picture`, `generate_reference_picture`, which can cost money.
 Name the model as shown in the app, e.g. `"Gemini Helium (XHigh)"`. `agy` allows shell commands by default, so watch what the run does.
 
