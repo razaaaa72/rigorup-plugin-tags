@@ -2,6 +2,9 @@ import { readFile, stat, open, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { cropPdf } from "../pdf/reader.js";
+import { pdfKey } from "../questions/sources.js";
+import { figureJob } from "./figure-tools.js";
+import { assertMethod, figuresAt, referenceKind, requireFigure, sourcePdf } from "./figures.js";
 import { UserFacingError } from "../errors.js";
 import { CandidateStore, REFERENCE_KINDS, classifyReference, referenceProvenance, pngImage,
     updateRecord, containsPicture, rasterEvidence, reviewMismatch, reviewedTreeHash, reviewedChoice, namesKey, bareAnswer } from "./workflow.js";
@@ -10,7 +13,20 @@ import { generateWithProvider, IMAGE_PROVIDERS, providerOptions } from "./provid
 const box = z.object({left:z.number().min(0).max(1),top:z.number().min(0).max(1),
     right:z.number().min(0).max(1),bottom:z.number().min(0).max(1)});
 const reference = {path:z.string().min(1).max(2000),page:z.number().int().min(1),box,
-    reference_kind:z.enum(REFERENCE_KINDS),visual_brief:z.string().min(20).max(1500)};
+    reference_kind:z.enum(REFERENCE_KINDS),visual_brief:z.string().min(20).max(1500),
+    job_code:z.string().regex(/^jb-[0-9a-f]{6}$/i).optional().describe("The job the picture is for."),
+    figure_id:z.string().max(20).optional().describe("The recorded source figure it is made for. Left out, the server finds it from the crop.")};
+/** The recorded figures of the job that a crop shows, each one allowed to be made this way. Its recorded kind wins over the one sent. */
+export async function linkFigures(ctx,args,method) {
+    if(!args.job_code) return {};
+    const job=await figureJob(ctx,args.job_code);
+    const at=pdfKey(args.path)===sourcePdf(job) ? figuresAt(job,args.page,args.box) : [];
+    const figures=args.figure_id ? [requireFigure(job,args.figure_id)] : at;
+    if(args.figure_id && !at.includes(figures[0]))
+        throw new UserFacingError(`The crop does not show source figure ${args.figure_id} (page ${figures[0].page}). Crop that figure.`);
+    for(const f of figures) assertMethod(job,f,method);
+    return {job_id:job.code,figures:figures.map(f=>f.id),...(figures.length ? {reference_kind:referenceKind(figures[0].category)} : {})};
+}
 const identity = {candidate_id:z.string().uuid(),sha256:z.string().regex(/^[a-f0-9]{64}$/)};
 const store = ctx => new CandidateStore(ctx.config.stateDir);
 const result = (data,images=[]) => ({text:JSON.stringify(data),structuredContent:data,
@@ -20,8 +36,10 @@ const preview = (record,dir,source,generated) => result({
     status:"Preview only. Compare the source and candidate at full resolution, then request explicit human review."
 },[source,generated]);
 
-async function saveCandidate(ctx,args,source,image,provider) {
-    const provenance=await referenceProvenance(args,source,provider);
+async function saveCandidate(ctx,args,source,image,provider,linked) {
+    const {reference_kind=args.reference_kind,...link}=linked ?? {};
+    const provenance={...await referenceProvenance({...args,path:pdfKey(args.path),reference_kind},source,provider),...link,
+        ...(provider==="authentic" ? {authentic:{credit:args.credit.trim(),licence:args.licence.trim()}} : {synthetic:true})};
     const s=store(ctx);
     const {record,preview:generated}=await s.create({sourcePng:source.png,image,provenance});
     return preview(record,s.directory(record.candidate_id),source.preview,generated);
@@ -31,6 +49,7 @@ export async function generateReference(ctx,args,provider) {
         throw new UserFacingError("Ask the reviewer to explicitly approve sending this crop to the selected provider first. Nothing was sent.");
     if (args.reference_kind === "unknown")
         throw new UserFacingError("Confirm the reference kind before generating an image.");
+    const linked=await linkFigures(ctx,args,"REFERENCE_GUIDED_GENERATION");
     const source=await cropPdf(args.path,args.page,args.box);
     const options=providerOptions(ctx);
     if (provider === "google") {
@@ -38,7 +57,7 @@ export async function generateReference(ctx,args,provider) {
         options.fetchImpl=ctx.googleFetch ?? ctx.imageFetch;
     }
     const image=await generateWithProvider(provider,{sourcePng:source.png,visualBrief:args.visual_brief},options);
-    return saveCandidate(ctx,args,source,image,provider);
+    return saveCandidate(ctx,args,source,image,provider,linked);
 }
 export function registerImageTools(server,runTool) {
     server.registerTool("inspect_picture_reference",{
@@ -80,17 +99,22 @@ export function registerImageTools(server,runTool) {
         annotations:{openWorldHint:true}
     },args=>runTool(ctx=>generateReference(ctx,args,args.provider)));
     server.registerTool("import_picture_candidate",{
-        title:"Import a locally generated picture",
-        description:"Import a raster image already saved locally by Antigravity's image subagent or a human. Supply the source PDF crop for provenance. No image is sent or uploaded.",
-        inputSchema:{...reference,image_path:z.string().min(1).max(2000),origin:z.enum(["antigravity","manual"])},
+        title:"Import a local picture",
+        description:"Import a raster image already saved on this computer: made by the host's image generator (origin antigravity), by a person (manual), or a real licensed photograph or micrograph (authentic, with credit and licence). Supply the source PDF crop for provenance. No image is sent or uploaded.",
+        inputSchema:{...reference,image_path:z.string().min(1).max(2000),origin:z.enum(["antigravity","manual","authentic"]),
+            credit:z.string().max(300).optional().describe("authentic: who made the image and where it is from."),
+            licence:z.string().max(300).optional().describe("authentic: the licence that allows its use.")},
         annotations:{openWorldHint:false}
     },args=>runTool(async ctx=>{
         if (!isAbsolute(args.image_path)) throw new UserFacingError("Use an absolute local image path.");
+        if(args.origin==="authentic" && (!args.credit?.trim() || !args.licence?.trim()))
+            throw new UserFacingError("An authentic image needs credit (who made it, where it is from) and licence. Without them send it as manual.");
+        const linked=await linkFigures(ctx,args,args.origin==="authentic" ? "APPROVED_AUTHENTIC_IMAGE" : "REFERENCE_GUIDED_GENERATION");
         const info=await stat(args.image_path);
         if (!info.isFile() || info.size>30*1024*1024) throw new UserFacingError("Local image is too large or is not a file.");
         const image=await readFile(args.image_path);
         const source=await cropPdf(args.path,args.page,args.box);
-        return saveCandidate(ctx,args,source,image,args.origin);
+        return saveCandidate(ctx,args,source,image,args.origin,linked);
     }));
     server.registerTool("inspect_picture_candidate",{
         title:"Inspect a local picture candidate",

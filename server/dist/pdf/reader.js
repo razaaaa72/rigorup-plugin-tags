@@ -152,6 +152,16 @@ async function render(page, scale, region) {
     }).promise;
     return canvas;
 }
+/** One opened page for the figure scan; the document stays in the same small cache. */
+export async function withPage(input, number, work) {
+    const { doc } = await openPdf(input);
+    if (number < 1 || number > doc.numPages)
+        throw new UserFacingError(`This PDF has ${doc.numPages} pages; page must be 1 to ${doc.numPages}.`);
+    const page = await doc.getPage(number);
+    try { return await work(page, doc.numPages); }
+    finally { page.cleanup(); }
+}
+export const renderPage = render;
 export async function readPdf(input, from, to, withImages) {
     const { path, doc } = await openPdf(input);
     const max = withImages ? MAX_PAGES_WITH_IMAGES : MAX_PAGES_TEXT_ONLY;

@@ -346,7 +346,7 @@ function hasPictureIn(node) {
     const images = Array.isArray(node.images) ? node.images.some((i) => (typeof i === "string" ? i : i?.url)) : false;
     return Boolean((typeof node.image_url === "string" && node.image_url.trim()) || images || node.response_spec?.base_image) || children(node).some(hasPictureIn);
 }
-const hasTableIn = (node) => Boolean(node && typeof node === "object") && (hasMarkdownTable(node.content) || children(node).some(hasTableIn));
+const hasTableIn = (node) => Boolean(node && typeof node === "object") && (hasMarkdownTable(node.content) || (Array.isArray(node.answer_options) && node.answer_options.some((o) => hasMarkdownTable(typeof o === "string" ? o : o?.text))) || children(node).some(hasTableIn));
 /** The picture and table tags of a question, nested parts included. */
 export function visualTags(node) {
     return [...(hasTableIn(node) ? [TABLE_TAG, TABLE_BASED_TAG] : []), ...(hasPictureIn(node) ? [IMAGE_TAG, IMAGE_BASED_TAG] : [])];

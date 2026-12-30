@@ -12,11 +12,16 @@ import { registerImageTools, generateReference } from "./pictures/tools.js";
 import { assertDrawingKind, classifyReference, REFERENCE_KINDS, rasterEvidence } from "./pictures/workflow.js";
 import { approvalProblems, registerPicture } from "./pictures/approval.js";
 import { registerPictureRequests } from "./pictures/requests.js";
+import { figureJob, registerFigureTools } from "./pictures/figure-tools.js";
+import { assertDetail, assertMethod, enforced, FigureError, figureCapacity, figureProblems, figuresAt, inventoryGaps, isExact, jobScan, mappedFigures, refuseFigures, requireFigure, sourcePdf } from "./pictures/figures.js";
+import { assertReady, assertTries, gateLines, imageGate, openFlags, qualityStatus, questionLedger, recordRefusal, registerLedgerTools } from "./questions/ledger.js";
+import { MAX_REPAIRS, repairQuestion } from "./questions/repair.js";
+import { treeTableProblems } from "./questions/tables.js";
 import { explanationSheet, findReview, judge, picturePreview, pictureLinks, questionVersion, recordReview, reopenExplanationReview, REVIEW_PAGE, REVIEW_TYPES, reviewReference, reviewSheet, reviewState, reviewSummary, setReviewReference, syllabusCount, voidReviews, writtenParts, writtenSheet } from "./questions/review.js";
 import { freshTree, groupRows, importReport, keyOf, pictureProblems } from "./questions/save.js";
 import { addTests, findSets, recordSet, repairSetClassifications, setKind, setPendingTest, setsForJob } from "./questions/sets.js";
 import { diagnosticEvidence, diagnosticPlan, diagnosticProblems, diagnosticSetProblems, DIAGNOSTIC_MINUTES } from "./questions/diagnostics.js";
-import { contentSimilarity, courseMap, distributionLine, duplicateProblems, explanationProblems, fingerprint, hasPicture, hasTable, literalNewlineProblems, mappingProblems, microModuleProblems, mathsProblems, questionExplanation, rowTextProblems, treeExplanationProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
+import { contentSimilarity, courseMap, distributionLine, duplicateProblems, explanationProblems, fingerprint, hasPicture, hasTable, literalNewlineProblems, mappingProblems, microModuleProblems, mathsProblems, questionExplanation, rowTextProblems, similarQuestions, treeExplanationProblems, treeMappingProblems, treeMathsProblems } from "./questions/quality.js";
 import { capacityProblems, findJob, jobLine, jobOfQuestion, jobPlan, jobState, paperJobsFor, paperLine, paperState, planText, saveJob, startJob, topicJobsFor } from "./questions/jobs.js";
 import { checkReference, comparable, countPictureQuestions, examImageEstimate, isMcqPaper, isPastPaper, pageText, pdfKey, questionNumberFromText, recordRead, findSource } from "./questions/sources.js";
 import { topicLines } from "./questions/topics.js";
@@ -27,7 +32,7 @@ import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questio
 import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, paperChoiceVariants, pastPaperName, chooseFocused, testRow, topicNode } from "./questions/tests.js";
 import { registerQaTools } from "./qa/tools.js";
 import { AUDIT_RULES, SERVER_INSTRUCTIONS as QA_SERVER_INSTRUCTIONS } from "./qa/guidance.js";
-export const VERSION = "0.15.1";
+export const VERSION = "0.16.0";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
@@ -92,6 +97,7 @@ const rowSchema = z
     micro_module_id: z.string().optional().describe("Required on every question: the micro-module it tests, from get_course_tree."),
     tags_jsonb: z.array(z.string()).optional().describe("Leave out: the server sets every question's tags."),
     image_url: z.string().optional().describe("A link returned by crop_pdf_picture, draw_picture or upload_picture_candidate."),
+    source_figure: z.string().max(20).optional().describe("The recorded source figure (record_source_figures) its picture was made for. The server also reads it from the picture's own record. Not saved in Rigorup."),
     passage_key: z.string().optional().describe("Key of the passage in passages that this question uses."),
     syllabus_point: z.string().max(600).optional().describe('New questions (source ai_generated) only, and required there: the syllabus statement the question tests, quoted from the syllabus PDF with its section number when you have it, e.g. "1.1 Experiments: laboratory experiments". Kept for the review; not saved in Rigorup.'),
     reference: z
@@ -281,7 +287,7 @@ async function run(getContext, work, notice) {
             : "Something went wrong in the Rigorup MCP. Try again; if it keeps failing, restart your AI tool.";
         if (!(error instanceof UserFacingError))
             console.error("[rigorup-mcp]", error instanceof Error ? error.name : "error");
-        return { content: [{ type: "text", text: `${header}\n\n${message}` }], isError: true };
+        return { content: [{ type: "text", text: `${header}\n\n${message}` }], isError: true, ...(error?.structuredContent ? { structuredContent: error.structuredContent } : {}) };
     }
 }
 async function signedInOrg(ctx) {
@@ -309,6 +315,12 @@ const without = (tree, keys) => Object.fromEntries(Object.entries(tree).filter((
 export function editableTree(tree) {
     return without(tree, LOAD_FLAGS);
 }
+/** source_figure is for the server's checks only: Rigorup refuses fields it does not know. */
+const withoutFigures = (node) => {
+    if (!node || typeof node !== "object") return node;
+    const { source_figure: _, ...rest } = node;
+    return Array.isArray(rest.parts) ? { ...rest, parts: rest.parts.map(withoutFigures) } : rest;
+};
 const MAX_QUESTION_TEXT = 60_000;
 export function questionReport(tree) {
     const lines = [
@@ -495,7 +507,7 @@ function fixProblems(current, args, paperJob = null) {
             }
             for (const field of ["content", "explanation"])
                 if (typeof p[field] === "string")
-                    out.push(...mathsProblems(p[field], `${where} ${field}`), ...literalNewlineProblems(p[field], `${where} ${field}`));
+                    out.push(...mathsProblems(p[field], `${where} ${field}`), ...literalNewlineProblems(p[field], `${where} ${field}`), ...treeTableProblems({ [field]: p[field] }, where));
             if (p.marking_scheme !== undefined || p.rubric_extras !== undefined)
                 out.push(...treeMathsProblems({ marking_scheme: p.marking_scheme, rubric_extras: p.rubric_extras }, where));
             if (node && isSingleMcq(node) && ["explanation", "answer_options", "correct_answers", "rubric"].some((field) => p[field] !== undefined))
@@ -504,7 +516,7 @@ function fixProblems(current, args, paperJob = null) {
         return out;
     }
     const tree = args.tree;
-    out.push(...treeMathsProblems(tree, "question"));
+    out.push(...treeMathsProblems(tree, "question"), ...treeTableProblems(tree, "question"));
     out.push(...changedTreeExplanationProblems(current, tree, "question"));
     // A question of a paper job keeps the paper question's parts and marks, and its scheme rules.
     if (paperJob) {
@@ -553,9 +565,12 @@ async function refreshJob(ctx, job) {
             if (job.kind === "paper") saved.scheme_verified = false;
             saved.validation_version = version;
         }
+        if (enforced(job) && sourcePdf(job))
+            saved.figures = [...new Set((await mappedFigures(ctx.config.stateDir, job, tree)).flatMap((m) => m.figures.map((f) => f.id)))];
         if (saved.fp) {
             const fp = fingerprint({ ...tree, syllabus_point: saved.fp.point }, key);
             if (fp.text !== saved.fp.text) {
+                if (job.flags?.[key]) delete job.flags[key];
                 saved.verified = false;
                 if (saved.diagnostic) saved.diagnostic.verified = false;
                 if (job.kind === "paper") saved.scheme_verified = false;
@@ -692,6 +707,26 @@ async function refuseSecondTopicJob(ctx, courseId, examPdf) {
         ].join("\n"));
     }
 }
+/** Scans the source PDF for figures as the job starts, and says what to do with what was found. */
+async function figureStart(ctx, job) {
+    try {
+        const source = await findSource(ctx.config.stateDir, sourcePdf(job));
+        await jobScan(ctx.config.stateDir, job, source.page_count);
+        await saveJob(ctx.config.stateDir, job);
+    }
+    catch { return "Source pictures: the PDF could not be scanned now. Call scan_source_figures before making any picture."; }
+    const open = inventoryGaps(job).length;
+    return open ? `Source pictures: ${job.figure_scan.pages.reduce((n, p) => n + p.regions.length, 0)} possible figures found in the source PDF. Call scan_source_figures, then record every one with record_source_figures before making pictures: each needed figure must get a picture of its own kind (a photograph stays a photograph), and no test is made while one is open.`
+        : "Source pictures: the server found no figure in the source PDF. If you see one, record it with record_source_figures.";
+}
+/** A paper's cover that names another year or code than the one given: the details are not this paper's. */
+async function coverProblems(pdf, [, year, , code]) {
+    const cover = await pageText(pdf, 1).catch(() => "");
+    const codes = [...new Set([...cover.matchAll(/\b(\d{4}\/\d{2})\b/g)].map((m) => m[1]))];
+    const years = [...new Set([...cover.matchAll(/\b(20\d{2})\b/g)].map((m) => m[1]))];
+    return { problems: [...(codes.length && !codes.includes(code) ? [`the cover prints ${codes.join(", ")}, not ${code}`] : []), ...(years.length && !years.includes(year) ? [`the cover prints ${years.join(", ")}, not ${year}`] : [])],
+        verified: { code: codes.includes(code), year: years.includes(year) } };
+}
 /** start_job kind "paper": the paper (and its scheme) read, the details checked against the course, the mode clear. */
 async function startPaperJob(ctx, args) {
     if (!args.paper_pdf || !args.paper)
@@ -716,6 +751,9 @@ async function startPaperJob(ctx, args) {
     const codeLine = courseCodeCheck(courseTree.course_name, tags[3]);
     if (!args.again_reason?.trim())
         await refuseSecondPaperJob(ctx, courseId, tags, args.mode);
+    const cover = await coverProblems(paperPdf, tags);
+    if (cover.problems.length)
+        throw new UserFacingError(`Not started. The paper details are not this paper's: ${cover.problems.join("; ")}. Send the details printed on its cover, never guessed ones.`);
     // On a multiple-choice paper every question is multiple choice, unless the inventory says otherwise.
     const paperKind = await isMcqPaper(paperPdf) ? "mcq" : args.paper.kind;
     const job = await startJob(ctx.config.stateDir, {
@@ -724,8 +762,9 @@ async function startPaperJob(ctx, args) {
         kind: "paper",
         plan: null,
         referencePdfs: [paperPdf],
-        extra: { mode: args.mode, paper_pdf: paperPdf, mark_scheme_pdf: schemePdf, paper: tags, paper_kind: paperKind, exact_reason: args.exact_reason?.trim() || null, inventory: null, uncertain: {} },
+        extra: { mode: args.mode, paper_pdf: paperPdf, mark_scheme_pdf: schemePdf, paper: tags, paper_kind: paperKind, exact_reason: args.exact_reason?.trim() || null, inventory: null, uncertain: {}, cover_verified: cover.verified },
     });
+    const figureLine = await figureStart(ctx, job);
     const what = args.mode === "exact"
         ? `an exact copy of ${tags.join(" ")} (the reviewer asked: "${job.exact_reason}"), named "${tags.slice(0, 4).join(" ")}", with its official mark scheme`
         : `an adapted open-ended paper: every question and part in order, with the same marks, concepts, difficulty and assessment objectives, new wording, values and context, redrawn pictures, and an AI-drafted mark scheme that keeps the official scheme's marking logic, recalculated for the new values. Its test is named "${tags.slice(0, 4).join(" ")}". The adapted scheme is never presented as the official one`;
@@ -733,6 +772,7 @@ async function startPaperJob(ctx, args) {
         `Job ${job.code} started: ${what}. Send job_code "${job.code}" with every save of this paper.`,
         codeLine,
         ...(paperKind === "mcq" ? ['This is a multiple-choice paper: every question stays multiple choice, with its four options, one correct answer and an explanation (see "Explanations") instead of a mark scheme.'] : []),
+        figureLine,
         `Next: call record_inventory with job_code "${job.code}": every question of the paper with its page, marks and parts (label, page, marks, diagram), and the paper's total marks. The server checks it page by page against the PDF. Then save every question under its number as key; the paper's test waits until every question is saved and reviewed.`,
     ].join("\n");
 }
@@ -895,10 +935,18 @@ async function jobProgress(ctx, code) {
     if (tracked.size > actual.length || job.diagnostic_test_pending || sets.some((s) => s.pending_test)) missing.push("verify_tests_in_dashboard");
     else if (expected !== null && actual.length < expected) missing.push(job.kind === "diagnostic" ? "create_diagnostic_test" : "create_tests");
     if (job.kind === "new_mcqs" && ids.length && focusIssues.length) missing.push("resolve_focused_eligibility");
+    const gate = await imageGate(ctx, job, byId);
+    const flags = enforced(job) ? openFlags(job) : [];
+    if (gate && !gate.complete) missing.splice(missing.findIndex((m) => m.startsWith("create_")) < 0 ? missing.length : missing.findIndex((m) => m.startsWith("create_")), 0, "resolve_source_pictures");
     const status = !ids.length || missing.includes("verify_tests_in_dashboard") ? "BLOCKED" : missing.includes("finish_reviews") ? "REVIEW_PENDING"
         : missing.length ? "PARTIALLY_COMPLETED" : "COMPLETED";
+    const ledgers = Object.fromEntries(Object.entries(job.saved ?? {}).filter(([, q]) => byId.has(q.id)).map(([key, q]) => [key, questionLedger(byId.get(q.id), key)]));
+    const quality = qualityStatus({ job, gate, ledgers, flags, progress: { missing_operations: missing, saved_count: owned.size } });
     return {
-        status, account: profile.profile.email ?? profile.profile.userId, environment: ctx.config.env,
+        status, quality_status: quality, questions_flagged_as_alike: flags.map((f) => `${f.key} and ${f.with}`),
+        source_pictures: gate ? { inventory_complete: gate.inventory_complete, required: gate.figures.length, verified: gate.figures.filter((f) => f.state === "VERIFIED").length, open: gateLines(gate).slice(0, 40) }
+            : enforced(job) ? null : "This job was started with an earlier release: its pictures are not verified against their sources.",
+        account: profile.profile.email ?? profile.profile.userId, environment: ctx.config.env,
         course_id: job.course_id, course_name: course.course_name ?? job.course_name, job_code: job.code,
         workflow: job.kind, paper: job.paper ?? null, expected_question_count: expectedQuestions,
         saved_count: owned.size, locally_recorded_count: ids.length, question_set_codes: sets.map((s) => s.code),
@@ -918,6 +966,7 @@ async function jobProgress(ctx, code) {
             recover_paper_job: "Call recover_paper_job to repair verified local classifications.",
             verify_tests_in_dashboard: "Check the course Tests tab for existing or changed tests before retrying.",
             resolve_focused_eligibility: "Check the job's sub-module and difficulty distribution against Focused test requirements.",
+            resolve_source_pictures: "Record, make, approve or compare the open source pictures listed in source_pictures.",
             create_tests: "Call create_tests with every set code for this job.",
             create_diagnostic_test: "Call create_diagnostic_test for this job."
         })[missing[0]] ?? "No further action is recorded.",
@@ -939,6 +988,8 @@ export function createServer(getContext, updates) {
     };
     registerImageTools(server, runTool);
     registerPictureRequests(server, runTool);
+    registerFigureTools(server, runTool);
+    registerLedgerTools(server, runTool, jobProgress, VERSION);
     let activeLogin = null;
     let activeGeminiSetup = null;
     server.registerTool("sign_in", {
@@ -1216,12 +1267,18 @@ export function createServer(getContext, updates) {
         if(invalidPictures.length) throw new UserFacingError('Not saved. Fix these pictures first:\n'+invalidPictures.join('\n'));
         const approvals=await approvalProblems(ctx.config.stateDir,proposed,current);
         if(approvals.length) throw new UserFacingError('Not saved. '+approvals.join(' '));
+        if (job && args.tree && enforced(job)) {
+            const entry = Object.entries(job.saved).find(([, q]) => String(q.id).toLowerCase() === id);
+            const beforeFix = new Set((await figureProblems(ctx.config.stateDir, job, current, "question", { reference: entry?.[1].reference, number: job.kind === "paper" ? entry?.[0] : null })).map((p) => JSON.stringify(p.data)));
+            const wrong = await figureProblems(ctx.config.stateDir, job, args.tree, "question", { reference: newReference ?? entry?.[1].reference, number: job.kind === "paper" ? entry?.[0] : null });
+            refuseFigures(wrong.filter((p) => !beforeFix.has(JSON.stringify(p.data)) || p.data.code === "IMAGE_TYPE_MISMATCH"), "Not saved.");
+        }
         let outcome;
         if (args.parts) {
             outcome = await ctx.api.editParts(id, { if_updated_at: args.if_updated_at, parts: args.parts });
         }
         else {
-            const tree = editableTree(args.tree);
+            const tree = withoutFigures(editableTree(args.tree));
             if (String(tree.id ?? "").toLowerCase() !== id)
                 throw new UserFacingError("The tree must keep the question's own id (from get_question).");
             const pictures = pictureProblems(tree, ctx.config.supabaseUrl, "tree");
@@ -1302,22 +1359,30 @@ export function createServer(getContext, updates) {
                 .object({ left: z.number().min(0).max(1), top: z.number().min(0).max(1), right: z.number().min(0).max(1), bottom: z.number().min(0).max(1) })
                 .describe("e.g. {left: 0.1, top: 0.35, right: 0.9, bottom: 0.62}"),
             upload: z.boolean().default(true).describe("false: only show the preview, to check the box first."),
+            job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).optional().describe("The job the picture is for. Only an exact copy of a paper uses the source's own pictures."),
         },
         annotations: { openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
+        if (args.upload && args.job_code) {
+            const job = await findJob(ctx.config.stateDir, args.job_code);
+            if (enforced(job) && !isExact(job))
+                throw new FigureError("Not uploaded. A crop copies the source's own picture, which only an exact copy of a paper may use. Draw a new one, or make one from the reference crop (prepare_picture_request, import_picture_candidate).", { code: "SOURCE_COPY_NOT_ALLOWED", requestedMethod: "SOURCE_CROP", recoverable: true });
+        }
         const crop = await cropPdf(args.path, args.page, args.box);
         const size = `${crop.width}×${crop.height} px`;
         const preview = [{ data: crop.preview, mimeType: "image/png" }];
         if (!args.upload)
             return { text: `Preview of page ${args.page} (${size}). Nothing uploaded. Call again with upload true when the box is right.`, images: preview };
         const url = await ctx.api.uploadPicture(crop.png);
-        await registerPicture(ctx.config.stateDir,url);
+        await registerPicture(ctx.config.stateDir, url, { png: crop.png, method: "SOURCE_CROP", pdf: pdfKey(args.path), page: args.page, box: args.box, job: args.job_code?.toLowerCase() ?? null });
         return { text: `Uploaded the picture from page ${args.page} (${size}).\nLink: ${url}\nCheck the preview below; if the box is wrong, crop again and use the new link.`, images: preview };
     }));
     server.registerTool("draw_picture", {
         title: "Draw a picture for a new question",
         description: 'Draws a line graph, bar chart or simple line diagram for a new question (never for a question copied from a paper: crop those) and uploads it to Rigorup, returning the link for image_url. layout "single": one picture. layout "four": four pictures in one, which the tool labels Image 1 to Image 4, for a question whose options are "Image 1" to "Image 4". The code refuses a picture that is blank, has the wrong number of panels, has two panels that look the same, has a value outside its axes, or has text too small or overlapping; nothing is uploaded then. Check the returned preview by eye before using the link.',
         inputSchema: {
+            job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).optional().describe("The job the picture is for. Send it with every drawing of a job."),
+            figure_ids: z.array(z.string().max(20)).min(1).max(4).optional().describe("The recorded source figures this drawing is made for (record_source_figures). Leave out only for an original diagram that no source figure asks for: it counts for no source figure."),
             layout: z.enum(["single", "four"]).describe('"single": one picture. "four": four pictures labelled Image 1 to Image 4.'),
             reference_kind: z.enum(REFERENCE_KINDS).optional().describe("For a reference-based drawing, identify the source kind. Photos and unknown references are refused."),
             reference_crop:z.object({path:pdfPath,page:z.number().int().min(1),
@@ -1329,6 +1394,16 @@ export function createServer(getContext, updates) {
         },
         annotations: { openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
+        const job = args.job_code ? await findJob(ctx.config.stateDir, args.job_code) : null;
+        let figures = [];
+        if (job && enforced(job) && sourcePdf(job)) {
+            await figureJob(ctx, args.job_code);
+            figures = (args.figure_ids ?? []).map((f) => requireFigure(job, f));
+            if (!figures.length && args.reference_crop && pdfKey(args.reference_crop.path) === sourcePdf(job))
+                figures = figuresAt(job, args.reference_crop.page, args.reference_crop.box);
+            for (const f of figures) assertMethod(job, f, "DRAW_PICTURE");
+        }
+        else if (args.figure_ids) throw new UserFacingError("Send job_code with figure_ids: a source figure belongs to a job started with this release.");
         assertDrawingKind(args.reference_kind);
         if (args.reference_crop) {
             if (!args.reference_kind) throw new UserFacingError("Identify the reference kind before drawing.");
@@ -1340,17 +1415,19 @@ export function createServer(getContext, updates) {
                 throw new UserFacingError("The source has continuous tones. Look at the crop: if it is a shaded line diagram or graph, call again with crop_shows saying what you see. If it is a photograph, micrograph or specimen, use the reference picture workflow instead.");
         }
         const drawn = await drawPicture(args.layout, args.panels);
+        const labelCount = args.panels.reduce((n, p) => n + (String(p.svg ?? "").match(/<text\b/gi)?.length ?? 0), 0);
+        for (const f of figures) await assertDetail(ctx, job, f, drawn.png, labelCount);
         const what = args.layout === "four" ? "four pictures in one, labelled Image 1 to Image 4" : "one picture";
         const head = `${what} (${drawn.width}×${drawn.height} px). Checked in code: ${drawn.checks.join(", ")}.`;
         const preview = [{ data: drawn.preview, mimeType: "image/png" }];
         if (!args.upload)
             return { text: `Preview only: ${head} Nothing uploaded. Call again with upload true when it is right.`, images: preview };
         const url = await ctx.api.uploadPicture(drawn.png);
-        await registerPicture(ctx.config.stateDir,url);
+        await registerPicture(ctx.config.stateDir, url, { png: drawn.png, method: "DRAW_PICTURE", job: job?.code ?? null, figures: figures.map((f) => f.id) });
         const use = args.layout === "four"
             ? 'Use it as image_url, with the options exactly "Image 1", "Image 2", "Image 3", "Image 4" in that order.\nNow check the preview below yourself: exactly one image answers the question; each other image is wrong for a reason you can name; every label, number and unit is readable and right.'
             : "Use it as image_url.\nNow check the preview below yourself: it shows what the question needs, the correct option follows from it, and every label, number and unit is readable and right.";
-        return { text: `Drew ${head}\nLink: ${url}\n${use} If anything is wrong, draw again and use only the new link.`, images: preview };
+        return { text: `Drew ${head}\nLink: ${url}\n${use} If anything is wrong, draw again and use only the new link.${figures.length ? ` Made for source figure ${figures.map((f) => f.id).join(", ")}: after saving, compare it with the source (review_question_picture).` : ""}`, images: preview };
     }));
     server.registerTool("generate_similar_picture", {
         title: "Generate a similar educational image with Google",
@@ -1579,11 +1656,13 @@ export function createServer(getContext, updates) {
             await refuseSecondTopicJob(ctx, courseId, examPdf);
         const job = await startJob(ctx.config.stateDir, { courseId, courseName: courseTree.course_name, plan, referencePdfs: pdfs,
             extra: { exam_image_count: { pdf: examPdf, detected: estimate.count, declared: args.exam_images ?? null, needs_review: true } } });
+        const figureLine = await figureStart(ctx, job);
         return [
             `Job ${job.code} started for ${courseTree.course_name?.trim() || courseId}. Send job_code "${job.code}" with every save_questions call of this job.`,
             `Plan: ${planText(plan)}`,
             `Reference PDFs: ${pdfs.join("; ")}.`,
             `Exam image count needs visual confirmation (record_exam_image_count). Text detection found ${estimate.count} questions; the plan uses ${plan.images} picture questions.`,
+            figureLine,
             "Each new question that mirrors a reference question gives reference {pdf, page, question, quote}: the server finds the page, the question's number and the quoted words in the PDF itself. A reference on a scanned page (no text) is kept for the review but does not count as verified. The review later judges whether each question really mirrors its reference.",
             "Save in batches of any size; a save that would leave too few questions to reach the plan is refused. Give every question of the job its own key. If a save fails or times out, send the same questions again with the same keys: drafts already saved are updated, not copied.",
         ].join("\n");
@@ -1624,7 +1703,7 @@ export function createServer(getContext, updates) {
             throw new UserFacingError("The exam has more picture questions than this job can contain.");
         job.plan.images = Math.max(job.plan.images, questions.length);
         job.plan.exam_images = questions.length;
-        job.exam_image_count = { ...count, reviewed_count: questions.length, pages: args.pages, note: args.note, needs_review: false };
+        job.exam_image_count = { ...count, reviewed_count: questions.length, counted: questions, pages: args.pages, note: args.note, needs_review: false };
         await saveJob(ctx.config.stateDir, job);
         return `Recorded a visual review of ${questions.length} picture questions (${listed}). ${planText(job.plan)} Text matching cannot verify the visual judgment.`;
     }));
@@ -1691,11 +1770,13 @@ export function createServer(getContext, updates) {
             payload_json: z.string().min(2).max(16000000).nullable().optional()
                 .describe('Flat fallback for hosts that cannot send nested objects or arrays. JSON object: {"questions": [...], "passages": [...], "paper": {...}}. The latter two fields are optional.'),
             job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).optional().describe('The job_code start_job gave, e.g. "jb-1a2b3c". Required with source ai_generated.'),
+            auto_repair: z.boolean().default(false).describe("true: the server first repairs layout, maths delimiters and table edges that do not change any meaning, and says what it changed."),
         },
         annotations: { destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
         const payload = structuredPayload(args, "payload_json", ["questions", "passages", "paper"], saveQuestionsPayloadSchema, "save_questions payload");
-        const rows = payload.questions;
+        const repairs = [];
+        const rows = args.auto_repair ? payload.questions.map((row, i) => { const r = repairQuestion(row, keyOf(row, i)); repairs.push(...r.changes); return r.question; }) : payload.questions;
         const passages = payload.passages;
         const job = args.job_code ? await findJob(ctx.config.stateDir, args.job_code) : null;
         const paper = payload.paper ?? (job?.kind === "paper" && Array.isArray(job.paper) ? {
@@ -1725,6 +1806,7 @@ export function createServer(getContext, updates) {
         const paperJob = job && job.kind === "paper" ? job : null;
         const paperDetails = paper ? paperTags(paper) : [];
         const keys = rows.map((row, i) => (paperJob ? questionNumber(keyOf(row, i)) : keyOf(row, i)));
+        assertTries(job, keys);
         const diagnosticEvidenceByKey = new Map();
         if (diagnostic) {
             if (!job.blueprint) throw new UserFacingError("Record the diagnostic syllabus blueprint first with record_diagnostic_blueprint.");
@@ -1783,10 +1865,12 @@ export function createServer(getContext, updates) {
         const earlier = job ? Object.values(job.saved).map((q) => q.fp).filter(Boolean) : [];
         const quality = [
             ...(diagnostic ? [] : rows.flatMap((row, i) => explanationProblems(row, keys[i]))),
-            ...rows.flatMap((row, i) => rowTextProblems(row, keys[i])),
+            ...rows.flatMap((row, i) => [...rowTextProblems(row, keys[i]), ...treeTableProblems(row, keys[i])]),
+            ...passages.flatMap((p) => [...mathsProblems(p.content, `passage ${p.key}`), ...treeTableProblems({ content: p.content }, `passage ${p.key}`)]),
             ...(copied ? [] : duplicateProblems(rows, keyOf, earlier)),
             ...(job ? keyReuseProblems(job, rows, keys) : []),
         ];
+        if (quality.length) await recordRefusal(ctx, job, keys, quality);
         if (quality.length)
             throw new UserFacingError(`Nothing saved. Fix these first (Quality Standards), then send the questions again:\n${quality.slice(0, 80).map((p) => `- ${p}`).join("\n")}${quality.length > 80 ? `\n- …and ${quality.length - 80} more` : ""}`);
         // References are checked in the PDF itself: the page, the question's number and the quoted words.
@@ -1818,6 +1902,15 @@ export function createServer(getContext, updates) {
                 throw new UserFacingError(`Nothing saved. Fix these references first: each one is a real question of the job's reference PDFs, as printed there.\n${problems.slice(0, 60).join("\n")}`);
         }
         const verified = (key) => refs.get(key)?.verified === true;
+        if (job) {
+            const wrong = [];
+            for (const [i, row] of rows.entries())
+                wrong.push(...await figureProblems(ctx.config.stateDir, job, row, keys[i], { reference: refs.get(keys[i])?.ref ?? null, number: paperJob ? keys[i] : null }));
+            if (wrong.length) await recordRefusal(ctx, job, keys, wrong.filter((w) => w.data.code !== "SOURCE_INVENTORY_INCOMPLETE").map((w) => w.text));
+            refuseFigures(wrong);
+            const short = await figureCapacity(ctx.config.stateDir, job, rows, keys);
+            if (short) throw new FigureError(`Nothing saved. ${short} Give the open figures their questions first.`, { code: "SOURCE_FIGURES_WOULD_BE_DROPPED", job_code: job.code, recoverable: true });
+        }
         // The job's plan, across all of its saves.
         if (planned) {
             const incoming = Object.fromEntries(rows.map((row, i) => [keys[i], { difficulty: row.difficulty ?? null, image: hasPicture(row), table: hasTable(row), verified: verified(keys[i]) }]));
@@ -1841,9 +1934,10 @@ export function createServer(getContext, updates) {
         const mapping = rows.flatMap((row, i) => [...mappingProblems(map, row, keys[i]), ...microModuleProblems(map, row, keys[i])]);
         if (mapping.length)
             throw new UserFacingError(`Nothing saved. Fix these module ids first:\n${mapping.slice(0, 40).map((p) => `- ${p}`).join("\n")}`);
+        const passageTables = new Set(passages.filter((p) => hasTable({ content: p.content })).map((p) => p.key));
         for (const group of groups) {
             group.points = group.rows.map((row) => (copied ? null : String(row.syllabus_point).trim()));
-            group.rows = group.rows.map(({ syllabus_point: _, reference: __, syllabus_evidence: ___, ...row }) => ({ ...row, tags_jsonb: [...tagsFor(row)] }));
+            group.rows = group.rows.map(({ syllabus_point: _, reference: __, syllabus_evidence: ___, source_figure: ____, ...row }) => ({ ...row, tags_jsonb: [...new Set([...tagsFor(row), ...(passageTables.has(String(row.passage_key ?? "")) ? ["table", "tablebasedquestion"] : [])])] }));
         }
         const schemePages = await readSchemePages(ctx, paperJob);
         // A job's saves share one upload_id: the backend derives each question's id from it and the key.
@@ -1895,7 +1989,9 @@ export function createServer(getContext, updates) {
                     const fp = fingerprint(row, key);
                     if (before)
                         voided.push(...(await voidReviews(ctx.config.stateDir, s.id)));
-                    job.saved[key] = { id: s.id, difficulty: row.difficulty ?? null, image: hasPicture(row), table: hasTable(row), verified: verified(key), reference_verified: verified(key), reference: refs.get(key)?.ref ?? null, fp,
+                    if (job.attempts?.[key]) delete job.attempts[key];
+                    if (job.flags?.[key]) delete job.flags[key];
+                    job.saved[key] = { id: s.id, ...(enforced(job) && sourcePdf(job) ? { figures: [...new Set((await mappedFigures(ctx.config.stateDir, job, row)).flatMap((m) => m.figures.map((f) => f.id)))] } : {}), difficulty: row.difficulty ?? null, image: hasPicture(row), table: hasTable(row), verified: verified(key), reference_verified: verified(key), reference: refs.get(key)?.ref ?? null, fp,
                         ...(paperJob ? { scheme_verified: schemeTextVerified(row, key, schemePages) } : {}),
                         ...(diagnostic ? { diagnostic: diagnosticEvidenceByKey.get(key), sub_module_id: row.sub_module_id } : {}) };
                 }
@@ -1903,6 +1999,9 @@ export function createServer(getContext, updates) {
                     fresh.push({ id: s.id, sent: group.rows[at] ?? {}, key, point: group.points[at] ?? null });
             }
         }
+        const alike = job && !copied && enforced(job) ? similarQuestions(rows, (_row, i) => keys[i], earlier).filter((f) => job.saved[f.key]) : [];
+        for (const f of alike) job.flags = { ...job.flags, [f.key]: { kind: "similar", with: f.with } };
+        if (job && repairs.length) job.repairs = [...(job.repairs ?? []), ...repairs].slice(-500);
         if (job)
             await saveJob(ctx.config.stateDir, job);
         await snapshotSaved(ctx, job, results.filter((r) => r.outcome.ok).flatMap((r) => r.outcome.saved.map((s) => s.id)));
@@ -1919,6 +2018,8 @@ export function createServer(getContext, updates) {
             ...(notes.length ? [`References that do not count:\n${notes.join("\n")}`] : []),
             ...(planned ? [jobLine(job)] : []),
             ...(paperJob ? [paperLine(paperJob)] : []),
+            ...(repairs.length ? [`Repaired before saving (layout only): ${repairs.slice(0, 30).join("; ")}.`] : []),
+            ...(alike.length ? [`May ask the same as another question: ${alike.map((f) => `${f.key} and ${f.with}`).join("; ")}. Read each pair; settle it with resolve_quality_flag or change one.`] : []),
             ...(voided.length ? [`Changed questions:\n${voidedLines(voided).join("\n")}`] : []),
             ...(codeLine ? [codeLine] : []),
             ...(review.text ? [review.text] : []),
@@ -1961,12 +2062,16 @@ export function createServer(getContext, updates) {
             payload_json: z.string().min(2).max(16000000).nullable().optional()
                 .describe('JSON fallback containing paper and questions. Leave the direct fields empty.'),
             job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).optional().describe("The paper job's code from start_job (after record_inventory)."),
+            auto_repair: z.boolean().default(false).describe("true: the server first repairs layout, maths delimiters and table edges that do not change any meaning."),
             confirm_absent_keys: z.array(z.string().min(1).max(40)).max(MAX_TREES).optional()
                 .describe("Only after the reviewer confirms in Teacher that these uncertain question keys were not saved."),
         },
         annotations: { destructiveHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
         const payload = structuredPayload(args, "payload_json", ["paper", "questions"], treePayloadSchema, "save_question_trees payload");
+        const repairs = [];
+        if (args.auto_repair)
+            payload.questions = payload.questions.map((q) => { const r = repairQuestion(q.tree, `Question ${q.key ?? "?"}`); repairs.push(...r.changes); return { ...q, tree: r.question }; });
         const name = (tree, i) => typeof tree.title === "string" && tree.title.trim() ? tree.title.trim().slice(0, 80) : `question ${i + 1}`;
         if (!args.job_code)
             throw new UserFacingError('Paper imports require a paper job and inventory. Call start_job with kind "paper" and record_inventory first.');
@@ -1986,6 +2091,8 @@ export function createServer(getContext, updates) {
         const adapted = job?.mode === "adapted";
         const numbers = job ? job.inventory.questions.map((q) => q.number) : [];
         const registered = await registeredIds(ctx, job.code);
+        const wrongPictures = [];
+        assertTries(job, payload.questions.map((q) => questionNumber(q.key)));
         const before = [];
         const skipped = [];
         const items = [];
@@ -1996,7 +2103,7 @@ export function createServer(getContext, updates) {
                 before.push(`- ${name(tree, i)}: the question needs ${missing.join(" and ")}`);
             before.push(...pictureProblems(tree, ctx.config.supabaseUrl, name(tree, i)).map((p) => `- ${p}`));
             before.push(...(await approvalProblems(ctx.config.stateDir,tree)).map(p=>'- '+p));
-            before.push(...treeMathsProblems(tree, name(tree, i)).map((p) => `- ${p}`));
+            before.push(...[...treeMathsProblems(tree, name(tree, i)), ...treeTableProblems(tree, name(tree, i)), ...(item.passage ? [...mathsProblems(item.passage.content, `${name(tree, i)} passage`), ...treeTableProblems({ content: item.passage.content }, `${name(tree, i)} passage`)] : [])].map((p) => `- ${p}`));
             before.push(...treeExplanationProblems(tree, name(tree, i)).map((p) => `- ${p}`));
             if (!job) {
                 items.push({ item, i, key: null, ref: null });
@@ -2038,8 +2145,14 @@ export function createServer(getContext, updates) {
                         ref = { ...checked.ref, verified: checked.verified };
                 }
             }
+            wrongPictures.push(...await figureProblems(ctx.config.stateDir, job, tree, who, { reference: ref, number: key }));
             items.push({ item, i, key, ref });
         }
+        if (before.length || wrongPictures.length) {
+            const label = (line) => line.replace(/^- (?:Question )?/, "");
+            await recordRefusal(ctx, job, items.map((q) => q.key), [...before.map(label), ...wrongPictures.filter((w) => w.data.code !== "SOURCE_INVENTORY_INCOMPLETE").map((w) => label(w.text))]);
+        }
+        refuseFigures(wrongPictures);
         if (before.length)
             throw new UserFacingError(`Nothing saved. Fix these first:\n${before.slice(0, 60).join("\n")}`);
         const org = await signedInOrg(ctx);
@@ -2135,7 +2248,7 @@ export function createServer(getContext, updates) {
                     organization_id: org,
                     course_id: courseId,
                     status: "draft",
-                    tree: withTreeTags(freshTree(item.tree), tagsOf(item.tree)),
+                    tree: withTreeTags(withoutFigures(freshTree(item.tree)), [...new Set([...tagsOf(item.tree), ...(item.passage && hasTable({ content: item.passage.content }) ? ["table", "tablebasedquestion"] : [])])]),
                     ...(item.passage ? { passage: { content: item.passage.content } } : {}),
                 });
                 if (outcome.ok) {
@@ -2155,6 +2268,7 @@ export function createServer(getContext, updates) {
                         if (job && key)
                             job.saved[key] = { id: outcome.id, title: item.tree.title, reference_verified: ref?.verified === true, reference: ref, scheme_verified: schemeTextVerified(item.tree, key, schemePages) };
                         delete job.uncertain[key];
+                        if (job.attempts?.[key]) delete job.attempts[key];
                     }
                     warnings.push(...outcome.warnings.map((w) => `- ${label}: ${w}`));
                     await keep();
@@ -2179,6 +2293,10 @@ export function createServer(getContext, updates) {
             }
         }
         const out = [`Saved ${saved.length} of ${payload.questions.length} questions as drafts.`, ...saved, "", codeLine];
+        if (repairs.length) {
+            job.repairs = [...(job.repairs ?? []), ...repairs].slice(-500);
+            out.push("", `Repaired before saving (layout only): ${repairs.slice(0, 30).join("; ")}.`);
+        }
         await snapshotSaved(ctx, job, savedTrees.map((t) => t.id));
         if (found.length || skipped.length)
             out.push("", "Already saved:", ...found, ...skipped);
@@ -2743,6 +2861,7 @@ export function createServer(getContext, updates) {
                 problems.push(...schemeProblems(tree, { adapted: job.mode === "adapted", hasScheme: Boolean(job.mark_scheme_pdf) }, `Question ${q.number}`));
             }
             if (problems.length) throw new UserFacingError(`Nothing made. The saved paper no longer matches its inventory or marking scheme:\n${problems.join("\n")}`);
+            await assertReady(ctx, job, byId);
         }
         // The review must be finished: every question answered (and, for open-ended questions, every part).
         const unanswered = [];
@@ -2776,6 +2895,7 @@ export function createServer(getContext, updates) {
         // A job's tests wait for the whole job: every planned question saved, with its pictures, tables and references.
         const incomplete = [];
         let imageCountReview = false;
+        const toCheck = [];
         for (const code of [...new Set(sets.map((s) => s.job_code).filter(Boolean))]) {
             const job = await findJob(ctx.config.stateDir, code).catch(() => null);
             if (!job) {
@@ -2788,6 +2908,7 @@ export function createServer(getContext, updates) {
             const state = jobState(await refreshJob(ctx, job));
             if (!state.complete)
                 incomplete.push(`job ${job.code} is not complete: ${state.missing.join("; ")}`);
+            toCheck.push(job);
             const included = new Set(sets.filter((s) => s.job_code === code).flatMap((s) => s.ids));
             if (Object.values(job.saved).some((q) => !included.has(q.id)))
                 incomplete.push(`send all question sets for job ${job.code}`);
@@ -2796,6 +2917,10 @@ export function createServer(getContext, updates) {
             throw new UserFacingError(`Nothing made. ${incomplete.join(". ")}. Finish the job (save the rest of its questions and review them), then call create_tests with all of its set codes.`);
         if (kind === "topic" && flagged.length)
             throw new UserFacingError(`Nothing made. The review flagged ${flagged.join(", ")}. Fix those questions (fix_question), review them again, then call create_tests again.`);
+        // Whatever kind of test is asked for: a job's open source pictures and broken text stop it here.
+        for (const job of toCheck)
+            await assertReady(ctx, job, new Map((await ctx.api.getTrees(Object.values(job.saved).map((q) => q.id))).map((t) => [t.id, t])));
+        const alike = toCheck.flatMap((job) => openFlags(job).map((f) => `${f.key} and ${f.with}`));
         const [course, existing] = await Promise.all([ctx.api.getCourseForTests(courseId), ctx.api.listTests(courseId)]);
         const norm = (name) => String(name ?? "").trim().toLowerCase();
         const taken = new Set(existing.filter((t) => t.status !== "archived").map((t) => norm(t.description)));
@@ -3003,6 +3128,9 @@ export function createServer(getContext, updates) {
             out.push("", "Tests marked Published are live: teachers can assign them now.");
         if (lines.some((line) => line.startsWith("- Draft (not published):")))
             out.push("", "Draft tests wait on the course's Tests tab for a person to check and publish them.");
+        if (alike.length) out.push("", `These questions may repeat one another: ${alike.slice(0, 10).join("; ")}${alike.length > 10 ? ` and ${alike.length - 10} more pairs` : ""}. Read each pair and settle it with resolve_quality_flag, or change one: the job's quality status stays open until then.`);
+        const jobCodes = [...new Set(sets.map((s) => s.job_code).filter(Boolean))];
+        if (jobCodes.length) out.push("", `Now call quality_report with job_code "${jobCodes[0]}" and give the reviewer that report.`);
         const partialResult = lines.some((line) => /^- (Not made|Skipped|Already recorded|Warning|Publication unconfirmed):/.test(line));
         return { text: out.join("\n"), structuredContent: {
             status: partialResult || !made.length ? "PARTIALLY_COMPLETED" : "COMPLETED",

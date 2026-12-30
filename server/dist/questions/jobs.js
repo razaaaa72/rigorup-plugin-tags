@@ -16,7 +16,7 @@ import { featureCount, REFERENCE_SHARE } from "./quality.js";
  * (question_import.derived_id): a retry after an error or a time-out updates the draft instead of copying it.
  */
 const FILE = "jobs.json";
-export const JOB_VERSION = "0.15.1";
+export const JOB_VERSION = "0.16.0";
 /** The first release whose job records this one can continue. Raise it only when the record format changes. */
 const OLDEST_JOB_VERSION = "0.14.0";
 const versionParts = (version) => /^(\d+)\.(\d+)\.(\d+)$/.exec(String(version ?? ""))?.slice(1).map(Number) ?? null;

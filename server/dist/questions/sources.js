@@ -205,6 +205,32 @@ export function referenceAssociation(text, question, quote) {
     return Boolean(words && ` ${block} `.includes(` ${words} `));
 }
 /**
+ * The page a question began on, when the quote is on a page the question runs over to and its number is printed only
+ * before. The last question begun before that page must be the one named, with its number in sequence, and the quote
+ * must stand before any other question begins. A page not read, or without text, in between ends the search.
+ */
+async function continuedFrom(pdf, source, page, text, ref) {
+    const label = /^(\d{1,3})((?:\([a-z]+\))*)$/i.exec(ref.question.replace(/^q(uestion)?\s*/i, "").replace(/\s+/g, ""));
+    if (!label) return null;
+    const wanted = questionNumber(label[1]);
+    const lines = text.split(/\r?\n/);
+    const next = numberedLines(lines, true).find((s) => !s.list);
+    let block = lines.slice(0, next?.i ?? lines.length);
+    if (!` ${comparable(block.join(" "))} `.includes(` ${comparable(ref.quote)} `)) return null;
+    for (let from = page - 1; from >= 1; from--) {
+        if (!source.pages.includes(from)) return null;
+        const before = await pageText(pdf, from).catch(() => "");
+        if (!before.trim()) return null;
+        const own = before.split(/\r?\n/);
+        const starts = numberedLines(own, from > 1).filter((s) => !s.list);
+        if (!starts.length) { block = [...own, ...block]; continue; }
+        const open = starts.at(-1), previous = starts.at(-2);
+        if (open.number !== wanted || (previous && !["1", String(Number(previous.number) + 1)].includes(open.number))) return null;
+        return referenceAssociation([...own.slice(open.i), ...block].join("\n"), ref.question, ref.quote) ? from : null;
+    }
+    return null;
+}
+/**
  * Checks one reference. Returns {problem} (the save is refused), or {verified, note, ref}: verified false with a
  * note when the page is a scan. allowed: the job's reference PDFs (resolved paths).
  */
@@ -241,6 +267,11 @@ export async function checkReference(stateDir, reference, allowed) {
     const onPage = comparable(text);
     if (!` ${onPage} `.includes(` ${words.join(" ")} `))
         return { problem: `the quote is not on page ${page} of ${name}: quote the reference question's own words as printed there.` };
+    if (!referenceAssociation(text, ref.question, ref.quote)) {
+        const from = await continuedFrom(pdf, source, page, text, ref);
+        if (from)
+            return { verified: true, ref: { ...ref, continued_from: from }, note: null };
+    }
     if (!referenceAssociation(text, ref.question, ref.quote))
         return { verified: false, ref, note: `The quote could not be uniquely associated with question ${ref.question} on page ${page} of ${name}. Check the question and its layout by eye; it does not count as verified.` };
     return { verified: true, ref, note: null };

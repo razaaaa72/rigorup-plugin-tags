@@ -20,7 +20,7 @@ test("the shipped CLI starts and discovers the workflow tools over stdio", async
   const client = new Client({ name: "offline-discovery", version: "1" });
   try {
     await client.connect(transport);
-    assert.equal(client.getServerVersion()?.version, "0.15.1");
+    assert.equal(client.getServerVersion()?.version, "0.16.0");
     const { tools } = await client.listTools();
     const names = new Set(tools.map((t) => t.name));
     for (const name of ["whoami", "find_course", "save_questions", "save_question_trees", "create_tests",

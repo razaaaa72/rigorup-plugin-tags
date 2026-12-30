@@ -6,9 +6,12 @@ import {CandidateStore,hashBytes,pngImage,REFERENCE_KINDS} from './workflow.js';
 import {UserFacingError} from '../errors.js';
 import {generateSimilarPicture,DEFAULT_GEMINI_IMAGE_MODEL} from './generate.js';
 import {cropPdf} from '../pdf/reader.js';
+import {pdfKey} from '../questions/sources.js';
 
 const idSchema=z.string().uuid();
 const fail=message=>{throw new UserFacingError(message);};
+/** Tries of one failed request, the first included, and the wait after a rate limit. */
+const MAX_TRIES=3, WAIT_MS=60_000;
 export class PictureRequests {
     constructor(stateDir){this.root=join(stateDir,'picture-requests'); this.candidates=new CandidateStore(stateDir);}
     dir(id){if(!idSchema.safeParse(id).success) return fail('Invalid picture request ID.'); return join(this.root,id);}
@@ -64,9 +67,25 @@ export class PictureRequests {
                 ...(record.pdf_source ? {pdf_path:record.pdf_source.path,pdf_sha256:record.reference_sha256,
                     page:record.pdf_source.page,box:record.pdf_source.box} : {}),
                 request_id:id,job_id:record.job_id,question_target:record.question_target,
+                figures:record.figures ?? [],synthetic:true,
                 strategy:record.strategy,provider,metadata,simulation:true}});
             record.status='completed'; record.candidate_id=c.candidate_id; record.sha256=c.sha256;
             if(metadata) record.generation=metadata;
+            await this.save(dir,record); return record;
+        });
+    }
+    /** Makes a request that a provider refused ready again. Nothing is sent: the next call needs its own approval. */
+    async retry(id,provider,now=Date.now()){
+        return this.locked(id,async({record,dir})=>{
+            if(record.status!=='failed') return fail('Only a request the provider refused can be tried again. An unconfirmed outcome must be checked with the provider first.');
+            const tries=(record.failures?.length ?? 0)+1;
+            if(tries>=MAX_TRIES && (provider ?? record.provider)===record.provider) return fail(`This request failed ${tries} times. Choose another provider, or tell the reviewer. The source figure stays open.`);
+            const wait=Date.parse(record.failure?.at ?? 0)+WAIT_MS*2**(tries-1)-now;
+            if(record.failure?.http_status===429 && (provider ?? record.provider)===record.provider && wait>0)
+                return fail(`The provider's limit was reached. Try again in ${Math.ceil(wait/1000)} seconds. The request is kept.`);
+            record.failures=[...(record.failures ?? []),{...record.failure,provider:record.provider}];
+            record.status='prepared'; delete record.failure; delete record.approval;
+            if(provider) record.provider=provider;
             await this.save(dir,record); return record;
         });
     }
@@ -108,7 +127,17 @@ export function registerPictureRequests(server,runTool){
             aspect_ratio:z.enum(['1:1','4:3','3:4','3:2','2:3']).default('1:1'),
             provider:z.enum(['host','google']).default('host')},
         annotations:{openWorldHint:false}
-    },args=>runTool(async ctx=>output(await req(ctx).prepare(args))));
+    },args=>runTool(async ctx=>{
+        const {linkFigures}=await import('./tools.js');
+        const isJob=/^jb-[0-9a-f]{6}$/i.test(args.job_id);
+        const linked=isJob && args.pdf_source ? await linkFigures(ctx,{...args.pdf_source,job_code:args.job_id},'REFERENCE_GUIDED_GENERATION') : {};
+        const pdf_source=args.pdf_source ? {...args.pdf_source,path:pdfKey(args.pdf_source.path)} : undefined;
+        return output(await req(ctx).prepare({...args,...linked,...(pdf_source ? {pdf_source} : {})}));
+    }));
+    server.registerTool('retry_picture_request',{
+        description:'Make a request that the provider refused (for example HTTP 429) ready to try again, on the same or another provider. Sends nothing and needs the usual approval before the next call.',
+        inputSchema:{...identity,provider:z.enum(['host','google']).optional().describe('Only to change the provider. Google needs billing approval.')},annotations:{destructiveHint:false,openWorldHint:false}
+    },args=>runTool(async ctx=>output(await req(ctx).retry(args.request_id,args.provider))));
     server.registerTool('picture_request_status',{
         description:'Read a saved image request. Pending requests must be checked before starting generation again.',
         inputSchema:identity,annotations:{readOnlyHint:true}

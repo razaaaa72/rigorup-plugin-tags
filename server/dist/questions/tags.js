@@ -101,7 +101,8 @@ export function hasMarkdownTable(text) {
 /** Tags for a question written from a resource PDF, or from a past paper (then paperDetails are its four details). */
 export function generatedTags(row, subModuleTitle, paperDetails = []) {
     const tags = subModuleTags(subModuleTitle);
-    if (hasMarkdownTable(row.content))
+    const options = Array.isArray(row.answer_options) ? row.answer_options.map((o) => (typeof o === "string" ? o : o?.text)) : [];
+    if ([row.content, ...options].some(hasMarkdownTable))
         tags.push(TABLE_TAG, TABLE_BASED_TAG);
     if (typeof row.image_url === "string" && row.image_url.trim())
         tags.push(IMAGE_TAG, IMAGE_BASED_TAG);
