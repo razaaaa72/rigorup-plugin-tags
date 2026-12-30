@@ -1,6 +1,7 @@
 import { figurePages } from "../questions/textbook.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { itemsOf } from "../approval/queue.js";
 import { UserFacingError } from "../errors.js";
 import { cropPdf } from "../pdf/reader.js";
 import { insideShare, overlap, pageFigures, pixelEvidence, withoutDecoration } from "../pdf/figures.js";
@@ -353,7 +354,9 @@ export async function figureProblems(stateDir, job, tree, who, { reference = nul
     for (const { node } of pictureNodes(tree))
         if (node.source_figure && !findFigure(job, node.source_figure)) refuse(`source_figure ${node.source_figure} is not a recorded figure of this job.`, { code: "UNKNOWN_SOURCE_FIGURE", figureId: String(node.source_figure) });
     if (!mapped.length) return out;
-    const gaps = inventoryGaps(job).filter((g) => g.kind !== "counted_question");
+    // A region a person was asked about does not hold up a draft: the tests still wait for the answer.
+    const asked = new Set((await itemsOf(stateDir, { job_code: job.code })).filter((i) => i.kind === "exclusion" && i.status === "pending").map((i) => i.snapshot.region));
+    const gaps = inventoryGaps(job).filter((g) => g.kind !== "counted_question" && !(g.kind === "region" && asked.has(g.region)));
     if (gaps.length) {
         refuse(`it has a picture, but the source PDF's figures are not all recorded (${gaps.length} open, e.g. ${gapText(gaps[0])}). Call scan_source_figures and record_source_figures first.`, { code: "SOURCE_INVENTORY_INCOMPLETE", open: gaps.length });
         return out;

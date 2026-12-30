@@ -184,6 +184,12 @@ test("37, 38: before the figures are recorded no picture is saved, alone or in a
         assert.equal(r.data.code, "SOURCE_INVENTORY_INCOMPLETE", r.text);
     }
     assert.equal(w.stored.size, 0);
+    // With the only open region put to a person, the draft is saved and the job stays open.
+    const regions = (await call("scan_source_figures", { job_code: code })).data.regions.map((r) => r.id);
+    assert.ok((await call("record_source_figures", { job_code: code, figures: [{ region: regions[0], question: "1", category: "GRAPH", description: "A line graph of speed against time", assessment_purpose: "Read a value from the graph" }], not_figures: [{ region: regions[1], reason: "decoration", note: "A logo.", ask_person: true }] })).ok);
+    const held = await save(call, code, [mcq(1, { reference: source.ref(1), image_url: linkOf(await draw(call, code, 1, null)) })]);
+    assert.notEqual(held.data?.code, "SOURCE_INVENTORY_INCOMPLETE", held.text);
+    assert.equal((await call("quality_report", { job_code: code })).data.inventory_complete, false);
     const some = await call("record_source_figures", { job_code: code, figures: [{ region: "p1-1", question: "1", category: "GRAPH", description: "A line graph of speed", assessment_purpose: "Read a value." }] });
     assert.equal(some.data.inventory_status, "INCOMPLETE");
 });

@@ -345,13 +345,14 @@ export function mathsProblems(text, where) {
     // "2025/26" is a year and "24/7" a phrase, not a fraction. Nor are decades, spans of years or pages, or "In 1945 a…" maths.
     const words = outsideMath.replace(/(?<![\d/])((?:19|20)\d\d)\/(\d{4}|\d\d)(?![\d/])/g, (all, from, to) => (Number(to) % 100 === (Number(from) + 1) % 100 ? " " : all)).replace(/(?<![\d/])(?:24\/7|50\/50)(?![\d/])/g, " ")
         .replace(/(?<![\d/])((?:19|20)\d\d)\/(\d)(?![\d/])/g, (all, from, to) => (Number(to) === (Number(from) + 1) % 10 ? " " : all)).replace(/\bthe 9\/11\b|\b9\/11(?= (?:attack|terror|hijack))/gi, " ")
-        .replace(/\b(?:1\d|20)\d0s\b/g, " ").replace(/\b(1\d{3}|20\d\d)-(\d{4}|\d\d)\b/g, (all, from, to) => (Number(to.length === 4 ? to : from.slice(0, 2) + to) > Number(from) ? " " : all))
+        .replace(/\b(?:1\d|20)\d0s\b|\b[23]D\b/g, " ").replace(/\b(1\d{3}|20\d\d)-(\d{4}|\d\d)\b/g, (all, from, to) => (Number(to.length === 4 ? to : from.slice(0, 2) + to) > Number(from) ? " " : all))
         .replace(/\b(pages?|pp\.?|lines?|paragraphs?|questions?|chapters?|figures?|years?|ages?|aged|verses?|steps?|articles?)\s+\d+\s?-\s?\d+\b/gi, "$1 ")
         .replace(/(?<=\b\d+) (?:a(?= \p{Ll}{2,})|A(?=[ -]levels?\b))/gu, " ");
     if (/[\u00BC-\u00BE\u2150-\u215E]/.test(words))
         out.push(`${where}: write a fraction as $\\frac{1}{2}$, not with a single character such as ½.`);
-    if (rawMathPatterns.some((re) => re.test(words)))
-        out.push(`${where}: a mathematical expression is outside $...$. Wrap the complete expression in one pair of single dollar signs.`);
+    const bare = rawMathPatterns.map((re) => re.exec(words)).find(Boolean);
+    if (bare)
+        out.push(`${where}: a mathematical expression is outside $...$, at "${words.slice(Math.max(0, bare.index - 25), bare.index + bare[0].length + 25).replace(/\s+/g, " ").trim()}". Wrap the complete expression in one pair of single dollar signs.`);
     return out;
 }
 /** Maths problems of a row's content, options and explanation (kept for older callers). */
