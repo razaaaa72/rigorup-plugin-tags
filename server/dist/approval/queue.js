@@ -44,6 +44,8 @@ export const consume = (stateDir, id, digest) => change(stateDir, (items) => {
     if (item) Object.assign(item, { status: "used", decision: { ...item.decision, used_at: new Date().toISOString() } });
     return Boolean(item);
 });
+/** Marks what the page showed, so the same undecided items do not open it again. */
+export const markShown = (stateDir, digests) => change(stateDir, (items) => { for (const i of items) if (digests.includes(i.digest)) i.shown_at = new Date().toISOString(); });
 export async function itemsOf(stateDir, { job_code = null, status = null } = {}) {
     return (await readAll(stateDir)).filter((i) => (!job_code || i.job_code === job_code) && (!status || i.status === status));
 }

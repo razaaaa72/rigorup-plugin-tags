@@ -82,10 +82,10 @@ export function classifyReference(description, kind, evidence, observation) {
     if (kind !== undefined && !REFERENCE_KINDS.includes(kind)) throw new UserFacingError("Unknown reference kind.");
     const text = String(description ?? "").toLowerCase();
     const rules = [
-        ["micrograph", /micrograph|microscop|electron microscopy|histolog|tissue section/],
+        ["micrograph", /micrograph|microscopy|(?:(?:under|through|down) (?:an? |the )?|(?:with|using|by) (?:an? |the ))(?:\w+ ){0,2}microscope|microscope (?:image|photo|picture|slide|view)|microscopic (?:image|photo|picture|view)|histolog|tissue section/],
         ["biological_specimen", /specimen|photograph of (?:an? )?(?:acorn|leaf|flower|organism|plant|animal)/],
-        ["laboratory_apparatus", /(?:photo(?:graph)?|realistic|real)\b.*(?:apparatus|laboratory|equipment)/],
-        ["photograph", /photo(?:graph)?|photoreal|realistic image|camera image/],
+        ["laboratory_apparatus", /\b(?:photo(?:graph)?|realistic|real)\b.*(?:apparatus|laboratory|equipment)/],
+        ["photograph", /\bphoto(?:s|graph\w*)?\b|photoreal|realistic image|camera image/],
         ["mixed", /mixed.content|combined photograph and diagram|composite figure/],
         ["chemical_structure", /chemical structure|molecular structure|structural formula/],
         ["table", /\btable\b|tabulated data/],

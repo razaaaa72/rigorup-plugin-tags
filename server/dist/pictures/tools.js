@@ -13,6 +13,7 @@ import { generateWithProvider, IMAGE_PROVIDERS, providerOptions } from "./provid
 import { ask } from "../approval/queue.js";
 import { ASK_NEXT, spendPermission } from "../approval/tools.js";
 
+const SAYS_SYNTHETIC=/\b(?:computer|AI)[- ]generated\b|\bsimulated\b|\bsynthetic\b/i;
 const box = z.object({left:z.number().min(0).max(1),top:z.number().min(0).max(1),
     right:z.number().min(0).max(1),bottom:z.number().min(0).max(1)});
 const reference = {path:z.string().min(1).max(2000),page:z.number().int().min(1),box,
@@ -167,6 +168,9 @@ export function registerImageTools(server,runTool) {
             else review.reviewed_tree_sha256=reviewedTreeHash(reviewed_question);
         } else if(bareAnswer(review.expected_answer))
             throw new UserFacingError('A letter, row or number alone does not show which answer was reviewed. Send reviewed_question: the question exactly as it will be saved (content, question_type, answer_options, correct_answers).');
+        const loaded=(await store(ctx).load(args.candidate_id,args.sha256)).record;
+        if(loaded.provenance.synthetic && loaded.provenance.reference_kind==='micrograph' && !SAYS_SYNTHETIC.test(review.question_text))
+            throw new UserFacingError('This micrograph is computer-generated, so the question must say so and not present it as a real one, e.g. "The computer-generated image represents a transmission electron micrograph of ...". Change the question text, then send it again. Keep the picture.');
         const record=await store(ctx).prepareReview(args.candidate_id,args.sha256,review);
         const job_code=/^jb-[0-9a-f]{6}$/i.test(record.provenance.job_id ?? '') ? record.provenance.job_id.toLowerCase() : null;
         if(job_code && !question_key?.trim() && enforced(await findJob(ctx.config.stateDir,job_code)))
@@ -175,7 +179,7 @@ export function registerImageTools(server,runTool) {
             candidate_id:record.candidate_id,sha256:record.sha256,source_sha256:record.source_sha256,reference_kind:record.provenance.reference_kind,
             question_key:question_key?.trim() || null,figures:record.provenance.figures ?? [],question_text:review.question_text,expected_answer:review.expected_answer,
             reviewed_choice:review.reviewed_choice,reviewed_tree_sha256:review.reviewed_tree_sha256,question:reviewed_question ?? null,
-            notes:review.notes,originality_warning:Boolean(record.regions?.suspicious)}});
+            notes:review.notes,synthetic:Boolean(record.provenance.synthetic),originality_warning:Boolean(record.regions?.suspicious)}});
         return result({candidate_id:record.candidate_id,sha256:record.sha256,reviewed:false,status:'PENDING_HUMAN_APPROVAL',approval_id:item.id,next_action:ASK_NEXT});
     }));
     server.registerTool("upload_picture_candidate",{

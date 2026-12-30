@@ -56,7 +56,7 @@ test("13: a figure two questions share is required once and may serve both", asy
 
 test("14: an approved realistic picture is accepted, and counts only once compared; a change opens it again", async () => {
     const j = await job(["PHOTOMICROGRAPH"]);
-    const q = j.q(1), c = await candidate(j.call, j.source, j.code, 1, photo(400, { grey: true }), { question: q });
+    const q = { ...j.q(1), content: `The picture is computer-generated. ${j.q(1).content}` }, c = await candidate(j.call, j.source, j.code, 1, photo(400, { grey: true }), { question: q });
     assert.ok(c.url, c.text);
     const saved = await save(j.call, j.code, [{ ...q, image_url: c.url }]);
     assert.ok(saved.ok, saved.text);

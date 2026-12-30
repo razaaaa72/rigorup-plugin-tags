@@ -48,7 +48,7 @@ electron micrographs (pages 11 and 17), two real specimens under a light microsc
 micrometer (page 24). Page 14 is printed as an "electron micrograph" but is a stained light micrograph.
 
 ```text
-British Cambridge A Level Biology No Tier (9700) (draft)
+British Cambridge A Level Biology No Tier (9700)
 Topic: The microscope in cell studies
 
 Make 10 new multiple-choice questions, not 50: 3 easy, 4 medium, 3 hard. 6 picture questions, 1 table question and 3 without either.

@@ -19,18 +19,10 @@ use save_questions. The host controls which registered server receives calls.
 The resolver checks IDs against the signed-in organisation. Archived courses
 and ambiguous searches require local confirmation. Check the title, board,
 syllabus code, qualification, tier, status and ID against the intended course.
-When prompted, run this command from the plugin checkout in your own terminal.
-
-```sh
-node server/scripts/confirm-course.js
-```
-
-Enter the verified full ID. The default state directory is
-`~/.rigorup-mcp`. If the MCP configuration uses RIGORUP_STATE_DIR, pass that
-directory as the first argument. The command requires a terminal and never
-changes platform data. Changed candidate metadata invalidates confirmation.
-The local confirmation file is a user-controlled record and cannot prove
-who operated the terminal.
+The choice is made on the approval page in the browser, which `request_human_approval`
+opens, and signed with the reviewer's own RigorUp password. A full name that only one
+course has, apart from archived ones, needs no choice. Changed candidate metadata
+invalidates the confirmation.
 
 ## Job compatibility
 

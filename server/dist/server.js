@@ -33,7 +33,7 @@ import { checkReference, comparable, countPictureQuestions, examImageEstimate, i
 import { topicLines } from "./questions/topics.js";
 import { compactNumbers, inventoryProblems, labelTokens, paperTypeProblems, questionNumber, sameTreeIdentity, schemeProblems, schemeTextVerified, showLabel, structureProblems, visualTags } from "./questions/papers.js";
 import { courseCodeCheck, courseCodes } from "./questions/syllabus.js";
-import { recordCandidates, checkCourseConfirmation, parseCourseSelector, matchingCourses, searchCourses } from "./questions/course-selection.js";
+import { askCourse, CHOOSE_NEXT, onlyCourse, recordCandidates, checkCourseConfirmation, parseCourseSelector, matchingCourses, searchCourses } from "./questions/course-selection.js";
 import { generatedTags, paperTags, subModuleTags, withTreeTags } from "./questions/tags.js";
 import { buildTestData, COMPREHENSIVE_MINUTES, FOCUSED_TESTS, focusedName, paperChoiceVariants, pastPaperName, chooseFocused, testRow, topicNode } from "./questions/tests.js";
 import { registerQaTools } from "./qa/tools.js";
@@ -74,16 +74,17 @@ export async function resolveCourse(ctx, input) {
     }
     const org = await signedInOrg(ctx);
     const rows = await searchCourses(ctx.api, org, selector);
-    const matches=matchingCourses(rows,selector);
-    if(rows.length<20 && matches.length===1 && matches[0].status?.trim().toLowerCase()!=="archived") {
-        await recordCandidates(ctx.config?.stateDir,org,matches);
-        await checkCourseConfirmation(ctx.config?.stateDir, org, matches[0].id.toLowerCase());
-        return matches[0].id;
+    const exact=onlyCourse(rows,selector);
+    if(exact) {
+        await recordCandidates(ctx.config?.stateDir,org,[exact]);
+        await checkCourseConfirmation(ctx.config?.stateDir, org, exact.id.toLowerCase());
+        return exact.id;
     }
     await recordCandidates(ctx.config?.stateDir, org, rows);
     if (!rows.length)
         throw new UserFacingError(`No course of this account's school has a title with "${input.trim().slice(0, 100)}". Check the name, or paste the course link from the Teacher dashboard.`);
-    throw new UserFacingError([`${rows.length}${rows.length === 20 ? "+" : ""} courses match "${input.trim().slice(0, 100)}". Ask the reviewer to confirm the exact title, board, qualification, tier, status and ID, then send the confirmed ID:`, ...rows.map(courseLine)].join("\n"));
+    if (ctx.config?.stateDir) await askCourse(ctx.config.stateDir, org, rows);
+    throw new UserFacingError([`${rows.length}${rows.length === 20 ? "+" : ""} courses match "${input.trim().slice(0, 100)}". The reviewer must confirm which one. ${ctx.config?.stateDir ? CHOOSE_NEXT : ""}`, ...rows.map(courseLine)].join("\n"));
 }
 const course = z.string().min(1).max(2000).describe("Course name exactly as the reviewer wrote it (a status after it, such as (draft), is understood), link or id.");
 const pdfPath = z.string().min(1).max(2000).describe("Full path of the PDF on this computer, e.g. C:\\Users\\me\\Downloads\\paper.pdf");
@@ -1248,12 +1249,11 @@ export function createServer(getContext, updates) {
         const org = await signedInOrg(ctx);
         const selector = parseCourseSelector(name);
         const rows = await searchCourses(ctx.api, org, selector);
-        // A name given with its status can identify one course among several: that one needs no further confirmation.
-        const matches = selector.status && rows.length < 20 ? matchingCourses(rows, selector) : [];
-        const exact = matches.length === 1 && matches[0].status?.trim().toLowerCase() !== "archived" ? matches[0] : null;
+        // A full name can identify one course among several: that one needs no further confirmation.
+        const exact = onlyCourse(rows, selector);
         await recordCandidates(ctx.config?.stateDir, org, rows.filter((row) => row !== exact));
         if (exact)
-            return ["Exact match for the name and status given. Use this course and its id:", courseLine(exact),
+            return ["Exact match for the name given. Use this course and its id:", courseLine(exact),
                 ...(rows.length > 1 ? ["Other courses with these words, not chosen:", ...rows.filter((row) => row !== exact).map(courseLine)] : [])].join("\n");
         if (!rows.length)
             return `No course of this account's school has a title with "${name.trim()}". Try fewer words.`;

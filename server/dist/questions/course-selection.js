@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileLock } from "../auth/lock.js";
 import { UserFacingError } from "../errors.js";
+import { ask } from "../approval/queue.js";
 
 const file = dir => join(dir, "course-selection.json");
 const normalize = value => String(value ?? "").trim().toLowerCase().replace(/\s+/g," ");
@@ -52,6 +53,12 @@ export function matchingCourses(rows,selector) {
         return true;
     });
 }
+/** The course a name means: the only match, or the only one that is not archived. Null when a person must choose. */
+export function onlyCourse(rows,selector) {
+    if(rows.length>=20) return null;
+    const matches=matchingCourses(rows,selector), live=matches.filter(row=>row.status?.trim().toLowerCase()!=="archived");
+    return live.length===1 ? live[0] : null;
+}
 async function read(dir) {
     try { return JSON.parse(await readFile(file(dir), "utf8")); }
     catch (error) {
@@ -87,9 +94,14 @@ export async function recordCandidates(dir, org, rows) {
 export async function checkCourseConfirmation(dir, org, id) {
     if (!dir) return;
     const entry = (await read(dir))[org];
-    if (entry?.candidates[id] && !entry.confirmed.includes(id))
-        throw new UserFacingError("This course was part of an ambiguous or archived search. Ask the reviewer to confirm the exact course in the local course confirmation command before continuing.");
+    if (!entry?.candidates[id] || entry.confirmed.includes(id)) return;
+    await askCourse(dir, org, Object.values(entry.candidates));
+    throw new UserFacingError(`This course was part of an ambiguous or archived search, so a person must confirm it. ${CHOOSE_NEXT}`);
 }
+export const CHOOSE_NEXT = "Call request_human_approval: the reviewer picks the course on that page in their browser. Then send the same call again with the course_id it gives.";
+/** Puts the choice between these courses on the approval page. */
+export const askCourse = (dir, org, rows) => ask(dir, { id: `course:${org}`, kind: "course", snapshot: { asks: "Which course are the questions for?",
+    courses: rows.map((c) => ({ id: c.id.toLowerCase(), title: c.title, details: [c.board, c.qualification, c.tier, c.status].filter(Boolean).join(", ") })) } });
 export async function confirmCandidate(dir, id) {
     await update(dir, data => {
         const entries = Object.values(data).filter(entry => entry.candidates[id]);
@@ -97,4 +109,3 @@ export async function confirmCandidate(dir, id) {
         if (!entries[0].confirmed.includes(id)) entries[0].confirmed.push(id);
     });
 }
-export async function candidatesForConfirmation(dir) { return read(dir); }

@@ -48,7 +48,7 @@ test("50 questions, 14 pictures: drawings for the photographs fail, compatible a
     // ── The way out: realistic candidates, an expert's approval (simulated), upload of exactly those bytes.
     const rows = [];
     for (let n = 11; n <= 14; n++) {
-        const own = q(n), c = await candidate(call, source, code, n, photo(1000 + n, { grey: n > 12 }), { question: own });
+        const own = { ...q(n), content: `The picture is computer-generated. ${q(n).content}` }, c = await candidate(call, source, code, n, photo(1000 + n, { grey: n > 12 }), { question: own });
         assert.ok(c.url, c.text);
         rows.push({ ...own, image_url: c.url });
     }

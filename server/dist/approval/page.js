@@ -14,14 +14,14 @@ const MAX_BODY = 256 * 1024, HOUR = 60 * 60_000, MAX_TRIES = 10;
 const token = () => randomBytes(24).toString("hex");
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 const esc = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-/** Escaped text with its $…$ and \( … \) shown as maths (MathML, so the page needs no script and no font). */
+/** Escaped text with **bold** shown bold and its $…$ and \( … \) as maths (MathML, so the page needs no script and no font). */
 function rich(text) {
     return String(text ?? "").split(/((?<!\\)\$(?:\\.|[^$\\])+\$|\\\([\s\S]+?\\\))/).map((piece, i) => {
         if (i % 2 === 0) return esc(piece);
         const tex = piece.startsWith("$") ? piece.slice(1, -1) : piece.slice(2, -2);
         try { return katex.renderToString(tex, { output: "mathml", throwOnError: true, trust: false }); }
         catch { return esc(piece); }
-    }).join("");
+    }).join("").replace(/\*\*(?=\S)([^*]*[^*\s])\*\*/g, "<b>$1</b>");
 }
 const STYLE = `
 :root{color-scheme:light}*{box-sizing:border-box}
@@ -33,7 +33,7 @@ section{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:20px
 .pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}figure{margin:0}figcaption{font-size:13px;color:#4b5563}
 img{max-width:100%;max-height:420px;border:1px solid #d1d5db;border-radius:8px;background:#fff}
 .q{white-space:pre-wrap;background:#f9fafb;border-radius:8px;padding:12px;margin:12px 0}
-.key{font-weight:600}.choice{display:flex;gap:20px;flex-wrap:wrap;margin:12px 0 8px}
+.course{display:block;padding:8px 0;font-weight:400}.key{font-weight:600}.choice{display:flex;gap:20px;flex-wrap:wrap;margin:12px 0 8px}
 label{font-weight:500}input[type=text],input[type=password]{width:100%;height:40px;padding:0 12px;border:1px solid #9ca3af;border-radius:8px;font:inherit;margin:4px 0 12px}
 button{width:100%;height:44px;border:0;border-radius:8px;background:#111827;color:#fff;font:inherit;font-weight:600;cursor:pointer}
 input:focus-visible,button:focus-visible{outline:2px solid #6366f1;outline-offset:2px}
@@ -57,6 +57,7 @@ const KINDS = {
         means: "Approving means you compared the two pictures and: the structures the question needs are right, labels and scale are right, it is a different specimen or object and not a copy, and the answer shown is right for the new picture. It is then uploaded to RigorUp." },
     figure: { title: "A figure of the source PDF", approve: "Yes, record this", pictures: ["Source figure"], means: "" },
     exclusion: { title: "A region of the source PDF", approve: "Yes, it is not a question's figure", pictures: ["Region"], means: "" },
+    course: { title: "Choose the course", approve: "Use the course chosen above", pictures: [], means: "Its content is read for the questions, and drafts are saved to it." },
     retry: { title: "A question refused several times", approve: "Yes, try again", pictures: [], means: "" },
     specification: { title: "The official specification of a course", approve: "Yes, this is the official specification", pictures: ["Page 1"], means: "Approving means you know this PDF is the exam board's own current specification for this course." },
     as_printed: { title: "A copied question the review doubts", approve: "Yes, keep it as printed", pictures: [], means: "Approving means you compared it with the paper and accept it in the test although the review doubts it." },
@@ -68,8 +69,8 @@ function itemHtml(item, n, path, kept) {
     return `<section><h2>${n + 1}. ${kind.title}${s.question_key ? ` (${esc(s.question_key)})` : ""}</h2>
 <input type="hidden" name="g_${n}" value="${item.digest}">
 ${kind.pictures.length ? `<div class="pair">${kind.pictures.map((name, i) => `<figure><img alt="${name}" src="${path}/img/${item.digest}/${i}"><figcaption>${name}</figcaption></figure>`).join("")}</div>` : ""}
-${s.asks ? `<p><b>${esc(s.asks)}</b></p>` : ""}${s.question ? questionHtml(s.question) : s.question_text ? `<div class="q">${rich(s.question_text)}\n\n<span class="key">Answer:</span> ${rich(s.expected_answer)}</div>` : ""}
-${s.notes ? `<p class="small">The assistant's own note: ${esc(s.notes)}</p>` : ""}${s.originality_warning ? `<p class="error">Parts of the new picture resemble the source closely. Check that it is not a copy.</p>` : ""}
+${s.asks ? `<p><b>${esc(s.asks)}</b></p>` : ""}${(s.courses ?? []).map((c) => `<label class="course"><input type="radio" name="c_${n}" value="${esc(c.id)}"${kept.get(`c_${n}`) === c.id ? " checked" : ""}> <b>${esc(c.title)}</b> (${esc(c.details)}) <span class="small">${esc(c.id)}</span></label>`).join("")}${s.question ? questionHtml(s.question) : s.question_text ? `<div class="q">${rich(s.question_text)}\n\n<span class="key">Answer:</span> ${rich(s.expected_answer)}</div>` : ""}
+${s.notes ? `<p class="small">The assistant's own note: ${esc(s.notes)}</p>` : ""}${s.synthetic ? `<p class="small"><b>The new picture is computer-generated</b>, not a real photograph or micrograph.</p>` : ""}${s.originality_warning ? `<p class="error">Parts of the new picture resemble the source closely. Check that it is not a copy.</p>` : ""}
 <p class="small">${kind.means}</p>
 <div class="choice">${radio("approve", kind.approve)}${radio("reject", "No")}${radio("later", "Decide later")}</div>
 <label for="n_${n}">Note (needed for No)</label><input type="text" id="n_${n}" name="n_${n}" maxlength="500" value="${esc(kept.get(`n_${n}`) ?? "")}"></section>`;
@@ -79,7 +80,7 @@ function formPage(env, path, csrf, items, message = null, form = new URLSearchPa
     const kept = new Map([["expert", form.get("expert")], ["identifier", form.get("identifier")]]);
     for (let n = 0; form.has(`g_${n}`); n++) {
         const at = items.findIndex((i) => i.digest === form.get(`g_${n}`));
-        if (at >= 0) for (const f of ["d", "n"]) kept.set(`${f}_${at}`, form.get(`${f}_${n}`));
+        if (at >= 0) for (const f of ["c", "d", "n"]) kept.set(`${f}_${at}`, form.get(`${f}_${n}`));
     }
     return html("Approve for RigorUp", `<span class="env">${esc(env)}</span><h1>${items.length} ${items.length === 1 ? "decision waits" : "decisions wait"} for you</h1>
 <p>Only you can decide these: the AI assistant cannot fill in this page for you.</p>${message ? `<div class="error" role="alert">${esc(message)}</div>` : ""}
@@ -120,10 +121,12 @@ export async function startApprovalPage(deps) {
             const note = (form.get(`n_${n}`) ?? "").trim();
             if (decision === "reject" && note.length < 3) return { error: "Write a short note for each No, so the assistant knows what to change." };
             if (decision === "approve" && !form.get("expert") && await handlers[item.kind].needsExpert?.(item)) return { error: "Photographs, micrographs, specimens and apparatus need someone qualified in the subject. Tick the box above your name if that is you, or choose Decide later." };
+            const choice = decision === "approve" && item.kind === "course" ? form.get(`c_${n}`) : undefined;
+            if (choice !== undefined && !item.snapshot.courses.some((c) => c.id === choice)) return { error: "Choose one of the courses first." };
             // No one approves a picture this page could not show.
             const pictures = decision === "approve" && KINDS[item.kind].pictures.length ? await Promise.resolve(handlers[item.kind].pictures(item)).catch(() => []) : null;
             if (pictures && KINDS[item.kind].pictures.some((_, i) => !pictures[i])) return { error: "A picture of one item could not be shown, so it cannot be approved. Choose Decide later and tell the assistant." };
-            shown.push({ item, decision, note });
+            shown.push({ item, decision, note, choice });
         }
         if (!shown.length) return { error: "Choose Approve or No for at least one item." };
         const attempt = await loginWithPassword(config, form.get("identifier").trim(), form.get("password"), deps.fetch);
@@ -133,13 +136,13 @@ export async function startApprovalPage(deps) {
             return { error: "This account belongs to another organisation than the one the assistant is signed in to.", status: 403 };
         const reviewer = { user_id: profile.userId, name: profile.email ?? profile.phone ?? profile.userId, role: profile.role, organization_id: profile.organizationId ?? null };
         const results = [];
-        for (const { item, decision, note } of shown) {
-            const payload = { v: 1, id: item.id, kind: item.kind, job_code: item.job_code, decision, snapshot: item.snapshot, digest: item.digest, reviewer, subject_expert: form.get("expert") === "yes",
+        for (const { item, decision, note, choice } of shown) {
+            const payload = { v: 1, id: item.id, kind: item.kind, job_code: item.job_code, decision, choice, snapshot: item.snapshot, digest: item.digest, reviewer, subject_expert: form.get("expert") === "yes",
                 note, at: new Date().toISOString(), env: config.env, api_host: config.apiHost, plugin_version: deps.version };
             try {
                 const signed = await sign(stateDir, payload);
                 await (decision === "approve" ? handlers[item.kind].apply(item, signed) : handlers[item.kind].rejected?.(item, signed));
-                await settle(stateDir, item.id, item.digest, decision === "approve" ? "approved" : "rejected", { reviewer: reviewer.name, note, at: payload.at, signed });
+                await settle(stateDir, item.id, item.digest, decision === "approve" ? "approved" : "rejected", { reviewer: reviewer.name, note, choice, at: payload.at, signed });
                 results.push(`${item.snapshot.question_key ?? item.id}: ${decision === "approve" ? "approved" : "not approved"}`);
             }
             catch (error) { results.push(`${item.snapshot.question_key ?? item.id}: could not be saved (${error.name === "UserFacingError" || error.structuredContent ? error.message.split("\n")[0] : "try again"})`); }

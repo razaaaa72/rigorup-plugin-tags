@@ -6,8 +6,9 @@ import { cropPdf } from "../pdf/reader.js";
 import { findJob, saveJob } from "../questions/jobs.js";
 import { figureCrop, findFigure, recordExclusion, sourcePdf } from "../pictures/figures.js";
 import { CandidateStore, needsExpert, hashBytes } from "../pictures/workflow.js";
-import { ask, consume, findItem, itemsOf } from "./queue.js";
+import { ask, consume, findItem, itemsOf, markShown } from "./queue.js";
 import { verified } from "./signing.js";
+import { confirmCandidate } from "../questions/course-selection.js";
 import { keepAsPrinted } from "./flags.js";
 import { specificationHash } from "./specification.js";
 /** What a person's decision does, by kind. Each one checks again that what it was given for is still there. */
@@ -62,6 +63,7 @@ export function approvalHandlers(ctx) {
                 await saveJob(stateDir, job);
             },
         },
+        course: { apply: async (item, signed) => confirmCandidate(stateDir, signed.payload.choice) },
         as_printed: {
             apply: async (item, signed) => {
                 const job = await findJob(stateDir, item.job_code);
@@ -85,6 +87,7 @@ export const ASK_NEXT = "Nothing is decided yet. Prepare the job's other decisio
  * The AI saying "the reviewer agreed" is not enough to send a picture out or to spend money.
  */
 export async function spendPermission(ctx, { provider, model = null, pdf = null, page = null, box = null, image_path = null, png, max_inr = null, job_code = null, notes = "" }) {
+    if (ctx.config.practice) throw new UserFacingError("Nothing was sent: a practice run makes no paid request. Use the host's own image generator, or give a picture with import_picture_candidate.");
     const { stateDir } = ctx.config, source_sha256 = hashBytes(png), id = `paid:${provider}:${source_sha256.slice(0, 24)}`;
     const item = await findItem(stateDir, id), payload = item?.status === "approved" ? await verified(stateDir, item.decision?.signed, "paid_image") : null;
     const snapshot = { provider, model, source_sha256, pdf, page, box, image_path, max_inr, notes, asks: `Send this picture once to ${provider}${model ? ` (${model})` : ""} to make a similar one?${max_inr === null ? " The cost is not known to this plugin." : ` The assistant estimates it costs at most ${max_inr} INR; the provider decides the real cost.`}` };
@@ -98,14 +101,15 @@ export function registerApprovalTools(server, runTool, version, whenIdle) {
     server.registerTool("request_human_approval", {
         title: "Ask a person to decide",
         description: "Opens the approval page on this computer, where a person sees every waiting picture and decision and signs with their own RigorUp password. Call it once when all are prepared, tell the reviewer it is open, and call it again to see the result. Only this page approves: what is said in chat does not. Never fill it in or ask for the password.",
-        inputSchema: { job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).optional(), wait_seconds: z.number().int().min(0).max(50).default(0).describe("Wait this long for a decision before answering.") },
+        inputSchema: { job_code: z.string().regex(/^jb-[0-9a-f]{6}$/i).optional(), wait_seconds: z.number().int().min(0).max(50).default(0).describe("Wait this long for a decision before answering."),
+            reopen: z.boolean().default(false).describe("true only when the person asks to see again what they left undecided.") },
         annotations: { destructiveHint: false, openWorldHint: false },
     }, (args) => runTool(async (ctx) => {
         const { stateDir } = ctx.config, job_code = args.job_code?.toLowerCase() ?? null;
         const list = () => itemsOf(stateDir, { job_code });
         let items = await list();
         const show = (i) => ({ id: i.id, kind: i.kind, question: i.snapshot.question_key ?? null, figure_id: i.snapshot.figure_id ?? null, candidate_id: i.snapshot.candidate_id ?? null, status: i.status,
-            ...(i.decision ? { reviewer: i.decision.reviewer, note: i.decision.note, at: i.decision.at } : {}) });
+            ...(i.decision ? { reviewer: i.decision.reviewer, note: i.decision.note, ...(i.decision.choice ? { course_id: i.decision.choice } : {}), at: i.decision.at } : {}) });
         const answer = (text) => {
             const pending = items.filter((i) => i.status === "pending");
             const data = { status: pending.length ? "PENDING_HUMAN_APPROVAL" : "DECIDED", pending: pending.length, items: items.map(show).slice(-100) };
@@ -114,6 +118,9 @@ export function registerApprovalTools(server, runTool, version, whenIdle) {
         if (!items.some((i) => i.status === "pending"))
             return answer(items.length ? "Nothing waits for a person. Approved pictures can be uploaded now; for each one not approved, do what the note says." : "Nothing waits for a person. Prepare a decision first, for example with review_picture_candidate.");
         if (!ctx.startApproval || !ctx.approvalKeys) throw new UserFacingError("The approval page is not available in this installation. The decisions stay pending: go on with other questions and tell the reviewer.");
+        // What a person already saw and left for later does not open the page again by itself.
+        if (!page?.isOpen() && !args.reopen && items.every((i) => i.status !== "pending" || i.shown_at))
+            return answer("The person has already seen these and left them for later, so the page was not opened again. Go on with other work or end your turn. When they say they are ready, call this with reopen true.");
         // One page at a time; it always shows what waits now.
         if (!page?.isOpen()) {
             try { await ctx.approvalKeys.loadOrCreate(); }
@@ -122,6 +129,7 @@ export function registerApprovalTools(server, runTool, version, whenIdle) {
             page = await ctx.startApproval({ handlers, version });
             ctx.openBrowser?.(page.url);
         }
+        await markShown(stateDir, (await itemsOf(stateDir, { status: "pending" })).map((i) => i.digest));
         const until = Date.now() + args.wait_seconds * 1000;
         while (Date.now() < until && items.some((i) => i.status === "pending")) { await sleep(500); items = await list(); }
         const left = items.filter((i) => i.status === "pending").length;

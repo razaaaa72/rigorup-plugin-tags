@@ -212,7 +212,8 @@ export async function recordFigure(ctx, job, entry) {
     const drawable = !REALISTIC.has(entry.category) && !UNSETTLED.has(entry.category);
     const conflicts = [];
     if (drawable && photographic) conflicts.push(`recorded as ${entry.category}, but its pixels have the fine irregular tones of a photograph or micrograph`);
-    if (drawable && ["photograph", "micrograph", "biological_specimen", "laboratory_apparatus"].includes(described)) conflicts.push(`recorded as ${entry.category}, but described as a ${described.replace("_", " ")}`);
+    // A ruled table without photographic tones is a table, whatever its cells are about.
+    if (drawable && !(entry.category === "TABLE" && !photographic && ruledBox(evidence)) && ["photograph", "micrograph", "biological_specimen", "laboratory_apparatus"].includes(described)) conflicts.push(`recorded as ${entry.category}, but described as a ${described.replace("_", " ")}`);
     if (inside.length > 1 && photographic) conflicts.push(`${inside.length} separate pictures recorded as panels of one figure`);
     if (entry.category === "TABLE" && !ruledBox(evidence)) conflicts.push("recorded as a TABLE, but it has no ruled rows");
     if (UNSETTLED.has(entry.category)) conflicts.push(`the category is ${entry.category}`);
@@ -244,7 +245,9 @@ export async function recordExclusion(ctx, job, entry, signed = null) {
     const area = (region.box.right - region.box.left) * (region.box.bottom - region.box.top);
     // On a page of questions, a picture of some size is not decoration on the AI's word, and a box is ruled or filled.
     const asked = QUESTION_LINE.test(await pageText(sourcePdf(job), region.page).catch(() => "1 unread page"));
-    const doubtful = photographic ? "looks like a photograph or micrograph" : !asked || area < 0.02 ? null
+    // A strip this small and flat (about 3 cm by 1 cm) is a printed logo, whose soft edges only look photographic.
+    const strip = entry.reason === "logo_or_watermark" && area < 0.008 && (region.box.right - region.box.left) >= 2 * (region.box.bottom - region.box.top);
+    const doubtful = strip ? null : photographic ? "looks like a photograph or micrograph" : !asked || area < 0.02 ? null
         : ["logo_or_watermark", "decoration"].includes(entry.reason) ? "is on a page of questions and is not repeated like a logo"
             : ["answer_space", "text_or_formula_box"].includes(entry.reason) && !ruledBox(evidence) ? "has no ruled lines or filled box" : null;
     let settled = !doubtful;
@@ -256,7 +259,7 @@ export async function recordExclusion(ctx, job, entry, signed = null) {
         if (entry.ask_person)
             return { region: entry.region, pdf: sourcePdf(job), page: region.page, box: region.box, crop_sha256: hashBytes(crop.png), reason: entry.reason, notes: entry.note ?? "",
                 asks: `The assistant says this region of page ${region.page} is not a question's figure (${entry.reason.replaceAll("_", " ")}). Is that right?` };
-        throw new FigureError(`Region ${entry.region} ${doubtful}, so it is not left out on your word. Record it as a figure. If it really is not a question's figure, send it again with ask_person true: a person then decides on the approval page.`,
+        throw new FigureError(`Region ${entry.region} ${doubtful}, so it is not left out on your word. Record it as a figure. If it prints a recorded figure again, send repeat_of with that figure's id. If it really is not a question's figure, send it again with ask_person true: a person then decides on the approval page.`,
             { code: "SOURCE_FIGURE_REVIEW_REQUIRED", region: entry.region, page: region.page, recoverable: true });
     }
     if (!settled && signed.payload.snapshot.crop_sha256 !== hashBytes(crop.png)) throw new UserFacingError("the source PDF changed since");
