@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.16.0
+
+A photograph or micrograph in the source can no longer be skipped or answered with a drawing. The server checks it; it does not depend on the AI following instructions. See [source pictures and the quality report](docs/source-picture-enforcement.md).
+
+- The server finds the figures of the exam questions PDF or paper itself. Each one is recorded, with its question and what it is (`scan_source_figures`, `record_source_figures`). Uncertain figures wait for a person (`review_source_figure`).
+- Each kind of figure has its allowed ways of being made. A photograph, micrograph or specimen is never drawn, copied from the source or imported as flat artwork, through any tool, including corrections.
+- Figures are covered one by one. Extra graphs do not make up for a missing photograph, and a save that would leave no question for one is refused.
+- Every picture is compared with its source after saving (`review_question_picture`). The verdict holds for that picture and that version of the question only.
+- `create_tests` is refused while a source figure is open or a saved question has maths or tables that will not show.
+- `quality_report` at the end of each job, from records, with a quality status separate from the backend status.
+- Removed the instruction to choose another picture question when a photograph is hard to make.
+- A reference counts on the page its question runs over to, although the question's number is printed on an earlier page.
+- Explanations with sections the template does not have are refused. Maths is checked with the dashboards' KaTeX version too.
+- Tables are checked for structure, in options, passages and parts too, and tagged there.
+- `auto_repair` on saves fixes layout, maths delimiters and table edges without changing meaning. A question refused three times for the same fault waits for the reviewer.
+- Questions that may ask the same thing in other words are pointed out for review (`resolve_quality_flag`).
+- A paper whose cover shows another year or code than the one given is refused.
+- `retry_picture_request` makes a refused picture request ready again, with a wait after a rate limit.
+- `import_picture_candidate` accepts authentic licensed images with credit and licence.
+- Jobs started in 0.14.0 and 0.15.0 continue under their own rules and are reported as not verified.
+- A picture can be compared, and a report made, while questions are being saved.
+
 ## 0.15.1
 
 A course, a topic and its PDFs now start the RigorUp work in Antigravity, without a verb and without the word RigorUp. In 0.15.0 the same message could be answered with a web summary.

@@ -4,8 +4,12 @@ Create and review questions, make open-ended questions from past papers, build d
 with your own AI, then make Focused and Comprehensive tests.
 Works on Windows and Mac.
 
-This is the combined RigorUp plugin 0.15.1. One installation includes question authoring, paper imports,
+This is the combined RigorUp plugin 0.16.0. One installation includes question authoring, paper imports,
 diagnostic tests and read-only course QA.
+
+**0.16.0** holds every picture of the source to its own kind: a photograph or micrograph cannot be skipped or replaced
+with a drawing, no test is made while one is open, and each job ends with a quality report. See
+[source pictures and the quality report](docs/source-picture-enforcement.md).
 
 **0.15.1** starts by itself in Antigravity: a message with only the course, the topic and the PDFs is enough, with
 spelling mistakes and without the word RigorUp. Flashcards, summaries and study help stay ordinary requests. See
@@ -611,5 +615,10 @@ Tests of the plugin (offline, nothing is sent to Rigorup): `node --test server/t
   review, or fixes and checks again the flagged questions, then calls `create_tests` again.
 - **"Not made: Hard - … : it needs 10 hard questions; the sub-module has 7"**: the course's bank is
   too small for that focused test. Add questions to the sub-module, then ask for the tests again.
+- **"IMAGE_TYPE_MISMATCH"**: the AI tried to draw a photograph or micrograph. It makes a realistic one from the reference
+  instead, or the figure waits for the reviewer.
+- **"The source pictures … are not all covered"**: the message lists each open figure and what it waits for.
+- **"REPAIR_LIMIT_REACHED"**: one question was refused three times for the same fault. Read what is wrong and tell the AI how
+  to go on; the other questions are not affected.
 - **"No question set qs-… on this computer"**: the tests must be made on the computer that saved
   the questions. Otherwise make them on the Teacher dashboard.
