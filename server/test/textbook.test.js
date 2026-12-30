@@ -160,6 +160,13 @@ test("ten questions: figures only where a question mirrors one, four-way compari
     const owed = await call("quality_report", { job_code: code });
     assert.deepEqual(owed.data.image_coverage.map((c) => [c.category, c.pending]), [["PHOTO", 1]]);
     assert.notEqual(owed.data.quality_status, "COMPLETED");
+    // A reference that does not fit can be taken away again, and its figure with it.
+    const without = await call("fix_question", { question: [...t.stored.keys()][8], if_updated_at: "2026-12-30T10:00:00Z", parts: [{ id: [...t.stored.keys()][8], title: "Dart in a block" }], reference: null });
+    assert.ok(without.ok, without.text);
+    assert.deepEqual((await call("quality_report", { job_code: code })).data.image_coverage, []);
+    assert.doesNotMatch((await call("review_questions", { review_code, from: 9 })).text, /spring buffer/);
+    const malformed = await t.save([question(10, { reference: { pdf: t.book, page: 7, question: 2 } })]);
+    assert.match(malformed.text, /send reference as \{"pdf", "page", "question", "quote"\}/);
 });
 
 test("the same sub-module of the same book continues its job; another sub-module starts one", async () => {

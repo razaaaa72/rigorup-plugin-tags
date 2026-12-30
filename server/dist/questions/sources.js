@@ -233,6 +233,11 @@ async function continuedFrom(pdf, source, page, text, ref, associate) {
     }
     return null;
 }
+/** A question printed in fewer words than a quote needs ("2 Why are resources finite?") may be quoted whole. */
+const wholeQuestion = (text, { question, quote }) => {
+    const flat = (v) => v.replace(/^\W+/, "").replace(/\s+/g, " ").trim(), whole = flat(`${question} ${quote}`), lines = text.split(/\r?\n/);
+    return quote.split(/\s+/).length >= 3 && /[?.]$/.test(whole) && lines.some((line, i) => [line, `${line} ${lines[i + 1] ?? ""}`].some((l) => flat(l) === whole));
+};
 /**
  * Checks one reference. Returns {problem} (the save is refused), or {verified, note, ref}: verified false with a
  * note when the page is a scan. allowed: the job's reference PDFs (resolved paths).
@@ -268,7 +273,7 @@ export async function checkReference(stateDir, reference, allowed, { associate =
     if (!text.trim())
         return { verified: false, ref, note: `page ${page} of ${name} has no text (a scan), so its reference cannot be checked in code: it does not count as a verified reference. The review compares it by eye.` };
     const words = comparable(ref.quote).split(" ").filter(Boolean);
-    if (words.length < MIN_QUOTE_WORDS)
+    if (words.length < MIN_QUOTE_WORDS && !wholeQuestion(text, ref))
         return { problem: `quote at least ${MIN_QUOTE_WORDS} words of the reference question exactly as printed on page ${page} (got ${words.length}).` };
     const onPage = comparable(text);
     if (!` ${onPage} `.includes(` ${words.join(" ")} `))

@@ -116,7 +116,7 @@ const rowSchema = z
             quote: z.string().min(1).max(400).describe("At least 6 of its words, copied exactly from that page."),
         }),
         z.string().max(300),
-    ])
+    ], { error: 'send reference as {"pdf", "page", "question", "quote"}, page as a number and the others as text' })
         .optional()
         .describe('New questions (source ai_generated): the reference question this one closely mirrors (same concept, assessment objective, difficulty, structure and approach, with new values, wording or context), as {pdf, page, question, quote}. The server checks the page, the number and the quote in the PDF itself; at least 60% of the job\'s questions need a verified reference. Kept on this computer; not saved in Rigorup.'),
 })
@@ -1313,7 +1313,7 @@ export function createServer(getContext, updates) {
             tree: treeNode.optional().describe("The whole edited tree, ids kept. Only for shape or picture changes."),
             repair_layout: z.boolean().default(false).describe("true, instead of parts or tree: the server lays out a complete explanation again (headings, line breaks, the last line) without changing its words. It refuses when words are missing or wrong."),
             reference: z.object({ pdf: z.string().max(2000).optional(), page: z.number().int().min(1), question: z.string().min(1).max(40), quote: z.string().min(1).max(400) })
-                .optional().describe("Leave out to keep the question's reference: it is checked again and still counts. Send {pdf, page, question, quote} only when the changed question now mirrors another reference question of the job's PDFs."),
+                .nullable().optional().describe("Leave out to keep the question's reference: it is checked again and still counts. Send {pdf, page, question, quote} only when the changed question now mirrors another reference question of the job's PDFs. null: a new multiple-choice question mirrors none and no longer counts as one that does."),
         },
         annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
     }, (args) => runTool(async (ctx) => {
@@ -1368,6 +1368,7 @@ export function createServer(getContext, updates) {
             apply(proposed);
         }
         let newReference = null;
+        if (args.reference === null && job?.kind !== "new_mcqs") throw new UserFacingError("Not saved. Only a new multiple-choice question of a job on this computer can go without a reference.");
         if (args.reference) {
             if (!job || job.kind === "diagnostic")
                 throw new UserFacingError("Not saved. reference is only for a question saved in a topic or paper job on this computer.");
@@ -1393,7 +1394,7 @@ export function createServer(getContext, updates) {
         if (job && enforced(job)) {
             const entry = Object.entries(job.saved).find(([, q]) => String(q.id).toLowerCase() === id);
             const beforeFix = new Set((await figureProblems(ctx.config.stateDir, job, current, "question", { reference: entry?.[1].reference, number: job.kind === "paper" ? entry?.[0] : null })).map((p) => JSON.stringify(p.data)));
-            const wrong = await figureProblems(ctx.config.stateDir, job, proposed, "question", { reference: newReference ?? entry?.[1].reference, number: job.kind === "paper" ? entry?.[0] : null });
+            const wrong = await figureProblems(ctx.config.stateDir, job, proposed, "question", { reference: args.reference === null ? null : newReference ?? entry?.[1].reference, number: job.kind === "paper" ? entry?.[0] : null });
             refuseFigures(wrong.filter((p) => !beforeFix.has(JSON.stringify(p.data)) || p.data.code === "IMAGE_TYPE_MISMATCH"), "Not saved.");
         }
         let outcome;
@@ -1428,7 +1429,7 @@ export function createServer(getContext, updates) {
                     if (entry.diagnostic) entry.diagnostic.verified = false;
                     if (job.kind === "paper") entry.scheme_verified = false;
                     entry.validation_version = null;
-                    if (newReference) {
+                    if (newReference || args.reference === null) {
                         entry.reference = newReference;
                         await setReviewReference(ctx.config.stateDir, rootId, newReference);
                     }

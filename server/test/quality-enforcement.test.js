@@ -134,6 +134,14 @@ test("33, 34: a reference counts on the page its question runs over to, and only
     for (const [page, question, q] of [[2, "1", quote], [2, "3", quote], [2, "2", "Calculate the energy the lorry uses during the whole journey shown"], [3, "2", "Table of the masses measured for every one of the seven trolleys"]])
         assert.notEqual((await check(page, question, q)).verified, true, `${page} ${question}`);
 });
+test("a question printed in a few words can be quoted whole, and only whole", async () => {
+    const w = world(), pdf = writePdf("short.pdf", [["1 How do needs differ from wants in the two pictures?", "2 Why are resources finite?"]]);
+    await recordRead(w.ctx.config.stateDir, pdf, 1, [{ number: 1, text: "text" }]);
+    const check = (question, quote) => checkReference(w.ctx.config.stateDir, { pdf, page: 1, question, quote }, [pdfKey(pdf)]);
+    assert.equal((await check("2", "Why are resources finite?")).verified, true);
+    for (const [question, quote] of [["2", "Why are resources"], ["1", "Why are resources finite?"], ["1", "in the two pictures?"]])
+        assert.match((await check(question, quote)).problem, /at least 6 words/);
+});
 test("35: a paper started with details its cover contradicts is refused", async () => {
     const w = world(), { call } = await open(w.ctx);
     const pdf = writePdf("1PH0_paper.pdf", [["Cambridge IGCSE Physics 0625/42 May/June 2025", "The total mark for this paper is 4."], ["1 State one unit of speed. [2]", "2 State one unit of mass. [2]"]]);
