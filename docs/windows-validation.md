@@ -3,7 +3,7 @@
 **0.16.0 has not been run on Windows.** This script does the check. It works in a throwaway folder, uses no RigorUp account,
 sends nothing, and leaves the installed plugin and its records alone.
 
-1. Unpack the release candidate, for example on the Desktop. A folder name with spaces is fine.
+1. Unpack the 0.16.0 release, for example on the Desktop. A folder name with spaces is fine.
 2. Open PowerShell in that folder and run:
 
    ```powershell
@@ -26,7 +26,7 @@ It uses the installed 0.15.0 for the upgrade check. Without one, add `-Stable "<
 
 `PASSED` means every check ran. `PASSED WITH CHECKS LEFT OUT` is not enough for a release: the report names what was left out.
 
-It passed on macOS, where the PowerShell file could not be run. On a Mac: `node server/scripts/validate-install.js`.
+The simulation passed on macOS; the PowerShell file could not be run there. On a Mac: `node server/scripts/validate-install.js`.
 
 **Build server.** The repository has no workflow. `docs/windows-validation-workflow.yml` is a draft that runs the same script on
-GitHub's Windows computer. It is not active: it needs a push and the owner's yes, and it cannot check Antigravity itself.
+GitHub's Windows computer. It is not active and cannot check Antigravity itself. Windows validation will be performed by the reviewer after publication.

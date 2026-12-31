@@ -2,7 +2,7 @@
 
 One person runs this in Antigravity with the model the interns use. The installed 0.15.0 stays in place, switched off
 while the trial is on. In **practice mode** (the default) the trial reads the real course from RigorUp and keeps every
-question, picture and test on the computer: nothing is written to RigorUp. `<kit>` is the unpacked release candidate and
+question, picture and test on the computer: nothing is written to RigorUp. `<kit>` is the unpacked plugin and
 `<sources>` the folder with the trial PDFs.
 
 ## How the two versions are kept apart

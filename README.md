@@ -2,7 +2,7 @@
 
 Create and review questions, make open-ended questions from past papers, build diagnostic drafts and audit existing courses
 with your own AI, then make Focused and Comprehensive tests.
-Works on Windows and Mac.
+Available for Windows and Mac. Windows end-to-end validation is pending; see [the Windows check](docs/windows-validation.md).
 
 This is the combined RigorUp plugin 0.16.0. One installation includes question authoring, paper imports,
 diagnostic tests and read-only course QA.
@@ -15,10 +15,10 @@ with a drawing, no test is made while one is open, and each job ends with a qual
 spelling mistakes and without the word RigorUp. Flashcards, summaries and study help stay ordinary requests. See
 [automatic activation](docs/automatic-activation.md).
 
-**0.16.0** (release candidate) checks in the server that a photograph or micrograph gets a picture of its own kind, that
+**0.16.0** checks in the server that a photograph or micrograph gets a picture of its own kind, that
 every explanation has the fixed format before any test is made, and that approvals come from a person who signs on a page.
 It also makes questions for one sub-module from a textbook. See the [supervised trial](docs/supervised-trial.md),
-[pictures for interns](docs/image-workflow-for-interns.md) and [Windows check](docs/windows-validation.md).
+[pictures for interns](docs/image-workflow-for-interns.md), [release notes](docs/v0.16.0-release.md) and [Windows check](docs/windows-validation.md).
 
 **0.15.0** carries a job through on its own: give it the course and the PDFs, and it stops only for what needs a
 person (a name that matches several courses, a missing PDF, an expert's approval of a generated photo, anything paid,
